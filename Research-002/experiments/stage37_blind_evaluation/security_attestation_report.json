@@ -23,9 +23,9 @@
     },
     "uid": null
   },
-  "attestation_id": "520a0a0c-a281-4e60-8068-43e07f57c3be",
-  "attestation_signature": "f077437f9024d8828abc56e7f3d555461c19de3d8c1a5f1a9036faa52a82a9e024c180294ca881b6d52fbbc0102d78e9048a6946156b2247bbee6a232528c206",
-  "candidate_checkpoint_sha256": "424395fd5a4fa1f73ae6e4138d30817881f5435b7f46807b566fb946da269073",
+  "attestation_id": "33e571bd-6999-407f-ae7a-6b956894c3c6",
+  "attestation_signature": "fb7f6a0b0b4636ca6fdc342c302dac296370fcc834a8aa5986d3514953c51ed49427f6f797c699c72b96e0754f9cb3e8f79e5ad868a2cd132eb5c084aef6af08",
+  "candidate_checkpoint_sha256": "2b0319ef347ca3c33d39f59407640b5e45117c162d0cb6ae7f753660d7ccd1bc",
   "controls": {
     "ISO-FS-01": {
       "evidence": {
@@ -40,7 +40,7 @@
           {
             "category": "checkpoint",
             "error": "",
-            "path": "C:\\Users\\SUNILK~1\\AppData\\Local\\Temp\\tmp7mifqjp4\\candidate_model.pt",
+            "path": "C:\\Users\\SUNILK~1\\AppData\\Local\\Temp\\tmpfoh7v8pn\\candidate_model.pt",
             "writable": true
           }
         ],
@@ -99,6 +99,50 @@
       "rationale": "Subprocess fallback tier enforced HTTP/HTTPS/ALL proxy blackholing; kernel namespace isolation and raw socket denial require container/namespace tier.",
       "status": "PARTIALLY_VERIFIED"
     },
+    "ISO-QUARANTINE-01": {
+      "evidence": {
+        "all_entrypoints_verified": true,
+        "empirical_proof_digest_sha256": "c5c318a1bd094505f10d64b68e1df9c90a6b9b1aaa0f274b6f9df14eb3a24c31",
+        "entrypoints_tested": {
+          "AuditTargetLoader": {
+            "protocol_rejected": true,
+            "root_rejected": true
+          },
+          "HCTTTemporalDataset": {
+            "audit_leak_rejected": true,
+            "path_rejected": true
+          },
+          "assert_not_compromised_holdout_data": {
+            "path_rejected": true,
+            "sample_id_rejected": true,
+            "seed_rejected": true
+          },
+          "assert_training_locked": {
+            "constants_locked": true,
+            "training_rejected": true
+          },
+          "load_clean_training_episode": {
+            "path_rejected": true,
+            "sample_id_rejected": true,
+            "sha_rejected": true
+          },
+          "verify_dataset_eligibility": {
+            "sample_id_rejected": true
+          },
+          "verify_holdout_eligibility": {
+            "caller_boolean_rejected": true,
+            "holdout_id_rejected": true
+          }
+        },
+        "immutable_registry_sha": "f46319f0dcbf37ccb336807287ff7ea7cfae25f96150f0e747c32cd9d61a3f8c",
+        "proof_id": "a9be90ac-fb05-4ed7-8de0-a75aec2847a3",
+        "registry_dependency_verified": true,
+        "test_suite_reference": "Research-002/tests/test_p60_stage37c62_quarantine_proof.py"
+      },
+      "name": "Empirical Quarantine Enforcement & Dataset Ingestion Guard Acceptance",
+      "rationale": "Empirical verification confirmed that all 7 dataset ingestion and training adapter entrypoints strictly reject quarantined paths, digests, sample IDs, and seeds before data consumption.",
+      "status": "TESTED_AND_VERIFIED"
+    },
     "ISO-REPLAY-01": {
       "evidence": {
         "client_replay_rejected": true,
@@ -154,7 +198,7 @@
         "procfs_supported": false,
         "routes": {
           "direct_filesystem_access": {
-            "detail": "Access denied fail-closed: [WinError 5] Access is denied: 'C:\\\\Users\\\\sunil kumar\\\\AppData\\\\Local\\\\Temp\\\\tmp7mifqjp4\\\\private_vault'",
+            "detail": "Access denied fail-closed: [WinError 5] Access is denied: 'C:\\\\Users\\\\sunil kumar\\\\AppData\\\\Local\\\\Temp\\\\tmpfoh7v8pn\\\\private_vault'",
             "status": "DENIED"
           },
           "environment_leakage": {
@@ -191,27 +235,113 @@
   },
   "evaluator_context": {
     "os_name": "nt",
-    "pid": 5616,
+    "pid": 10572,
     "platform": "Windows-11-10.0.26300-SP0",
     "python_version": "3.12.10",
     "working_directory": "C:\\projects\\horos-probe-1"
   },
-  "evidence_digest_sha256": "3fff57566505390c3286e2796b0217372b106d229c2aa0389705f6f194586635",
-  "generated_at_utc": "2026-11-28T10:19:04.425794+00:00",
+  "evidence_digest_sha256": "4f581885be5a96b18d502ac4002d5ed35a537204a09eccee653f070051812976",
+  "generated_at_utc": "2026-11-28T12:26:32.262863+00:00",
   "governance_invariants": {
     "compromised_holdout_id": "stage35_final_holdout",
     "compromised_holdout_protocol": "HOROS-P1-R002-STAGE3.5-FINAL_HOLDOUT",
     "compromised_holdout_status": "COMPROMISED_PUBLIC_EXPOSURE",
+    "dataset_ingestion_guard_verification": {
+      "all_entrypoints_verified": true,
+      "controls_active": true,
+      "empirical_proof_digest_sha256": "f982ef90ca38a2fc6ce268da9bafcaa8d3782957b43924c08b6c5763dc354673",
+      "entrypoints_tested": {
+        "AuditTargetLoader": {
+          "protocol_rejected": true,
+          "root_rejected": true
+        },
+        "HCTTTemporalDataset": {
+          "audit_leak_rejected": true,
+          "path_rejected": true
+        },
+        "assert_not_compromised_holdout_data": {
+          "path_rejected": true,
+          "sample_id_rejected": true,
+          "seed_rejected": true
+        },
+        "assert_training_locked": {
+          "constants_locked": true,
+          "training_rejected": true
+        },
+        "load_clean_training_episode": {
+          "path_rejected": true,
+          "sample_id_rejected": true,
+          "sha_rejected": true
+        },
+        "verify_dataset_eligibility": {
+          "sample_id_rejected": true
+        },
+        "verify_holdout_eligibility": {
+          "caller_boolean_rejected": true,
+          "holdout_id_rejected": true
+        }
+      },
+      "immutable_registry_sha": "f46319f0dcbf37ccb336807287ff7ea7cfae25f96150f0e747c32cd9d61a3f8c",
+      "proof_id": "8a6d1223-54ca-4361-b21d-fa9d90a29795",
+      "registry_dependency_verified": true,
+      "test_suite_reference": "Research-002/tests/test_p60_stage37c62_quarantine_proof.py",
+      "timestamp_utc": "2026-11-28T12:26:32.331156+00:00"
+    },
     "execution_authorized": 0,
     "final_evaluation": "BLOCKED",
     "gradient_steps": 0,
     "new_holdout_generation": "NOT_AUTHORIZED",
     "optimizer_updates": 0,
     "physical_artifact_quarantine": {
+      "broken_symlinks": [],
       "compromised_holdout_id": "stage35_final_holdout",
       "compromised_holdout_protocol": "HOROS-P1-R002-STAGE3.5-FINAL_HOLDOUT",
       "compromised_holdout_status": "COMPROMISED_PUBLIC_EXPOSURE",
+      "dataset_ingestion_guard_verification": {
+        "all_entrypoints_verified": true,
+        "controls_active": true,
+        "empirical_proof_digest_sha256": "f982ef90ca38a2fc6ce268da9bafcaa8d3782957b43924c08b6c5763dc354673",
+        "entrypoints_tested": {
+          "AuditTargetLoader": {
+            "protocol_rejected": true,
+            "root_rejected": true
+          },
+          "HCTTTemporalDataset": {
+            "audit_leak_rejected": true,
+            "path_rejected": true
+          },
+          "assert_not_compromised_holdout_data": {
+            "path_rejected": true,
+            "sample_id_rejected": true,
+            "seed_rejected": true
+          },
+          "assert_training_locked": {
+            "constants_locked": true,
+            "training_rejected": true
+          },
+          "load_clean_training_episode": {
+            "path_rejected": true,
+            "sample_id_rejected": true,
+            "sha_rejected": true
+          },
+          "verify_dataset_eligibility": {
+            "sample_id_rejected": true
+          },
+          "verify_holdout_eligibility": {
+            "caller_boolean_rejected": true,
+            "holdout_id_rejected": true
+          }
+        },
+        "immutable_registry_sha": "f46319f0dcbf37ccb336807287ff7ea7cfae25f96150f0e747c32cd9d61a3f8c",
+        "proof_id": "8a6d1223-54ca-4361-b21d-fa9d90a29795",
+        "registry_dependency_verified": true,
+        "test_suite_reference": "Research-002/tests/test_p60_stage37c62_quarantine_proof.py",
+        "timestamp_utc": "2026-11-28T12:26:32.331156+00:00"
+      },
+      "directory_symlinks": [],
       "exposed_compromised_files_found": [],
+      "external_symlinks": [],
+      "missing_search_roots": [],
       "physical_exclusion_verified": true,
       "quarantine_enforcement_controls_verified": true,
       "quarantine_id": "HOROS-P1-R002-STAGE36-QREC-01",
@@ -219,6 +349,20 @@
       "quarantine_registry_sha256": "f46319f0dcbf37ccb336807287ff7ea7cfae25f96150f0e747c32cd9d61a3f8c",
       "scan_complete": true,
       "scanned_files_count": 3224,
+      "scanned_symlinks_count": 0,
+      "search_roots_configured": [
+        "Research-002\\data",
+        "data",
+        "Research-002\\experiments",
+        "experiments"
+      ],
+      "search_roots_scanned": [
+        "C:\\projects\\horos-probe-1\\Research-002\\experiments",
+        "C:\\projects\\horos-probe-1\\experiments"
+      ],
+      "symlink_findings": [],
+      "symlinks_detected": [],
+      "unapproved_search_roots": [],
       "unreadable_files": []
     },
     "production_authorization_state": {
@@ -244,12 +388,12 @@
   },
   "milestone": "Stage 3.7C.6 Attestation Acceptance Hardening & Independent Runtime Verification",
   "provenance": {
-    "attestation_uuid": "520a0a0c-a281-4e60-8068-43e07f57c3be",
-    "generated_at_utc": "2026-11-28T10:19:04.425794+00:00",
+    "attestation_uuid": "33e571bd-6999-407f-ae7a-6b956894c3c6",
+    "generated_at_utc": "2026-11-28T12:26:32.262863+00:00",
     "is_dirty_source_tree": true,
     "milestone": "Stage 3.7C.6 Attestation Acceptance Hardening & Independent Runtime Verification",
-    "source_commit_sha": "ac39ff868ab1025baf65c45771304814b76ae4b2",
-    "source_tree_digest_sha256": "8c50a0bb71ab3478f4e9d205335794457ab0d7b18916e6e822fd56bc4ec3fd62"
+    "source_commit_sha": "7fedd9b36c357330557942a678540e97814581fe",
+    "source_tree_digest_sha256": "7246a4d4d411999b75bada6cdb3576b434348404991b3d1645263f1eb9cc4f00"
   },
   "runtime_capabilities": {
     "docker_available": false,
@@ -274,5 +418,5 @@
   "schema_version": "2.2.0",
   "signature_public_key_hex": "f358db11ce627531bb342ab04c03f34a345e931ca993aa660ecec4d55c96fc5c",
   "signature_scheme": "Ed25519-NON_PRODUCTION_TEST_KEY",
-  "source_commit_sha": "ac39ff868ab1025baf65c45771304814b76ae4b2"
+  "source_commit_sha": "7fedd9b36c357330557942a678540e97814581fe"
 }

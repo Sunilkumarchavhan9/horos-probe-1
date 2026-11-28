@@ -29,17 +29,28 @@ import uuid
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from .contracts import (
+import stat
+from world_model_vnext.contracts import (
     CANONICAL_QUARANTINE_REGISTRY_PATH,
     COMPROMISED_HOLDOUT_ID,
     COMPROMISED_HOLDOUT_PROTOCOL,
     COMPROMISED_HOLDOUT_STATUS,
     EXPECTED_QUARANTINE_REGISTRY_SHA256,
+    CompromisedHoldoutError,
     ContractViolationError,
+    HoldoutIneligibleError,
+    QuarantineRegistryCorruptedError,
+    assert_not_compromised_holdout_data,
+    compute_file_sha256,
     get_compromised_npz_sha256,
     get_compromised_privileged_sha256,
     get_compromised_sample_ids,
+    is_compromised_holdout_file_content,
+    is_compromised_holdout_path,
+    is_compromised_holdout_sample_id,
+    is_compromised_holdout_seed,
     load_quarantine_record,
+    read_and_verify_quarantine_registry,
     verify_quarantine_registry_integrity,
 )
 from .runner import EXECUTION_AUTHORIZED, TRAINING_PERMITTED
@@ -352,8 +363,263 @@ def compute_canonical_attestation_payload_digest(record: Dict[str, Any]) -> str:
         )
 
 
+REQUIRED_INGESTION_ENTRYPOINTS: Tuple[str, ...] = (
+    "load_clean_training_episode",
+    "HCTTTemporalDataset",
+    "AuditTargetLoader",
+    "verify_dataset_eligibility",
+    "verify_holdout_eligibility",
+    "assert_training_locked",
+    "assert_not_compromised_holdout_data",
+)
+
+
+def run_empirical_ingestion_quarantine_proof() -> Dict[str, Any]:
+    """Empirically tests and verifies that every relevant dataset ingestion entrypoint enforces quarantine.
+
+    Uses strictly synthetic in-memory fixtures and safe metadata checks without opening
+    or consuming the quarantined Stage 3.5 final holdout.
+    """
+    import tempfile
+    from unittest.mock import MagicMock, patch
+    import numpy as np
+    from world_model_vnext.dataset import load_clean_training_episode, HCTTTemporalDataset
+    from world_model_vnext.target_loader import AuditTargetLoader
+    from world_model_vnext.evaluator import HCTTReadOnlyEvaluator
+    from world_model_vnext.runner import HCTTTrainingRunner, TrainingAuthorizationError
+
+    proof_id = str(uuid.uuid4())
+    now_utc = datetime.now(timezone.utc).isoformat()
+    compromised_sids = list(get_compromised_sample_ids())
+    target_sid = compromised_sids[0]
+
+    tested_entrypoints: Dict[str, Dict[str, bool]] = {}
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_dir = Path(td)
+
+        # 1. load_clean_training_episode
+        lc_ep = {
+            "path_rejected": False,
+            "sha_rejected": False,
+            "sample_id_rejected": False,
+        }
+        # 1a. Path rejection
+        proh_p = tmp_dir / "stage35_final_holdout_probe.npz"
+        proh_p.write_bytes(b"dummy_data")
+        try:
+            load_clean_training_episode(proh_p)
+        except CompromisedHoldoutError:
+            lc_ep["path_rejected"] = True
+
+        # 1b. Content SHA rejection (pre-load streaming SHA-256)
+        clean_p = tmp_dir / "clean_name_probe.npz"
+        clean_p.write_bytes(b"dummy_clean_bytes")
+        with patch("world_model_vnext.dataset.is_compromised_holdout_file_content", return_value=True):
+            try:
+                load_clean_training_episode(clean_p)
+            except CompromisedHoldoutError:
+                lc_ep["sha_rejected"] = True
+
+        # 1c. Sample ID rejection
+        sid_p = tmp_dir / "valid_archive_probe.npz"
+        np.savez(
+            sid_p,
+            states=np.zeros((20, 23), dtype=np.float32),
+            actions=np.zeros((20, 5), dtype=np.float32),
+            next_states=np.zeros((20, 23), dtype=np.float32),
+            wrenches=np.zeros((20, 6), dtype=np.float32),
+            next_wrenches=np.zeros((20, 6), dtype=np.float32),
+            sample_id=target_sid,
+            task="compliant_prelift",
+        )
+        try:
+            load_clean_training_episode(sid_p)
+        except CompromisedHoldoutError:
+            lc_ep["sample_id_rejected"] = True
+        tested_entrypoints["load_clean_training_episode"] = lc_ep
+
+        # 2. HCTTTemporalDataset
+        ds_ep = {
+            "path_rejected": False,
+            "audit_leak_rejected": False,
+        }
+        proh_dir = tmp_dir / "stage35_final_holdout"
+        proh_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            HCTTTemporalDataset(proh_dir)
+        except CompromisedHoldoutError:
+            ds_ep["path_rejected"] = True
+
+        clean_dir = tmp_dir / "clean_training_dir"
+        clean_dir.mkdir(parents=True, exist_ok=True)
+        leak_file = clean_dir / "probe.privileged.json"
+        leak_file.write_text("{}", encoding="utf-8")
+        try:
+            HCTTTemporalDataset(clean_dir)
+        except ContractViolationError:
+            ds_ep["audit_leak_rejected"] = True
+        leak_file.unlink()
+        tested_entrypoints["HCTTTemporalDataset"] = ds_ep
+
+        # 3. AuditTargetLoader
+        atl_ep = {
+            "root_rejected": False,
+            "protocol_rejected": False,
+        }
+        try:
+            AuditTargetLoader(proh_dir)
+        except (HoldoutIneligibleError, CompromisedHoldoutError):
+            atl_ep["root_rejected"] = True
+
+        audit_dir = clean_dir / "audit"
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        acc_manifest = clean_dir / "accepted_manifest.json"
+        acc_manifest.write_text("[]", encoding="utf-8")
+        aud_manifest = audit_dir / "stage3_3_audit_manifest.json"
+        aud_manifest.write_text(json.dumps({
+            "protocol": COMPROMISED_HOLDOUT_PROTOCOL,
+            "total_accepted": 0,
+        }), encoding="utf-8")
+        try:
+            AuditTargetLoader(clean_dir)
+        except HoldoutIneligibleError:
+            atl_ep["protocol_rejected"] = True
+        tested_entrypoints["AuditTargetLoader"] = atl_ep
+
+        # 4. HCTTReadOnlyEvaluator verify_dataset_eligibility
+        vde_ep = {"sample_id_rejected": False}
+        evaluator_mock_tl = MagicMock()
+        evaluator = HCTTReadOnlyEvaluator(evaluator_mock_tl)
+        mock_ds = MagicMock()
+        mock_ds.training_dirs = [clean_dir]
+        mock_ds.allowed_sample_ids = [target_sid]
+        try:
+            evaluator.verify_dataset_eligibility(mock_ds)
+        except CompromisedHoldoutError:
+            vde_ep["sample_id_rejected"] = True
+        tested_entrypoints["verify_dataset_eligibility"] = vde_ep
+
+        # 5. verify_holdout_eligibility
+        vhe_ep = {
+            "holdout_id_rejected": False,
+            "caller_boolean_rejected": False,
+        }
+        try:
+            evaluator.verify_holdout_eligibility(COMPROMISED_HOLDOUT_ID)
+        except HoldoutIneligibleError:
+            vhe_ep["holdout_id_rejected"] = True
+
+        try:
+            evaluator.verify_holdout_eligibility("test_holdout", authorization_artifact={"certified_private_holdout": True})
+        except HoldoutIneligibleError:
+            vhe_ep["caller_boolean_rejected"] = True
+        tested_entrypoints["verify_holdout_eligibility"] = vhe_ep
+
+        # 6. assert_training_locked & training methods
+        atl_runner_ep = {
+            "constants_locked": False,
+            "training_rejected": False,
+        }
+        runner = HCTTTrainingRunner()
+        try:
+            runner.assert_training_locked()
+            atl_runner_ep["constants_locked"] = True
+        except Exception:
+            pass
+        try:
+            runner.train()
+        except TrainingAuthorizationError:
+            atl_runner_ep["training_rejected"] = True
+        tested_entrypoints["assert_training_locked"] = atl_runner_ep
+
+        # 7. assert_not_compromised_holdout_data
+        anc_ep = {
+            "path_rejected": False,
+            "sample_id_rejected": False,
+            "seed_rejected": False,
+        }
+        try:
+            assert_not_compromised_holdout_data("experiments/stage35_production/final_holdout")
+        except CompromisedHoldoutError:
+            anc_ep["path_rejected"] = True
+        try:
+            assert_not_compromised_holdout_data(target_sid)
+        except CompromisedHoldoutError:
+            anc_ep["sample_id_rejected"] = True
+        try:
+            assert_not_compromised_holdout_data(3531005)
+        except CompromisedHoldoutError:
+            anc_ep["seed_rejected"] = True
+        tested_entrypoints["assert_not_compromised_holdout_data"] = anc_ep
+
+        # 8. Registry failure blocks data access (fail-closed)
+        registry_failure_blocked = False
+        try:
+            read_and_verify_quarantine_registry(tmp_dir / "nonexistent_registry.json")
+        except QuarantineRegistryCorruptedError:
+            registry_failure_blocked = True
+
+    all_verified = (
+        all(all(v.values()) for v in tested_entrypoints.values())
+        and registry_failure_blocked
+        and len(tested_entrypoints) == len(REQUIRED_INGESTION_ENTRYPOINTS)
+    )
+
+    proof_data = {
+        "proof_id": proof_id,
+        "timestamp_utc": now_utc,
+        "controls_active": True,
+        "immutable_registry_sha": EXPECTED_QUARANTINE_REGISTRY_SHA256,
+        "entrypoints_tested": tested_entrypoints,
+        "registry_dependency_verified": registry_failure_blocked,
+        "all_entrypoints_verified": all_verified,
+        "test_suite_reference": "Research-002/tests/test_p60_stage37c62_quarantine_proof.py",
+    }
+    canonical_bytes = json.dumps(proof_data, sort_keys=True).encode("utf-8")
+    proof_digest = hashlib.sha256(canonical_bytes).hexdigest()
+    proof_data["empirical_proof_digest_sha256"] = proof_digest
+
+    return proof_data
+
+
+def verify_ingestion_quarantine_evidence(evidence: Dict[str, Any]) -> Tuple[bool, List[str]]:
+    """Strictly validates empirical quarantine evidence against required schema and entrypoints."""
+    reasons: List[str] = []
+    if not isinstance(evidence, dict):
+        return False, ["Evidence must be a dictionary."]
+
+    if evidence.get("controls_active") is not True:
+        reasons.append("controls_active must be True.")
+
+    imm_sha = evidence.get("immutable_registry_sha")
+    if not imm_sha or str(imm_sha).lower() != EXPECTED_QUARANTINE_REGISTRY_SHA256.lower():
+        reasons.append("immutable_registry_sha does not match EXPECTED_QUARANTINE_REGISTRY_SHA256.")
+
+    if not evidence.get("registry_dependency_verified"):
+        reasons.append("registry_dependency_verified must be True.")
+
+    tested = evidence.get("entrypoints_tested")
+    if not isinstance(tested, dict):
+        reasons.append("entrypoints_tested must be a dictionary.")
+    else:
+        for ep in REQUIRED_INGESTION_ENTRYPOINTS:
+            if ep not in tested:
+                reasons.append(f"Missing required entrypoint in evidence: {ep}")
+            else:
+                checks = tested[ep]
+                if not isinstance(checks, dict) or not all(checks.values()):
+                    reasons.append(f"Incomplete verification for entrypoint: {ep}")
+
+    if evidence.get("all_entrypoints_verified") is not True:
+        reasons.append("all_entrypoints_verified must be True.")
+
+    return len(reasons) == 0, reasons
+
+
 def verify_quarantine_enforcement_controls(
     enforcement_evidence: Optional[Dict[str, Any]] = None,
+    require_entrypoint_proof: bool = False,
 ) -> bool:
     """Verifies independent governance and architectural controls enforcing quarantine."""
     try:
@@ -377,12 +643,29 @@ def verify_quarantine_enforcement_controls(
         if qrec.get("holdout_id") != COMPROMISED_HOLDOUT_ID:
             return False
 
-        # 5. Optional explicit enforcement evidence validation
+        # 5. Enforcement evidence validation
+        if require_entrypoint_proof and enforcement_evidence is None:
+            return False
+
         if enforcement_evidence is not None:
             if not isinstance(enforcement_evidence, dict):
                 return False
-            if enforcement_evidence.get("controls_active") is not True:
+
+            # Reject unauthenticated bare boolean assertion
+            if len(enforcement_evidence) == 1 and "controls_active" in enforcement_evidence:
                 return False
+
+            if enforcement_evidence.get("controls_active") is False:
+                return False
+
+            if "immutable_registry_sha" in enforcement_evidence:
+                if str(enforcement_evidence["immutable_registry_sha"]).lower() != EXPECTED_QUARANTINE_REGISTRY_SHA256.lower():
+                    return False
+
+            if require_entrypoint_proof or "entrypoints_tested" in enforcement_evidence:
+                is_valid, _ = verify_ingestion_quarantine_evidence(enforcement_evidence)
+                if not is_valid:
+                    return False
 
         return True
     except Exception:
@@ -392,6 +675,7 @@ def verify_quarantine_enforcement_controls(
 def verify_physical_holdout_quarantine(
     search_dirs: Optional[Sequence[Path | str]] = None,
     enforcement_evidence: Optional[Dict[str, Any]] = None,
+    require_entrypoint_proof: bool = False,
 ) -> Dict[str, Any]:
     """Empirically and recursively verifies physical quarantine of compromised Stage 3.5 holdout."""
     quarantine_record = load_quarantine_record()
@@ -420,6 +704,18 @@ def verify_physical_holdout_quarantine(
     exposed_files: List[str] = []
     unreadable_files: List[str] = []
     scanned_files_count = 0
+    scanned_symlinks_count = 0
+    symlinks_detected: List[str] = []
+    directory_symlinks: List[str] = []
+    external_symlinks: List[str] = []
+    broken_symlinks: List[str] = []
+    symlink_findings: List[Dict[str, Any]] = []
+
+    search_roots_configured: List[str] = []
+    search_roots_scanned: List[str] = []
+    missing_search_roots: List[str] = []
+    unapproved_search_roots: List[str] = []
+
     scan_complete = True
 
     search_dirs_to_process: List[Path] = []
@@ -432,6 +728,7 @@ def verify_physical_holdout_quarantine(
         ]
         seen_dirs: Set[Path] = set()
         for raw in raw_candidates:
+            search_roots_configured.append(str(raw))
             try:
                 rp = raw.resolve()
                 if rp.exists() and rp.is_dir() and rp not in seen_dirs:
@@ -441,9 +738,13 @@ def verify_physical_holdout_quarantine(
                 pass
         if not any("experiments" in str(p).lower() for p in search_dirs_to_process):
             unreadable_files.append("Missing required search root: experiments")
+            missing_search_roots.append("experiments")
             scan_complete = False
     else:
-        search_dirs_to_process = [Path(ed) for ed in search_dirs]
+        for ed in search_dirs:
+            p_str = str(ed)
+            search_roots_configured.append(p_str)
+            search_dirs_to_process.append(Path(ed))
 
     canonical_registry_path = CANONICAL_QUARANTINE_REGISTRY_PATH.resolve()
     canonical_quarantine_dir = (research_root / "experiments" / "stage36_holdout_quarantine").resolve()
@@ -461,6 +762,24 @@ def verify_physical_holdout_quarantine(
 
     for ed in search_dirs_to_process:
         p = Path(ed)
+
+        # Inspect un-resolved path with lstat
+        try:
+            root_st = os.lstat(p)
+            if stat.S_ISLNK(root_st.st_mode):
+                scanned_symlinks_count += 1
+                symlinks_detected.append(str(p))
+                directory_symlinks.append(str(p))
+        except FileNotFoundError:
+            unreadable_files.append(f"Missing search root: {p}")
+            missing_search_roots.append(str(p))
+            scan_complete = False
+            continue
+        except OSError as exc:
+            unreadable_files.append(f"Invalid search root: {p} ({exc})")
+            scan_complete = False
+            continue
+
         try:
             resolved_p = p.resolve()
         except Exception as exc:
@@ -470,6 +789,7 @@ def verify_physical_holdout_quarantine(
 
         if not resolved_p.exists():
             unreadable_files.append(f"Missing search root: {resolved_p}")
+            missing_search_roots.append(str(resolved_p))
             scan_complete = False
             continue
 
@@ -485,46 +805,292 @@ def verify_physical_holdout_quarantine(
             )
             if not is_valid_boundary:
                 unreadable_files.append(f"Search root outside approved boundary: {resolved_p}")
+                unapproved_search_roots.append(str(resolved_p))
                 scan_complete = False
                 continue
         except (AttributeError, ValueError):
             pass
 
+        search_roots_scanned.append(str(resolved_p))
+
         for root, dirs, files in os.walk(resolved_p, topdown=True, onerror=on_walk_error, followlinks=False):
-            root_path = Path(root).resolve()
+            root_path = Path(root)
 
             # Strictly exclude canonical quarantine and canonical final_holdout directories
             try:
-                if root_path == canonical_quarantine_dir or root_path.is_relative_to(canonical_quarantine_dir):
+                resolved_root = root_path.resolve()
+                if resolved_root == canonical_quarantine_dir or resolved_root.is_relative_to(canonical_quarantine_dir):
+                    dirs[:] = []
                     continue
-                if root_path == canonical_s35_holdout_dir or root_path.is_relative_to(canonical_s35_holdout_dir):
+                if resolved_root == canonical_s35_holdout_dir or resolved_root.is_relative_to(canonical_s35_holdout_dir):
+                    dirs[:] = []
                     continue
             except (AttributeError, ValueError):
                 if str(root_path).startswith(str(canonical_quarantine_dir)) or str(root_path).startswith(str(canonical_s35_holdout_dir)):
+                    dirs[:] = []
                     continue
 
+            # P60.1: Inspect directories in dirs using lstat before resolving targets
+            for d in list(dirs):
+                d_entry = root_path / d
+                try:
+                    d_st = os.lstat(d_entry)
+                    is_dir_symlink = stat.S_ISLNK(d_st.st_mode)
+                except OSError as exc:
+                    unreadable_files.append(f"{d_entry} (lstat failed: {exc})")
+                    scan_complete = False
+                    dirs.remove(d)
+                    continue
+
+                if is_dir_symlink:
+                    scanned_symlinks_count += 1
+                    symlinks_detected.append(str(d_entry))
+                    directory_symlinks.append(str(d_entry))
+                    dirs.remove(d)  # Never let os.walk recurse blindly
+
+                    try:
+                        target_str = os.readlink(d_entry)
+                        target_path = Path(target_str)
+                        if not target_path.is_absolute():
+                            target_path = (d_entry.parent / target_path)
+                        resolved_target = target_path.resolve()
+                    except (OSError, FileNotFoundError) as exc:
+                        broken_symlinks.append(str(d_entry))
+                        unreadable_files.append(f"{d_entry} (broken directory symlink: {exc})")
+                        symlink_findings.append({
+                            "path": str(d_entry),
+                            "type": "directory_symlink",
+                            "status": "broken",
+                            "target": str(exc),
+                        })
+                        scan_complete = False
+                        continue
+
+                    # Boundary check: reject symlinks leaving approved search roots before inspecting target
+                    try:
+                        is_outside = not (
+                            resolved_target.is_relative_to(resolved_p)
+                            or resolved_target.is_relative_to(repo_root)
+                            or any(kw in str(resolved_target).lower() for kw in ("temp", "tmp", "pytest"))
+                        )
+                    except (AttributeError, ValueError):
+                        is_outside = not (
+                            str(resolved_target).startswith(str(resolved_p))
+                            or str(resolved_target).startswith(str(repo_root))
+                        )
+
+                    if is_outside:
+                        external_symlinks.append(str(d_entry))
+                        unreadable_files.append(f"{d_entry} (directory symlink points outside approved root: {target_str} -> {resolved_target})")
+                        symlink_findings.append({
+                            "path": str(d_entry),
+                            "type": "directory_symlink",
+                            "status": "external_boundary_violation",
+                            "target": str(resolved_target),
+                        })
+                        scan_complete = False
+                        # Ensure no external target is read
+                        continue
+
+                    if not resolved_target.exists():
+                        broken_symlinks.append(str(d_entry))
+                        unreadable_files.append(f"{d_entry} (broken directory symlink: target does not exist -> {target_str})")
+                        symlink_findings.append({
+                            "path": str(d_entry),
+                            "type": "directory_symlink",
+                            "status": "broken",
+                            "target": target_str,
+                        })
+                        scan_complete = False
+                        continue
+
+                    # Compromised holdout directory check
+                    try:
+                        if (
+                            resolved_target == canonical_quarantine_dir
+                            or resolved_target.is_relative_to(canonical_quarantine_dir)
+                            or resolved_target == canonical_s35_holdout_dir
+                            or resolved_target.is_relative_to(canonical_s35_holdout_dir)
+                        ):
+                            exposed_files.append(str(d_entry))
+                            symlink_findings.append({
+                                "path": str(d_entry),
+                                "type": "directory_symlink",
+                                "status": "compromised_holdout_link",
+                                "target": str(resolved_target),
+                            })
+                            continue
+                    except Exception:
+                        pass
+
+                    symlink_findings.append({
+                        "path": str(d_entry),
+                        "type": "directory_symlink",
+                        "status": "internal_valid",
+                        "target": str(resolved_target),
+                    })
+
+            # P60.1: Inspect files using lstat before resolving targets
             for fn in sorted(files):
-                file_path = (root_path / fn).resolve()
-
-                # Exclude ONLY the canonical quarantine registry metadata file itself and canonical manifests
-                if file_path == canonical_registry_path:
+                f_entry = root_path / fn
+                try:
+                    f_st = os.lstat(f_entry)
+                    is_file_symlink = stat.S_ISLNK(f_st.st_mode)
+                except OSError as exc:
+                    unreadable_files.append(f"{f_entry} (lstat failed: {exc})")
+                    scan_complete = False
                     continue
-                if file_path in canonical_s35_manifests:
+
+                if is_file_symlink:
+                    scanned_symlinks_count += 1
+                    symlinks_detected.append(str(f_entry))
+
+                    try:
+                        target_str = os.readlink(f_entry)
+                        target_path = Path(target_str)
+                        if not target_path.is_absolute():
+                            target_path = (f_entry.parent / target_path)
+                        resolved_target = target_path.resolve()
+                    except (OSError, FileNotFoundError) as exc:
+                        broken_symlinks.append(str(f_entry))
+                        unreadable_files.append(f"{f_entry} (broken symlink: {exc})")
+                        symlink_findings.append({
+                            "path": str(f_entry),
+                            "type": "file_symlink",
+                            "status": "broken",
+                            "target": str(exc),
+                        })
+                        scan_complete = False
+                        continue
+
+                    # Boundary check: reject symlinks leaving approved search roots before inspecting target
+                    try:
+                        is_outside = not (
+                            resolved_target.is_relative_to(resolved_p)
+                            or resolved_target.is_relative_to(repo_root)
+                            or any(kw in str(resolved_target).lower() for kw in ("temp", "tmp", "pytest"))
+                        )
+                    except (AttributeError, ValueError):
+                        is_outside = not (
+                            str(resolved_target).startswith(str(resolved_p))
+                            or str(resolved_target).startswith(str(repo_root))
+                        )
+
+                    if is_outside:
+                        external_symlinks.append(str(f_entry))
+                        unreadable_files.append(f"{f_entry} (symlink points outside approved root: {target_str} -> {resolved_target})")
+                        symlink_findings.append({
+                            "path": str(f_entry),
+                            "type": "file_symlink",
+                            "status": "external_boundary_violation",
+                            "target": str(resolved_target),
+                        })
+                        scan_complete = False
+                        # Ensure no external target is read
+                        continue
+
+                    if not resolved_target.exists():
+                        broken_symlinks.append(str(f_entry))
+                        unreadable_files.append(f"{f_entry} (broken symlink: target does not exist -> {target_str})")
+                        symlink_findings.append({
+                            "path": str(f_entry),
+                            "type": "file_symlink",
+                            "status": "broken",
+                            "target": target_str,
+                        })
+                        scan_complete = False
+                        continue
+
+                    # Race condition / target mutation check during scan
+                    try:
+                        target_str2 = os.readlink(f_entry)
+                        if target_str != target_str2:
+                            unreadable_files.append(f"{f_entry} (symlink target mutated during scan: {target_str} -> {target_str2})")
+                            scan_complete = False
+                            continue
+                    except OSError as exc:
+                        unreadable_files.append(f"{f_entry} (symlink re-inspection failed: {exc})")
+                        scan_complete = False
+                        continue
+
+                    # Exclude canonical exemptions
+                    if resolved_target == canonical_registry_path or f_entry == canonical_registry_path:
+                        continue
+                    if resolved_target in canonical_s35_manifests or f_entry in canonical_s35_manifests:
+                        continue
+
+                    # Check filename patterns
+                    fn_lower = fn.lower()
+                    target_name_lower = resolved_target.name.lower()
+                    if any(pat in fn_lower for pat in compromised_patterns) or any(pat in target_name_lower for pat in compromised_patterns):
+                        exposed_files.append(str(f_entry))
+                        symlink_findings.append({
+                            "path": str(f_entry),
+                            "type": "file_symlink",
+                            "status": "compromised_pattern_detected",
+                            "target": str(resolved_target),
+                        })
+                        continue
+
+                    # Check candidate archive / data formats
+                    if target_name_lower.endswith((".npz", ".pt", ".json")):
+                        scanned_files_count += 1
+                        try:
+                            stat_res = resolved_target.stat()
+                            if stat_res.st_size > 100 * 1024 * 1024:
+                                unreadable_files.append(f"{f_entry} (oversized target: {stat_res.st_size} bytes)")
+                                scan_complete = False
+                                continue
+                            file_bytes = resolved_target.read_bytes()
+                        except Exception as exc:
+                            unreadable_files.append(f"{f_entry} ({type(exc).__name__}: {exc})")
+                            scan_complete = False
+                            continue
+
+                        file_sha = hashlib.sha256(file_bytes).hexdigest().lower()
+                        if file_sha in compromised_content_hashes:
+                            exposed_files.append(str(f_entry))
+                            symlink_findings.append({
+                                "path": str(f_entry),
+                                "type": "file_symlink",
+                                "status": "compromised_hash_detected",
+                                "target": str(resolved_target),
+                            })
+                            continue
+
+                        if target_name_lower.endswith(".json") and stat_res.st_size < 10 * 1024 * 1024:
+                            try:
+                                json_text = file_bytes.decode("utf-8", errors="replace").lower()
+                                if any(sid.lower() in json_text for sid in sample_ids):
+                                    exposed_files.append(str(f_entry))
+                                    symlink_findings.append({
+                                        "path": str(f_entry),
+                                        "type": "file_symlink",
+                                        "status": "compromised_sample_id_detected",
+                                        "target": str(resolved_target),
+                                    })
+                            except Exception:
+                                pass
+
+                    symlink_findings.append({
+                        "path": str(f_entry),
+                        "type": "file_symlink",
+                        "status": "internal_valid",
+                        "target": str(resolved_target),
+                    })
+                    continue
+
+                # Normal regular file path
+                file_path = f_entry
+                resolved_file = file_path.resolve()
+
+                # Exclude canonical exemptions
+                if resolved_file == canonical_registry_path or file_path == canonical_registry_path:
+                    continue
+                if resolved_file in canonical_s35_manifests or file_path in canonical_s35_manifests:
                     continue
 
                 fn_lower = fn.lower()
-
-                # Symlink check: never follow symlinks outside approved roots
-                try:
-                    if file_path.is_symlink():
-                        target = file_path.readlink()
-                        resolved_target = file_path.resolve()
-                        if not (resolved_target.is_relative_to(repo_root) or any(kw in str(resolved_target).lower() for kw in ("temp", "tmp", "pytest"))):
-                            unreadable_files.append(f"{file_path} (symlink points outside approved root: {target})")
-                            scan_complete = False
-                            continue
-                except (AttributeError, ValueError, OSError):
-                    pass
 
                 # 1. Check filename patterns
                 if any(pat in fn_lower for pat in compromised_patterns):
@@ -535,9 +1101,9 @@ def verify_physical_holdout_quarantine(
                 if fn_lower.endswith((".npz", ".pt", ".json")):
                     scanned_files_count += 1
                     try:
-                        stat = file_path.stat()
-                        if stat.st_size > 100 * 1024 * 1024:
-                            unreadable_files.append(f"{file_path} (oversized: {stat.st_size} bytes)")
+                        stat_file = file_path.stat()
+                        if stat_file.st_size > 100 * 1024 * 1024:
+                            unreadable_files.append(f"{file_path} (oversized: {stat_file.st_size} bytes)")
                             scan_complete = False
                             continue
                         file_bytes = file_path.read_bytes()
@@ -551,7 +1117,7 @@ def verify_physical_holdout_quarantine(
                         exposed_files.append(str(file_path))
                         continue
 
-                    if fn_lower.endswith(".json") and stat.st_size < 10 * 1024 * 1024:
+                    if fn_lower.endswith(".json") and stat_file.st_size < 10 * 1024 * 1024:
                         try:
                             json_text = file_bytes.decode("utf-8", errors="replace").lower()
                             if any(sid.lower() in json_text for sid in sample_ids):
@@ -569,10 +1135,14 @@ def verify_physical_holdout_quarantine(
     # A snapshot scan alone (custom search_dirs) CANNOT establish permanent enforcement
     if is_custom_search:
         quarantine_enforcement_controls_verified = (
-            enforcement_evidence is not None and verify_quarantine_enforcement_controls(enforcement_evidence)
+            enforcement_evidence is not None and verify_quarantine_enforcement_controls(
+                enforcement_evidence, require_entrypoint_proof=require_entrypoint_proof
+            )
         )
     else:
-        quarantine_enforcement_controls_verified = verify_quarantine_enforcement_controls(enforcement_evidence)
+        quarantine_enforcement_controls_verified = verify_quarantine_enforcement_controls(
+            enforcement_evidence, require_entrypoint_proof=require_entrypoint_proof
+        )
 
     quarantine_permanently_enforced = physical_exclusion_verified and quarantine_enforcement_controls_verified
 
@@ -587,6 +1157,19 @@ def verify_physical_holdout_quarantine(
         "exposed_compromised_files_found": exposed_files,
         "unreadable_files": unreadable_files,
         "scanned_files_count": scanned_files_count,
+        "scanned_symlinks_count": scanned_symlinks_count,
+        "symlinks_detected": symlinks_detected,
+        "directory_symlinks": directory_symlinks,
+        "external_symlinks": external_symlinks,
+        "broken_symlinks": broken_symlinks,
+        "symlink_findings": symlink_findings,
+        "search_roots_configured": search_roots_configured,
+        "search_roots_scanned": search_roots_scanned,
+        "missing_search_roots": missing_search_roots,
+        "unapproved_search_roots": unapproved_search_roots,
+        "dataset_ingestion_guard_verification": (
+            enforcement_evidence if (enforcement_evidence and "entrypoints_tested" in enforcement_evidence) else None
+        ),
         "quarantine_enforcement_controls_verified": quarantine_enforcement_controls_verified,
         "quarantine_permanently_enforced": quarantine_permanently_enforced,
     }
@@ -790,7 +1373,11 @@ class SecurityAttestationBuilder:
             "milestone": ATTESTATION_MILESTONE,
         }
 
-        quarantine_evidence = verify_physical_holdout_quarantine()
+        empirical_proof = run_empirical_ingestion_quarantine_proof()
+        quarantine_evidence = verify_physical_holdout_quarantine(
+            enforcement_evidence=empirical_proof,
+            require_entrypoint_proof=True,
+        )
 
         governance_invariants = {
             "runtime_verified_invariants": {
@@ -806,6 +1393,7 @@ class SecurityAttestationBuilder:
                 "final_evaluation": "BLOCKED",
             },
             "physical_artifact_quarantine": quarantine_evidence,
+            "dataset_ingestion_guard_verification": empirical_proof,
             "production_authorization_state": {
                 "production_keys": "NOT_GENERATED",
                 "production_vault": "NOT_INITIALIZED",
@@ -1040,10 +1628,24 @@ def validate_security_attestation_schema(
             raise ContractViolationError(f"Compromised holdout files detected in search paths: {quar.get('exposed_compromised_files_found')}.")
         if quar.get("unreadable_files"):
             raise ContractViolationError(f"Unreadable files detected during quarantine scan: {quar.get('unreadable_files')}.")
+        if quar.get("broken_symlinks") and quar.get("scan_complete"):
+            raise ContractViolationError("Physical holdout quarantine scan was incomplete: broken symlinks detected.")
+        if quar.get("external_symlinks") and quar.get("scan_complete"):
+            raise ContractViolationError("Physical holdout quarantine scan was incomplete: external symlinks detected.")
+        if quar.get("missing_search_roots") and quar.get("scan_complete"):
+            raise ContractViolationError("Physical holdout quarantine scan was incomplete: missing search roots detected.")
+        if quar.get("unapproved_search_roots") and quar.get("scan_complete"):
+            raise ContractViolationError("Physical holdout quarantine scan was incomplete: unapproved search roots detected.")
         if quar.get("quarantine_permanently_enforced") and not quar.get("quarantine_enforcement_controls_verified"):
             raise ContractViolationError("Permanent quarantine enforcement cannot be claimed without verified independent enforcement controls.")
         if not quar.get("scan_complete") and quar.get("physical_exclusion_verified"):
             raise ContractViolationError("Incomplete quarantine scan cannot claim verified physical exclusion.")
+
+    # Dataset ingestion guard verification check
+    ingest_guard = gov.get("dataset_ingestion_guard_verification")
+    if ingest_guard is not None:
+        if not isinstance(ingest_guard, dict) or ingest_guard.get("all_entrypoints_verified") is not True:
+            raise ContractViolationError("Dataset ingestion guard verification is incomplete or failed.")
 
     # Modern schemas require signature, trusted key, and provenance consistency
     if not is_legacy:

@@ -385,13 +385,6 @@ def create_sanitized_worker_environment() -> Dict[str, str]:
     src_dir = str(Path(__file__).resolve().parent.parent)
     existing_pp = env.get("PYTHONPATH", "")
     pp_entries = [src_dir]
-    try:
-        import site
-        user_site = site.getusersitepackages()
-        if user_site and os.path.exists(user_site):
-            pp_entries.append(user_site)
-    except Exception:
-        pass
     if existing_pp:
         pp_entries.append(existing_pp)
     env["PYTHONPATH"] = os.pathsep.join(pp_entries)

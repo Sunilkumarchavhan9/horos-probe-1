@@ -890,6 +890,8 @@ def verify_physical_holdout_quarantine(
         unreadable_files.append(f"Directory traversal error: {err}")
         scan_complete = False
 
+    pending_directory_symlink_checks: List[Tuple[Path, Path]] = []
+
     for ed in search_dirs_to_process:
         p = Path(ed)
 
@@ -897,9 +899,10 @@ def verify_physical_holdout_quarantine(
         try:
             root_st = os.lstat(p)
             if stat.S_ISLNK(root_st.st_mode):
-                scanned_symlinks_count += 1
-                symlinks_detected.append(str(p))
-                directory_symlinks.append(str(p))
+                if str(p) not in symlinks_detected:
+                    scanned_symlinks_count += 1
+                    symlinks_detected.append(str(p))
+                    directory_symlinks.append(str(p))
         except FileNotFoundError:
             unreadable_files.append(f"Missing search root: {p}")
             missing_search_roots.append(str(p))
@@ -1039,28 +1042,8 @@ def verify_physical_holdout_quarantine(
                     except Exception:
                         pass
 
-                    # Target coverage check: require target to be covered by an approved scan root
-                    is_target_scanned = any(
-                        (resolved_target == s_root or resolved_target.is_relative_to(s_root))
-                        for s_root in search_roots_scanned_paths
-                    )
-                    if not is_target_scanned:
-                        unreadable_files.append(f"{d_entry} (directory symlink points to unscanned target: {resolved_target})")
-                        symlink_findings.append({
-                            "path": str(d_entry),
-                            "type": "directory_symlink",
-                            "status": "unscanned_directory_target",
-                            "target": str(resolved_target),
-                        })
-                        scan_complete = False
-                        continue
-
-                    symlink_findings.append({
-                        "path": str(d_entry),
-                        "type": "directory_symlink",
-                        "status": "internal_valid",
-                        "target": str(resolved_target),
-                    })
+                    # Target coverage check: defer evaluation until all search roots are known
+                    pending_directory_symlink_checks.append((d_entry, resolved_target))
 
             # P60.1: Inspect files using lstat before resolving targets
             for fn in sorted(files):
@@ -1249,6 +1232,29 @@ def verify_physical_holdout_quarantine(
                                 exposed_files.append(str(file_path))
                         except Exception:
                             pass
+
+    # Evaluate deferred directory symlink target coverage against all processed search roots
+    for d_entry, resolved_target in pending_directory_symlink_checks:
+        is_target_scanned = any(
+            (resolved_target == s_root or resolved_target.is_relative_to(s_root))
+            for s_root in search_roots_scanned_paths
+        )
+        if not is_target_scanned:
+            unreadable_files.append(f"{d_entry} (directory symlink points to unscanned target: {resolved_target})")
+            symlink_findings.append({
+                "path": str(d_entry),
+                "type": "directory_symlink",
+                "status": "unscanned_directory_target",
+                "target": str(resolved_target),
+            })
+            scan_complete = False
+        else:
+            symlink_findings.append({
+                "path": str(d_entry),
+                "type": "directory_symlink",
+                "status": "internal_valid",
+                "target": str(resolved_target),
+            })
 
     if unreadable_files:
         scan_complete = False
@@ -1744,7 +1750,7 @@ def validate_security_attestation_schema(
         raise ContractViolationError("Governance state breached: production_vault != NOT_INITIALIZED.")
 
     # Quarantine evidence verification
-    quar = gov.get("physical_artifact_quarantine", {})
+    quar = gov.get("physical_artifact_quarantine") or gov.get("holdout_quarantine_enforcement") or {}
     if quar:
         if not quar.get("scan_complete", True):
             raise ContractViolationError("Physical holdout quarantine scan was incomplete: unreadable or oversized files exist.")
@@ -1776,7 +1782,12 @@ def validate_security_attestation_schema(
             if cinfo.get("status") in ("TESTED_AND_VERIFIED", "VERIFIED"):
                 claims_verified_ingestion = True
 
-    if claims_verified_ingestion and ingest_guard is None:
+    claims_quarantine_enforcement = (
+        claims_verified_ingestion
+        or bool(quar.get("quarantine_enforcement_controls_verified"))
+        or bool(quar.get("quarantine_permanently_enforced"))
+    )
+    if claims_quarantine_enforcement and ingest_guard is None:
         raise ContractViolationError("Record claims verified quarantine ingestion enforcement, but lacks mandatory dataset_ingestion_guard_verification proof.")
 
     if ingest_guard is not None:

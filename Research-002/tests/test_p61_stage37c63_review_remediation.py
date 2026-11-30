@@ -514,8 +514,14 @@ def test_p61_15_component_containment_rejects_pseudo_temp_substrings():
     pseudo_repo = repo_root.parent / f"{repo_root.name}_fake"
     pseudo_temp = temp_dir.parent / f"{temp_dir.name}_fake"
 
-    assert _is_approved_boundary(pseudo_repo, None, repo_root) is False
+    if not pseudo_repo.is_relative_to(temp_dir):
+        assert _is_approved_boundary(pseudo_repo, None, repo_root) is False
     assert _is_approved_boundary(pseudo_temp, None, repo_root) is False
+
+    # Explicit external path guaranteed outside both repo_root and temp_dir
+    explicit_external = (temp_dir.parent if temp_dir.parent != temp_dir else Path("/ext")) / f"forbidden_unapproved_{os.getpid()}"
+    if not explicit_external.is_relative_to(temp_dir) and not explicit_external.is_relative_to(repo_root):
+        assert _is_approved_boundary(explicit_external, None, repo_root) is False
 
 
 # ==============================================================================

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HOROS_PROBE1_ContactTokenSchema_P62_1",
+  "description": "Standardized non-privileged contact token specification for variable multi-finger contact interfaces",
+  "type": "object",
+  "required": [
+    "finger_id",
+    "normal_force",
+    "shear_force",
+    "deformation",
+    "slip_velocity",
+    "status",
+    "surface_normal",
+    "action_history",
+    "sensor_confidence"
+  ],
+  "properties": {
+    "finger_id": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4,
+      "description": "Physical contact index"
+    },
+    "normal_force": {
+      "type": "number",
+      "minimum": 0.0,
+      "description": "Normal force Fn in Newtons"
+    },
+    "shear_force": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Tangential shear force vector [Fs_x, Fs_y] in Newtons"
+    },
+    "deformation": {
+      "type": "number",
+      "minimum": 0.0,
+      "description": "Local pad displacement delta in millimeters"
+    },
+    "slip_velocity": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Tangential relative slip velocity [vs_x, vs_y] in m/s"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "UNCONTACTED",
+        "STICKING",
+        "INCIPIENT_SLIP",
+        "GROSS_SLIP",
+        "BREAKING"
+      ],
+      "description": "Categorical operational contact status"
+    },
+    "surface_normal": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "Contact surface normal unit vector [nx, ny, nz]"
+    },
+    "action_history": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "Localized 3D finger displacement command delta"
+    },
+    "sensor_confidence": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Tactile sensor SNR confidence metric"
+    }
+  },
+  "additionalProperties": false
+}

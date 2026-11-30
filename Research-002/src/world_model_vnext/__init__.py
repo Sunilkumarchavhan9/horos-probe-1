@@ -6,6 +6,24 @@ manifest builder, locked multi-objective losses, read-only evaluation, and
 authorization-locked training runner.
 """
 
+from .active_probing import (
+    ActivePhysicalProbingEstimator,
+    MicroLiftProbingResult,
+    TangentialProbingResult,
+)
+from .contact_encoder import PermutationAwareContactEncoder
+from .contact_tokens import (
+    CONTACT_TOKEN_DIM,
+    MAX_SUPPORTED_CONTACTS,
+    MIN_SUPPORTED_CONTACTS,
+    ContactFrame,
+    ContactStatus,
+    ContactToken,
+    assert_no_privileged_contact_data,
+    extract_contact_tokens_from_raw_state,
+)
+from .hctt_n import HCTTNConfig, HCTTNWorldModel
+from .multi_rate_adapter import MultiRateTemporalAdapter, assert_zero_future_leakage
 from .contracts import (
     BENCHMARK_ACCEPTANCE_TARGETS,
     CANONICAL_QUARANTINE_REGISTRY_PATH,
@@ -267,4 +285,20 @@ __all__ = [
     "verify_signed_evaluation_manifest",
     "verify_signed_manifest_signature",
     "verify_split_manifest_disjointness",
+    "ActivePhysicalProbingEstimator",
+    "MicroLiftProbingResult",
+    "TangentialProbingResult",
+    "PermutationAwareContactEncoder",
+    "CONTACT_TOKEN_DIM",
+    "MAX_SUPPORTED_CONTACTS",
+    "MIN_SUPPORTED_CONTACTS",
+    "ContactFrame",
+    "ContactStatus",
+    "ContactToken",
+    "assert_no_privileged_contact_data",
+    "extract_contact_tokens_from_raw_state",
+    "HCTTNConfig",
+    "HCTTNWorldModel",
+    "MultiRateTemporalAdapter",
+    "assert_zero_future_leakage",
 ]

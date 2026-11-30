@@ -36,6 +36,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from world_model_vnext.contracts import (
@@ -81,6 +82,7 @@ from world_model_vnext.security_attestation import (
     verify_quarantine_enforcement_controls,
     verify_test_attestation_acceptance,
     verify_test_attestation_signature,
+    run_empirical_ingestion_quarantine_proof,
 )
 
 
@@ -99,7 +101,11 @@ def ephemeral_production_keypair() -> Tuple[ed25519.Ed25519PrivateKey, ed25519.E
     """Generates an in-memory ephemeral Ed25519 keypair for test-only production verification positive testing."""
     priv_key = ed25519.Ed25519PrivateKey.generate()
     pub_key = priv_key.public_key()
-    pub_hex = pub_key.public_bytes_raw().hex()
+    pub_hex = getattr(
+        pub_key,
+        "public_bytes_raw",
+        lambda: pub_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw),
+    )().hex()
     return priv_key, pub_key, pub_hex
 
 
@@ -511,7 +517,7 @@ def test_p59_17_explicit_independent_enforcement_evidence_verification(tmp_path:
     clean_dir.mkdir()
 
     # Valid enforcement evidence
-    valid_ev = {"controls_active": True, "immutable_registry_sha": EXPECTED_QUARANTINE_REGISTRY_SHA256}
+    valid_ev = run_empirical_ingestion_quarantine_proof()
     res_valid = verify_physical_holdout_quarantine([clean_dir], enforcement_evidence=valid_ev)
     assert res_valid["physical_exclusion_verified"] is True
     assert res_valid["quarantine_enforcement_controls_verified"] is True

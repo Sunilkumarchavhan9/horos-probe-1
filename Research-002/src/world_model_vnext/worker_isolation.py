@@ -367,6 +367,8 @@ def create_sanitized_worker_environment() -> Dict[str, str]:
         "PYTHONHOME",
         "PYTHONUTF8",
         "PYTHONIOENCODING",
+        "HOME",
+        "USERPROFILE",
     }
     env: Dict[str, str] = {}
     for k, v in os.environ.items():
@@ -382,8 +384,17 @@ def create_sanitized_worker_environment() -> Dict[str, str]:
 
     src_dir = str(Path(__file__).resolve().parent.parent)
     existing_pp = env.get("PYTHONPATH", "")
-    if src_dir not in existing_pp:
-        env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else src_dir
+    pp_entries = [src_dir]
+    try:
+        import site
+        user_site = site.getusersitepackages()
+        if user_site and os.path.exists(user_site):
+            pp_entries.append(user_site)
+    except Exception:
+        pass
+    if existing_pp:
+        pp_entries.append(existing_pp)
+    env["PYTHONPATH"] = os.pathsep.join(pp_entries)
 
     return env
 

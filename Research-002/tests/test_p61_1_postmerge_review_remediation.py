@@ -69,8 +69,8 @@ def test_p61_1_02_threat_model_toctou_documentation():
 # Finding 3: No Duplicate Symlink Accounting
 # ==============================================================================
 
-def test_p61_1_03_no_duplicate_symlink_accounting(tmp_path: Path):
-    """Configured default root candidate symlinks must be counted exactly once."""
+def test_p61_1_03_no_duplicate_symlink_accounting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Configured default root candidate symlinks must be counted exactly once during default discovery."""
     real_exp = tmp_path / "experiments_real"
     real_exp.mkdir()
     (real_exp / "keep.txt").write_text("ok")
@@ -79,11 +79,15 @@ def test_p61_1_03_no_duplicate_symlink_accounting(tmp_path: Path):
     if not _try_symlink(real_exp, link_exp, target_is_directory=True):
         pytest.skip("Symlink creation not supported")
 
-    res = verify_physical_holdout_quarantine([link_exp])
+    # Run with cwd at tmp_path so default candidate Path("experiments") is discovered via search_dirs=None
+    monkeypatch.chdir(tmp_path)
+    res = verify_physical_holdout_quarantine(search_dirs=None)
     symlinks_detected = res["symlinks_detected"]
-    # Check that link_exp is not duplicated in detected symlinks
-    assert symlinks_detected.count(str(link_exp)) == 1
-    assert res["scanned_symlinks_count"] == 1
+    exp_key = str(Path("experiments"))
+
+    # Verify that Path("experiments") is recorded exactly once across candidate discovery and root processing
+    assert symlinks_detected.count(exp_key) == 1
+    assert res["directory_symlinks"].count(exp_key) == 1
 
 
 # ==============================================================================
@@ -184,15 +188,29 @@ def test_p61_1_07_symlink_test_cleanly_handled():
 # Finding 8: Approved Boundary Handles Temp Directory Containment
 # ==============================================================================
 
-def test_p61_1_08_approved_boundary_temp_containment():
-    """_is_approved_boundary correctly rejects external paths even when repo_root is inside temp dir."""
-    repo_root = Path(os.getcwd()).resolve()
-    temp_dir = Path(tempfile.gettempdir()).resolve()
+def test_p61_1_08_approved_boundary_temp_containment(tmp_path: Path):
+    """_is_approved_boundary correctly rejects external paths using disjoint repository and temporary roots."""
+    base_dir = tmp_path / "sandbox_boundary_test"
+    base_dir.mkdir()
+    mock_repo = base_dir / "repo"
+    mock_repo.mkdir()
+    mock_temp = base_dir / "temp"
+    mock_temp.mkdir()
 
-    # Legitimate subpaths
-    assert _is_approved_boundary(repo_root, None, repo_root) is True
-    assert _is_approved_boundary(temp_dir, None, repo_root) is True
+    repo_sub = mock_repo / "Research-002"
+    repo_sub.mkdir()
+    temp_sub = mock_temp / "scratch"
+    temp_sub.mkdir()
 
-    # Pseudo-temp outside temp_dir
-    pseudo_temp = temp_dir.parent / f"{temp_dir.name}_fake"
-    assert _is_approved_boundary(pseudo_temp, None, repo_root) is False
+    with patch("tempfile.gettempdir", return_value=str(mock_temp)):
+        assert _is_approved_boundary(repo_sub, None, mock_repo) is True
+        assert _is_approved_boundary(temp_sub, None, mock_repo) is True
+
+        outside_path = base_dir / "external_unapproved"
+        outside_path.mkdir()
+        assert _is_approved_boundary(outside_path, None, mock_repo) is False
+
+        pseudo_repo = base_dir / f"{mock_repo.name}_fake"
+        pseudo_temp = base_dir / f"{mock_temp.name}_fake"
+        assert _is_approved_boundary(pseudo_repo, None, mock_repo) is False
+        assert _is_approved_boundary(pseudo_temp, None, mock_repo) is False

@@ -106,7 +106,8 @@ def test_p60_01_lstat_inspects_original_path_before_resolve(tmp_path: Path):
     scan_dir = tmp_path / "lstat_test_dir"
     scan_dir.mkdir()
     link_file = scan_dir / "unresolved_alias_link.npz"
-    _try_symlink(target_file, link_file)
+    if not _try_symlink(target_file, link_file):
+        pytest.skip("Symlink creation not supported in this test environment")
 
     call_order: List[Tuple[str, str]] = []
     orig_lstat = os.lstat

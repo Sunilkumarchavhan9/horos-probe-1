@@ -101,14 +101,14 @@ class HCTTTrainingRunner:
             else:
                 check_sids = []
             for sid in check_sids:
-                if is_compromised_holdout_sample_id(sid):
+                if is_compromised_holdout_sample_id(sid) or sid == COMPROMISED_HOLDOUT_ID:
                     raise CompromisedHoldoutError(
                         f"Sample ID '{sid}' belongs to quarantined holdout '{COMPROMISED_HOLDOUT_ID}' "
                         f"(status: {COMPROMISED_HOLDOUT_STATUS}). Consumption in runner is prohibited."
                     )
         if audit_targets and isinstance(audit_targets, dict):
             for sid in audit_targets.keys():
-                if is_compromised_holdout_sample_id(str(sid)):
+                if is_compromised_holdout_sample_id(str(sid)) or str(sid) == COMPROMISED_HOLDOUT_ID:
                     raise CompromisedHoldoutError(
                         f"Audit target '{sid}' belongs to quarantined holdout '{COMPROMISED_HOLDOUT_ID}' "
                         f"(status: {COMPROMISED_HOLDOUT_STATUS}). Consumption in runner is prohibited."

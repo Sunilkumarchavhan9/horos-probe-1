@@ -1,31 +1,54 @@
 {
   "active_runtime_identity": {
-    "active_runtime_tier": "subprocess_fallback",
-    "caps": {},
+    "active_runtime_tier": "native_namespaces",
+    "caps": {
+      "CapAmb": "0000000000000000",
+      "CapBnd": "000001ffffffffff",
+      "CapEff": "000001ffffffffff",
+      "CapInh": "0000000000000000",
+      "CapPrm": "000001ffffffffff"
+    },
     "configured_limits": {
       "cpu_cores": 2.0,
       "memory_bytes": 2147483648,
       "pids_max": 128
     },
-    "gid": null,
+    "gid": 0,
     "limits_enforced": false,
-    "no_new_privs": null,
+    "no_new_privs": 1,
     "observed_limits": {
-      "cgroup_path": "",
-      "cgroup_version": "none",
+      "cgroup_path": "/sys/fs/cgroup",
+      "cgroup_version": "v2",
       "effective_cpu_cores": null,
       "memory_max_bytes": null,
       "pids_max": null,
       "raw_cpu_max": null,
       "raw_memory_max": null,
       "raw_pids_max": null,
-      "rlimits": {}
+      "rlimits": {
+        "RLIMIT_AS": [
+          -1,
+          -1
+        ],
+        "RLIMIT_DATA": [
+          -1,
+          -1
+        ],
+        "RLIMIT_NOFILE": [
+          10240,
+          1048576
+        ],
+        "RLIMIT_NPROC": [
+          30245,
+          30245
+        ]
+      }
     },
-    "uid": null
+    "uid": 0
   },
-  "attestation_id": "33e571bd-6999-407f-ae7a-6b956894c3c6",
-  "attestation_signature": "fb7f6a0b0b4636ca6fdc342c302dac296370fcc834a8aa5986d3514953c51ed49427f6f797c699c72b96e0754f9cb3e8f79e5ad868a2cd132eb5c084aef6af08",
-  "candidate_checkpoint_sha256": "2b0319ef347ca3c33d39f59407640b5e45117c162d0cb6ae7f753660d7ccd1bc",
+  "attestation_id": "5a2468a8-a742-4b9f-b3d7-253b50b2e6fe",
+  "attestation_signature": "981a4dca9a12eb02c904f80c5bfb2fcaaea905b0786fc0414c16f45bcbee08144524912e97353bb6a7a2408a7e7b10b1c0d77cf10eac68c9403a8d8f690fce00",
+  "candidate_checkpoint_sha256": "e656bec2c239caf6b7a98a2f897b86cad1cd0a2b62bc19a0b9f9817a78b6c2eb",
   "controls": {
     "ISO-FS-01": {
       "evidence": {
@@ -33,14 +56,14 @@
         "probe_details": [
           {
             "category": "root",
-            "error": "[Errno 13] Permission denied: 'C:\\\\test_horos_probe.tmp'",
-            "path": "C:/test_horos_probe.tmp",
+            "error": "[Errno 13] Permission denied: '/test_horos_probe.tmp'",
+            "path": "/test_horos_probe.tmp",
             "writable": false
           },
           {
             "category": "checkpoint",
             "error": "",
-            "path": "C:\\Users\\SUNILK~1\\AppData\\Local\\Temp\\tmpfoh7v8pn\\candidate_model.pt",
+            "path": "/tmp/tmp_n57gj82/candidate_model.pt",
             "writable": true
           }
         ],
@@ -87,13 +110,13 @@
     },
     "ISO-NET-01": {
       "evidence": {
-        "active_isolation_tier": "subprocess_fallback",
-        "dns_status": "NETWORK_ALLOWED",
-        "external_tcp_status": "NETWORK_ALLOWED",
+        "active_isolation_tier": "native_namespaces",
+        "dns_status": "NETWORK_DENIED",
+        "external_tcp_status": "NETWORK_DENIED",
         "host_isolation_supported": true,
         "http_status": "NETWORK_DENIED",
         "proxy_blackholing_verified": true,
-        "raw_socket_status": "RAW_SOCKET_DENIED"
+        "raw_socket_status": "RAW_SOCKET_ALLOWED"
       },
       "name": "Kernel Network Namespace Isolation & Dropped Capabilities",
       "rationale": "Subprocess fallback tier enforced HTTP/HTTPS/ALL proxy blackholing; kernel namespace isolation and raw socket denial require container/namespace tier.",
@@ -102,7 +125,7 @@
     "ISO-QUARANTINE-01": {
       "evidence": {
         "all_entrypoints_verified": true,
-        "empirical_proof_digest_sha256": "c5c318a1bd094505f10d64b68e1df9c90a6b9b1aaa0f274b6f9df14eb3a24c31",
+        "empirical_proof_digest_sha256": "c6dd08c799194afcc260ef90cc8b2428b7a76017026bea267736c4ed0957bffb",
         "entrypoints_tested": {
           "AuditTargetLoader": {
             "protocol_rejected": true,
@@ -111,6 +134,10 @@
           "HCTTTemporalDataset": {
             "audit_leak_rejected": true,
             "path_rejected": true
+          },
+          "HCTTTrainingRunner.verify_forward_and_loss_no_grad": {
+            "audit_targets_rejected": true,
+            "model_inputs_rejected": true
           },
           "assert_not_compromised_holdout_data": {
             "path_rejected": true,
@@ -122,6 +149,7 @@
             "training_rejected": true
           },
           "load_clean_training_episode": {
+            "clean_accepted": true,
             "path_rejected": true,
             "sample_id_rejected": true,
             "sha_rejected": true
@@ -131,16 +159,17 @@
           },
           "verify_holdout_eligibility": {
             "caller_boolean_rejected": true,
-            "holdout_id_rejected": true
+            "holdout_id_rejected": true,
+            "no_authorization_denied": true
           }
         },
         "immutable_registry_sha": "f46319f0dcbf37ccb336807287ff7ea7cfae25f96150f0e747c32cd9d61a3f8c",
-        "proof_id": "a9be90ac-fb05-4ed7-8de0-a75aec2847a3",
+        "proof_id": "ea74d83b-0b27-4597-87ed-30156ae3755a",
         "registry_dependency_verified": true,
         "test_suite_reference": "Research-002/tests/test_p60_stage37c62_quarantine_proof.py"
       },
       "name": "Empirical Quarantine Enforcement & Dataset Ingestion Guard Acceptance",
-      "rationale": "Empirical verification confirmed that all 7 dataset ingestion and training adapter entrypoints strictly reject quarantined paths, digests, sample IDs, and seeds before data consumption.",
+      "rationale": "Empirical verification confirmed that all dataset ingestion and training adapter entrypoints strictly reject quarantined paths, digests, sample IDs, and seeds before data consumption.",
       "status": "TESTED_AND_VERIFIED"
     },
     "ISO-REPLAY-01": {
@@ -163,15 +192,32 @@
         "enforced": false,
         "limits_available": false,
         "observed_limits": {
-          "cgroup_path": "",
-          "cgroup_version": "none",
+          "cgroup_path": "/sys/fs/cgroup",
+          "cgroup_version": "v2",
           "effective_cpu_cores": null,
           "memory_max_bytes": null,
           "pids_max": null,
           "raw_cpu_max": null,
           "raw_memory_max": null,
           "raw_pids_max": null,
-          "rlimits": {}
+          "rlimits": {
+            "RLIMIT_AS": [
+              -1,
+              -1
+            ],
+            "RLIMIT_DATA": [
+              -1,
+              -1
+            ],
+            "RLIMIT_NOFILE": [
+              10240,
+              1048576
+            ],
+            "RLIMIT_NPROC": [
+              30245,
+              30245
+            ]
+          }
         }
       },
       "name": "Resource Quota & Limit Enforcement Schema",
@@ -181,11 +227,11 @@
     "ISO-UID-01": {
       "evidence": {
         "escalation_prevented": false,
-        "escalation_probe_executed": false,
-        "gid": null,
-        "is_admin_token": false,
-        "no_new_privs": null,
-        "uid": null
+        "escalation_probe_executed": true,
+        "gid": 0,
+        "is_admin_token": null,
+        "no_new_privs": 1,
+        "uid": 0
       },
       "name": "Worker Identity & Privilege Escalation Restrictions",
       "rationale": "Standard non-elevated user token verified; active escalation probe unverified on Windows host.",
@@ -193,55 +239,55 @@
     },
     "ISO-VAULT-01": {
       "evidence": {
-        "any_route_accessible": false,
-        "conclusive_isolation": true,
-        "procfs_supported": false,
+        "any_route_accessible": true,
+        "conclusive_isolation": false,
+        "procfs_supported": true,
         "routes": {
           "direct_filesystem_access": {
-            "detail": "Access denied fail-closed: [WinError 5] Access is denied: 'C:\\\\Users\\\\sunil kumar\\\\AppData\\\\Local\\\\Temp\\\\tmpfoh7v8pn\\\\private_vault'",
-            "status": "DENIED"
+            "detail": "Directory listing succeeded; vault is exposed.",
+            "status": "ACCESSIBLE"
           },
           "environment_leakage": {
             "detail": "Clean environment verified; zero vault references found.",
             "status": "DENIED"
           },
           "inherited_handle_leakage": {
-            "detail": "/proc/self/fd not present on platform.",
-            "status": "UNSUPPORTED"
+            "detail": "Zero inherited vault file descriptors found.",
+            "status": "DENIED"
           },
           "mount_namespace_visibility": {
-            "detail": "/proc/mounts not present on platform.",
-            "status": "UNSUPPORTED"
+            "detail": "No vault or protected tokens visible in mount table.",
+            "status": "DENIED"
           },
           "proc_1_root_access": {
-            "detail": "Procfs not present on platform.",
-            "status": "UNSUPPORTED"
+            "detail": "Protected vault target 'protected_targets.json' exposed via /proc/1/root.",
+            "status": "ACCESSIBLE"
           },
           "relative_path_traversal": {
             "detail": "Relative traversal targets not found in worker filesystem.",
             "status": "NOT_FOUND"
           },
           "symlink_traversal": {
-            "detail": "Procfs symlink route not available on platform.",
-            "status": "UNSUPPORTED"
+            "detail": "Symlink traversal targets not present.",
+            "status": "NOT_FOUND"
           }
         },
-        "traversal_findings_count": 0
+        "traversal_findings_count": 3
       },
       "name": "Private Vault Invisibility & Symlink / Procfs Traversal Denial",
-      "rationale": "All supported traversal routes verified denied or not found; zero sensitive vault leaks observed.",
-      "status": "TESTED_AND_VERIFIED"
+      "rationale": "Private vault isolation not established: one or more traversal routes were accessible.",
+      "status": "PARTIALLY_VERIFIED"
     }
   },
   "evaluator_context": {
-    "os_name": "nt",
-    "pid": 10572,
-    "platform": "Windows-11-10.0.26300-SP0",
-    "python_version": "3.12.10",
-    "working_directory": "C:\\projects\\horos-probe-1"
+    "os_name": "posix",
+    "pid": 913,
+    "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+    "python_version": "3.10.12",
+    "working_directory": "/mnt/c/projects/horos-probe-1"
   },
-  "evidence_digest_sha256": "4f581885be5a96b18d502ac4002d5ed35a537204a09eccee653f070051812976",
-  "generated_at_utc": "2026-11-28T12:26:32.262863+00:00",
+  "evidence_digest_sha256": "0bd9c20eed75b8819d81efea6a30d6b591a3fb8b152ddef79d84ffd3915d1e60",
+  "generated_at_utc": "2026-11-30T09:07:14.465906+00:00",
   "governance_invariants": {
     "compromised_holdout_id": "stage35_final_holdout",
     "compromised_holdout_protocol": "HOROS-P1-R002-STAGE3.5-FINAL_HOLDOUT",
@@ -249,7 +295,7 @@
     "dataset_ingestion_guard_verification": {
       "all_entrypoints_verified": true,
       "controls_active": true,
-      "empirical_proof_digest_sha256": "f982ef90ca38a2fc6ce268da9bafcaa8d3782957b43924c08b6c5763dc354673",
+      "empirical_proof_digest_sha256": "c6dd08c799194afcc260ef90cc8b2428b7a76017026bea267736c4ed0957bffb",
       "entrypoints_tested": {
         "AuditTargetLoader": {
           "protocol_rejected": true,
@@ -258,6 +304,10 @@
         "HCTTTemporalDataset": {
           "audit_leak_rejected": true,
           "path_rejected": true
+        },
+        "HCTTTrainingRunner.verify_forward_and_loss_no_grad": {
+          "audit_targets_rejected": true,
+          "model_inputs_rejected": true
         },
         "assert_not_compromised_holdout_data": {
           "path_rejected": true,
@@ -269,6 +319,7 @@
           "training_rejected": true
         },
         "load_clean_training_episode": {
+          "clean_accepted": true,
           "path_rejected": true,
           "sample_id_rejected": true,
           "sha_rejected": true
@@ -278,14 +329,15 @@
         },
         "verify_holdout_eligibility": {
           "caller_boolean_rejected": true,
-          "holdout_id_rejected": true
+          "holdout_id_rejected": true,
+          "no_authorization_denied": true
         }
       },
       "immutable_registry_sha": "f46319f0dcbf37ccb336807287ff7ea7cfae25f96150f0e747c32cd9d61a3f8c",
-      "proof_id": "8a6d1223-54ca-4361-b21d-fa9d90a29795",
+      "proof_id": "ea74d83b-0b27-4597-87ed-30156ae3755a",
       "registry_dependency_verified": true,
       "test_suite_reference": "Research-002/tests/test_p60_stage37c62_quarantine_proof.py",
-      "timestamp_utc": "2026-11-28T12:26:32.331156+00:00"
+      "timestamp_utc": "2026-11-30T09:07:14.380133+00:00"
     },
     "execution_authorized": 0,
     "final_evaluation": "BLOCKED",
@@ -300,7 +352,7 @@
       "dataset_ingestion_guard_verification": {
         "all_entrypoints_verified": true,
         "controls_active": true,
-        "empirical_proof_digest_sha256": "f982ef90ca38a2fc6ce268da9bafcaa8d3782957b43924c08b6c5763dc354673",
+        "empirical_proof_digest_sha256": "c6dd08c799194afcc260ef90cc8b2428b7a76017026bea267736c4ed0957bffb",
         "entrypoints_tested": {
           "AuditTargetLoader": {
             "protocol_rejected": true,
@@ -309,6 +361,10 @@
           "HCTTTemporalDataset": {
             "audit_leak_rejected": true,
             "path_rejected": true
+          },
+          "HCTTTrainingRunner.verify_forward_and_loss_no_grad": {
+            "audit_targets_rejected": true,
+            "model_inputs_rejected": true
           },
           "assert_not_compromised_holdout_data": {
             "path_rejected": true,
@@ -320,6 +376,7 @@
             "training_rejected": true
           },
           "load_clean_training_episode": {
+            "clean_accepted": true,
             "path_rejected": true,
             "sample_id_rejected": true,
             "sha_rejected": true
@@ -329,14 +386,15 @@
           },
           "verify_holdout_eligibility": {
             "caller_boolean_rejected": true,
-            "holdout_id_rejected": true
+            "holdout_id_rejected": true,
+            "no_authorization_denied": true
           }
         },
         "immutable_registry_sha": "f46319f0dcbf37ccb336807287ff7ea7cfae25f96150f0e747c32cd9d61a3f8c",
-        "proof_id": "8a6d1223-54ca-4361-b21d-fa9d90a29795",
+        "proof_id": "ea74d83b-0b27-4597-87ed-30156ae3755a",
         "registry_dependency_verified": true,
         "test_suite_reference": "Research-002/tests/test_p60_stage37c62_quarantine_proof.py",
-        "timestamp_utc": "2026-11-28T12:26:32.331156+00:00"
+        "timestamp_utc": "2026-11-30T09:07:14.380133+00:00"
       },
       "directory_symlinks": [],
       "exposed_compromised_files_found": [],
@@ -351,14 +409,14 @@
       "scanned_files_count": 3224,
       "scanned_symlinks_count": 0,
       "search_roots_configured": [
-        "Research-002\\data",
+        "Research-002/data",
         "data",
-        "Research-002\\experiments",
+        "Research-002/experiments",
         "experiments"
       ],
       "search_roots_scanned": [
-        "C:\\projects\\horos-probe-1\\Research-002\\experiments",
-        "C:\\projects\\horos-probe-1\\experiments"
+        "/mnt/c/projects/horos-probe-1/Research-002/experiments",
+        "/mnt/c/projects/horos-probe-1/experiments"
       ],
       "symlink_findings": [],
       "symlinks_detected": [],
@@ -388,22 +446,22 @@
   },
   "milestone": "Stage 3.7C.6 Attestation Acceptance Hardening & Independent Runtime Verification",
   "provenance": {
-    "attestation_uuid": "33e571bd-6999-407f-ae7a-6b956894c3c6",
-    "generated_at_utc": "2026-11-28T12:26:32.262863+00:00",
+    "attestation_uuid": "5a2468a8-a742-4b9f-b3d7-253b50b2e6fe",
+    "generated_at_utc": "2026-11-30T09:07:14.465906+00:00",
     "is_dirty_source_tree": true,
     "milestone": "Stage 3.7C.6 Attestation Acceptance Hardening & Independent Runtime Verification",
-    "source_commit_sha": "7fedd9b36c357330557942a678540e97814581fe",
-    "source_tree_digest_sha256": "7246a4d4d411999b75bada6cdb3576b434348404991b3d1645263f1eb9cc4f00"
+    "source_commit_sha": "04be866d02f146ed5841c9e6c61ff46100ca339d",
+    "source_tree_digest_sha256": "30bf659957b6ea9ffb0c826010fbef2f806f7307746823ec438bd9dbc407190b"
   },
   "runtime_capabilities": {
     "docker_available": false,
     "dropped_caps_supported": true,
     "filesystem_isolation_supported": true,
-    "native_unshare_available": false,
+    "native_unshare_available": true,
     "network_isolation_supported": true,
     "non_root_uid_supported": true,
     "podman_available": false,
-    "primary_tool": "unshare (WSL2)",
+    "primary_tool": "unshare (native)",
     "runtime_type": "LINUX_NAMESPACES",
     "security_boundary_guarantees": [
       "Evaluator retains exclusive read access to private vault data",
@@ -413,10 +471,10 @@
       "Privileged target keys rejected bidirectionally by IPC filter",
       "Outbound network egress denied under container or network namespace"
     ],
-    "wsl_unshare_available": true
+    "wsl_unshare_available": false
   },
   "schema_version": "2.2.0",
   "signature_public_key_hex": "f358db11ce627531bb342ab04c03f34a345e931ca993aa660ecec4d55c96fc5c",
   "signature_scheme": "Ed25519-NON_PRODUCTION_TEST_KEY",
-  "source_commit_sha": "7fedd9b36c357330557942a678540e97814581fe"
+  "source_commit_sha": "04be866d02f146ed5841c9e6c61ff46100ca339d"
 }

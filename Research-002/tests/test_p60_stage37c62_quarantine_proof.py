@@ -97,27 +97,41 @@ def synthetic_checkpoint(tmp_path: Path) -> Tuple[Path, str]:
 # ==============================================================================
 
 def test_p60_01_lstat_inspects_original_path_before_resolve(tmp_path: Path):
-    """P60-01: Scanner uses os.lstat on unresolved paths before calling resolve()."""
+    """P60-01: Scanner uses os.lstat on unresolved original link before calling resolve()."""
+    target_dir = tmp_path / "target_dir"
+    target_dir.mkdir()
+    target_file = target_dir / "real_target_payload.npz"
+    target_file.write_bytes(b"data")
+
     scan_dir = tmp_path / "lstat_test_dir"
     scan_dir.mkdir()
-    sample_file = scan_dir / "sample.npz"
-    sample_file.write_bytes(b"data")
+    link_file = scan_dir / "unresolved_alias_link.npz"
+    _try_symlink(target_file, link_file)
 
-    lstat_calls: List[str] = []
+    call_order: List[Tuple[str, str]] = []
     orig_lstat = os.lstat
+    orig_resolve = Path.resolve
 
     def spy_lstat(path, *args, **kwargs):
         p_str = str(path)
-        if "sample.npz" in p_str:
-            lstat_calls.append(p_str)
+        if "unresolved_alias_link.npz" in p_str:
+            call_order.append(("lstat", p_str))
         return orig_lstat(path, *args, **kwargs)
 
-    with patch("os.lstat", side_effect=spy_lstat):
+    def spy_resolve(self, *args, **kwargs):
+        p_str = str(self)
+        if "real_target_payload.npz" in p_str or "unresolved_alias_link.npz" in p_str:
+            call_order.append(("resolve", p_str))
+        return orig_resolve(self, *args, **kwargs)
+
+    with patch("os.lstat", side_effect=spy_lstat), patch.object(Path, "resolve", spy_resolve):
         res = verify_physical_holdout_quarantine([scan_dir])
         assert res["scan_complete"] is True
-        assert len(lstat_calls) >= 1
-        # Confirms lstat was called on the unresolved path
-        assert any("sample.npz" in c for c in lstat_calls)
+        assert len(call_order) >= 2
+        # Assert lstat on the unresolved link preceded any resolve() on link or target
+        first_lstat_idx = next(i for i, (op, _) in enumerate(call_order) if op == "lstat")
+        first_resolve_idx = next(i for i, (op, _) in enumerate(call_order) if op == "resolve")
+        assert first_lstat_idx < first_resolve_idx
 
 
 def test_p60_02_symlinked_files_inside_search_root_detected(tmp_path: Path):
@@ -315,6 +329,7 @@ def test_p60_09_all_required_ingestion_entrypoints_identified():
         "verify_holdout_eligibility",
         "assert_training_locked",
         "assert_not_compromised_holdout_data",
+        "HCTTTrainingRunner.verify_forward_and_loss_no_grad",
     }
     assert set(REQUIRED_INGESTION_ENTRYPOINTS) == expected_entrypoints
 
@@ -334,6 +349,7 @@ def test_p60_10_empirical_proof_rejects_compromised_paths_hashes_sample_ids():
     assert tested["load_clean_training_episode"]["path_rejected"] is True
     assert tested["load_clean_training_episode"]["sha_rejected"] is True
     assert tested["load_clean_training_episode"]["sample_id_rejected"] is True
+    assert tested["load_clean_training_episode"]["clean_accepted"] is True
     assert tested["HCTTTemporalDataset"]["path_rejected"] is True
     assert tested["HCTTTemporalDataset"]["audit_leak_rejected"] is True
     assert tested["AuditTargetLoader"]["root_rejected"] is True
@@ -341,15 +357,19 @@ def test_p60_10_empirical_proof_rejects_compromised_paths_hashes_sample_ids():
     assert tested["verify_dataset_eligibility"]["sample_id_rejected"] is True
     assert tested["verify_holdout_eligibility"]["holdout_id_rejected"] is True
     assert tested["verify_holdout_eligibility"]["caller_boolean_rejected"] is True
+    assert tested["verify_holdout_eligibility"]["no_authorization_denied"] is True
     assert tested["assert_training_locked"]["constants_locked"] is True
     assert tested["assert_training_locked"]["training_rejected"] is True
     assert tested["assert_not_compromised_holdout_data"]["path_rejected"] is True
     assert tested["assert_not_compromised_holdout_data"]["sample_id_rejected"] is True
     assert tested["assert_not_compromised_holdout_data"]["seed_rejected"] is True
+    assert tested["HCTTTrainingRunner.verify_forward_and_loss_no_grad"]["model_inputs_rejected"] is True
+    assert tested["HCTTTrainingRunner.verify_forward_and_loss_no_grad"]["audit_targets_rejected"] is True
 
 
 def test_p60_11_registry_corruption_or_missing_blocks_ingestion(tmp_path: Path):
     """P60-11: Failure to load or verify authoritative quarantine registry blocks data access."""
+    # 1. Reader unit tests
     missing_reg = tmp_path / "missing_registry.json"
     with pytest.raises(QuarantineRegistryCorruptedError):
         read_and_verify_quarantine_registry(missing_reg)
@@ -358,6 +378,46 @@ def test_p60_11_registry_corruption_or_missing_blocks_ingestion(tmp_path: Path):
     corrupt_reg.write_text("{\"corrupted\": true}", encoding="utf-8")
     with pytest.raises(QuarantineRegistryCorruptedError):
         read_and_verify_quarantine_registry(corrupt_reg)
+
+    # 2. Synthetic ingestion tests: adapter stops before payload access
+    from world_model_vnext.contracts import temporary_quarantine_registry_override
+    from world_model_vnext.dataset import load_clean_training_episode
+    import numpy as np
+
+    valid_fixture = tmp_path / "clean_fixture.npz"
+    np.savez(
+        valid_fixture,
+        states=np.zeros((20, 23), dtype=np.float32),
+        actions=np.zeros((20, 5), dtype=np.float32),
+        next_states=np.zeros((20, 23), dtype=np.float32),
+        wrenches=np.zeros((20, 6), dtype=np.float32),
+        next_wrenches=np.zeros((20, 6), dtype=np.float32),
+        sample_id="clean_fixture_001",
+        task="compliant_prelift",
+    )
+
+    # 2a. Ingestion with missing registry fails closed before payload access
+    payload_accessed = False
+    orig_load = np.load
+
+    def spy_load(*args, **kwargs):
+        nonlocal payload_accessed
+        payload_accessed = True
+        return orig_load(*args, **kwargs)
+
+    with temporary_quarantine_registry_override(missing_reg):
+        with patch("numpy.load", side_effect=spy_load):
+            with pytest.raises((QuarantineRegistryCorruptedError, ContractViolationError)):
+                load_clean_training_episode(valid_fixture)
+            assert payload_accessed is False
+
+    # 2b. Ingestion with corrupt registry fails closed before payload access
+    payload_accessed = False
+    with temporary_quarantine_registry_override(corrupt_reg):
+        with patch("numpy.load", side_effect=spy_load):
+            with pytest.raises((QuarantineRegistryCorruptedError, ContractViolationError)):
+                load_clean_training_episode(valid_fixture)
+            assert payload_accessed is False
 
 
 def test_p60_12_unauthenticated_boolean_assertion_rejected():

@@ -333,10 +333,15 @@ def generate_report():
 
         # 9. Empirical Quarantine Enforcement & Dataset Ingestion Guards
         quar_proof = run_empirical_ingestion_quarantine_proof()
+        quar_status = (
+            STATUS_TESTED_AND_VERIFIED
+            if (quar_proof.get("all_entrypoints_verified") is True and quar_proof.get("registry_dependency_verified") is True)
+            else STATUS_PARTIALLY_VERIFIED
+        )
         builder.record_control(
             control_id="ISO-QUARANTINE-01",
             name="Empirical Quarantine Enforcement & Dataset Ingestion Guard Acceptance",
-            status=STATUS_TESTED_AND_VERIFIED,
+            status=quar_status,
             evidence={
                 "proof_id": quar_proof["proof_id"],
                 "immutable_registry_sha": quar_proof["immutable_registry_sha"],
@@ -346,10 +351,10 @@ def generate_report():
                 "empirical_proof_digest_sha256": quar_proof["empirical_proof_digest_sha256"],
                 "test_suite_reference": quar_proof["test_suite_reference"],
             },
-            rationale="Empirical verification confirmed that all 7 dataset ingestion and training adapter entrypoints strictly reject quarantined paths, digests, sample IDs, and seeds before data consumption.",
+            rationale="Empirical verification confirmed that all dataset ingestion and training adapter entrypoints strictly reject quarantined paths, digests, sample IDs, and seeds before data consumption.",
         )
 
-        record = builder.build()
+        record = builder.build(empirical_proof=quar_proof)
         repo_root = Path(__file__).resolve().parent.parent
         out_path = repo_root / "experiments/stage37_blind_evaluation/security_attestation_report.json"
         save_security_attestation(record, out_path)

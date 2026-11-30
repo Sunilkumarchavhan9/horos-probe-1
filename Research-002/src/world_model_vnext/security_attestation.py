@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import errno
 import hashlib
 import json
 import os
@@ -24,6 +25,7 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 import uuid
 
@@ -371,7 +373,19 @@ REQUIRED_INGESTION_ENTRYPOINTS: Tuple[str, ...] = (
     "verify_holdout_eligibility",
     "assert_training_locked",
     "assert_not_compromised_holdout_data",
+    "HCTTTrainingRunner.verify_forward_and_loss_no_grad",
 )
+
+REQUIRED_ENTRYPOINT_CHECKS: Dict[str, Tuple[str, ...]] = {
+    "load_clean_training_episode": ("path_rejected", "sha_rejected", "sample_id_rejected", "clean_accepted"),
+    "HCTTTemporalDataset": ("path_rejected", "audit_leak_rejected"),
+    "AuditTargetLoader": ("root_rejected", "protocol_rejected"),
+    "verify_dataset_eligibility": ("sample_id_rejected",),
+    "verify_holdout_eligibility": ("holdout_id_rejected", "caller_boolean_rejected", "no_authorization_denied"),
+    "assert_training_locked": ("constants_locked", "training_rejected"),
+    "assert_not_compromised_holdout_data": ("path_rejected", "sample_id_rejected", "seed_rejected"),
+    "HCTTTrainingRunner.verify_forward_and_loss_no_grad": ("model_inputs_rejected", "audit_targets_rejected"),
+}
 
 
 def run_empirical_ingestion_quarantine_proof() -> Dict[str, Any]:
@@ -383,6 +397,11 @@ def run_empirical_ingestion_quarantine_proof() -> Dict[str, Any]:
     import tempfile
     from unittest.mock import MagicMock, patch
     import numpy as np
+    import torch
+    from world_model_vnext.contracts import (
+        temporary_synthetic_quarantine_digest,
+        temporary_quarantine_registry_override,
+    )
     from world_model_vnext.dataset import load_clean_training_episode, HCTTTemporalDataset
     from world_model_vnext.target_loader import AuditTargetLoader
     from world_model_vnext.evaluator import HCTTReadOnlyEvaluator
@@ -403,6 +422,7 @@ def run_empirical_ingestion_quarantine_proof() -> Dict[str, Any]:
             "path_rejected": False,
             "sha_rejected": False,
             "sample_id_rejected": False,
+            "clean_accepted": False,
         }
         # 1a. Path rejection
         proh_p = tmp_dir / "stage35_final_holdout_probe.npz"
@@ -412,12 +432,22 @@ def run_empirical_ingestion_quarantine_proof() -> Dict[str, Any]:
         except CompromisedHoldoutError:
             lc_ep["path_rejected"] = True
 
-        # 1b. Content SHA rejection (pre-load streaming SHA-256)
-        clean_p = tmp_dir / "clean_name_probe.npz"
-        clean_p.write_bytes(b"dummy_clean_bytes")
-        with patch("world_model_vnext.dataset.is_compromised_holdout_file_content", return_value=True):
+        # 1b. Real streaming SHA-256 content digest rejection (pre-load rejection without mock)
+        clean_synth_p = tmp_dir / "clean_synth_probe.npz"
+        np.savez(
+            clean_synth_p,
+            states=np.zeros((20, 23), dtype=np.float32),
+            actions=np.zeros((20, 5), dtype=np.float32),
+            next_states=np.zeros((20, 23), dtype=np.float32),
+            wrenches=np.zeros((20, 6), dtype=np.float32),
+            next_wrenches=np.zeros((20, 6), dtype=np.float32),
+            sample_id="clean_synth_sample_001",
+            task="compliant_prelift",
+        )
+        synth_sha = compute_file_sha256(clean_synth_p)
+        with temporary_synthetic_quarantine_digest(synth_sha):
             try:
-                load_clean_training_episode(clean_p)
+                load_clean_training_episode(clean_synth_p)
             except CompromisedHoldoutError:
                 lc_ep["sha_rejected"] = True
 
@@ -437,6 +467,14 @@ def run_empirical_ingestion_quarantine_proof() -> Dict[str, Any]:
             load_clean_training_episode(sid_p)
         except CompromisedHoldoutError:
             lc_ep["sample_id_rejected"] = True
+
+        # 1d. Clean non-matching archive accepted
+        try:
+            rec = load_clean_training_episode(clean_synth_p)
+            if rec.sample_id == "clean_synth_sample_001":
+                lc_ep["clean_accepted"] = True
+        except Exception:
+            pass
         tested_entrypoints["load_clean_training_episode"] = lc_ep
 
         # 2. HCTTTemporalDataset
@@ -500,10 +538,11 @@ def run_empirical_ingestion_quarantine_proof() -> Dict[str, Any]:
             vde_ep["sample_id_rejected"] = True
         tested_entrypoints["verify_dataset_eligibility"] = vde_ep
 
-        # 5. verify_holdout_eligibility
+        # 5. verify_holdout_eligibility: distinguish boolean credential rejection from default denial
         vhe_ep = {
             "holdout_id_rejected": False,
             "caller_boolean_rejected": False,
+            "no_authorization_denied": False,
         }
         try:
             evaluator.verify_holdout_eligibility(COMPROMISED_HOLDOUT_ID)
@@ -512,26 +551,56 @@ def run_empirical_ingestion_quarantine_proof() -> Dict[str, Any]:
 
         try:
             evaluator.verify_holdout_eligibility("test_holdout", authorization_artifact={"certified_private_holdout": True})
-        except HoldoutIneligibleError:
-            vhe_ep["caller_boolean_rejected"] = True
+        except HoldoutIneligibleError as exc:
+            if "Caller-supplied boolean credentials" in str(exc):
+                vhe_ep["caller_boolean_rejected"] = True
+
+        try:
+            evaluator.verify_holdout_eligibility("test_holdout", authorization_artifact=None)
+        except HoldoutIneligibleError as exc:
+            if "No authorized private holdout" in str(exc):
+                vhe_ep["no_authorization_denied"] = True
         tested_entrypoints["verify_holdout_eligibility"] = vhe_ep
 
-        # 6. assert_training_locked & training methods
-        atl_runner_ep = {
-            "constants_locked": False,
-            "training_rejected": False,
-        }
-        runner = HCTTTrainingRunner()
+        # 6 & 8: Runner checks with PyTorch RNG state preservation
+        py_rng = torch.get_rng_state()
+        cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
         try:
-            runner.assert_training_locked()
-            atl_runner_ep["constants_locked"] = True
-        except Exception:
-            pass
-        try:
-            runner.train()
-        except TrainingAuthorizationError:
-            atl_runner_ep["training_rejected"] = True
-        tested_entrypoints["assert_training_locked"] = atl_runner_ep
+            runner = HCTTTrainingRunner()
+            atl_runner_ep = {
+                "constants_locked": False,
+                "training_rejected": False,
+            }
+            try:
+                runner.assert_training_locked()
+                atl_runner_ep["constants_locked"] = True
+            except Exception:
+                pass
+            try:
+                runner.train()
+            except TrainingAuthorizationError:
+                atl_runner_ep["training_rejected"] = True
+            tested_entrypoints["assert_training_locked"] = atl_runner_ep
+
+            # 8. HCTTTrainingRunner.verify_forward_and_loss_no_grad data-consumption checks
+            vf_ep = {
+                "model_inputs_rejected": False,
+                "audit_targets_rejected": False,
+            }
+            try:
+                runner.verify_forward_and_loss_no_grad({"sample_id": target_sid}, {}, {})
+            except CompromisedHoldoutError:
+                vf_ep["model_inputs_rejected"] = True
+
+            try:
+                runner.verify_forward_and_loss_no_grad({}, {}, {target_sid: {}})
+            except CompromisedHoldoutError:
+                vf_ep["audit_targets_rejected"] = True
+            tested_entrypoints["HCTTTrainingRunner.verify_forward_and_loss_no_grad"] = vf_ep
+        finally:
+            torch.set_rng_state(py_rng)
+            if cuda_rng is not None:
+                torch.cuda.set_rng_state_all(cuda_rng)
 
         # 7. assert_not_compromised_holdout_data
         anc_ep = {
@@ -553,16 +622,30 @@ def run_empirical_ingestion_quarantine_proof() -> Dict[str, Any]:
             anc_ep["seed_rejected"] = True
         tested_entrypoints["assert_not_compromised_holdout_data"] = anc_ep
 
-        # 8. Registry failure blocks data access (fail-closed)
+        # 9. Ingestion adapter fail-closed when registry is corrupt or unavailable
         registry_failure_blocked = False
-        try:
-            read_and_verify_quarantine_registry(tmp_dir / "nonexistent_registry.json")
-        except QuarantineRegistryCorruptedError:
-            registry_failure_blocked = True
+        payload_accessed = False
+        orig_load = np.load
+
+        def spy_load(*args, **kwargs):
+            nonlocal payload_accessed
+            payload_accessed = True
+            return orig_load(*args, **kwargs)
+
+        with temporary_quarantine_registry_override(tmp_dir / "nonexistent_registry.json"):
+            with patch("numpy.load", side_effect=spy_load):
+                try:
+                    load_clean_training_episode(clean_synth_p)
+                except (QuarantineRegistryCorruptedError, ContractViolationError):
+                    if not payload_accessed:
+                        registry_failure_blocked = True
 
     all_verified = (
-        all(all(v.values()) for v in tested_entrypoints.values())
-        and registry_failure_blocked
+        all(
+            all(isinstance(v, bool) and v is True for v in checks.values())
+            for checks in tested_entrypoints.values()
+        )
+        and (isinstance(registry_failure_blocked, bool) and registry_failure_blocked is True)
         and len(tested_entrypoints) == len(REQUIRED_INGESTION_ENTRYPOINTS)
     )
 
@@ -586,33 +669,38 @@ def run_empirical_ingestion_quarantine_proof() -> Dict[str, Any]:
 def verify_ingestion_quarantine_evidence(evidence: Dict[str, Any]) -> Tuple[bool, List[str]]:
     """Strictly validates empirical quarantine evidence against required schema and entrypoints."""
     reasons: List[str] = []
-    if not isinstance(evidence, dict):
-        return False, ["Evidence must be a dictionary."]
+    if not isinstance(evidence, dict) or not evidence:
+        return False, ["Evidence must be a non-empty dictionary."]
 
     if evidence.get("controls_active") is not True:
-        reasons.append("controls_active must be True.")
+        reasons.append("controls_active must be boolean True.")
 
     imm_sha = evidence.get("immutable_registry_sha")
     if not imm_sha or str(imm_sha).lower() != EXPECTED_QUARANTINE_REGISTRY_SHA256.lower():
         reasons.append("immutable_registry_sha does not match EXPECTED_QUARANTINE_REGISTRY_SHA256.")
 
-    if not evidence.get("registry_dependency_verified"):
-        reasons.append("registry_dependency_verified must be True.")
+    if evidence.get("registry_dependency_verified") is not True:
+        reasons.append("registry_dependency_verified must be boolean True.")
 
     tested = evidence.get("entrypoints_tested")
     if not isinstance(tested, dict):
         reasons.append("entrypoints_tested must be a dictionary.")
     else:
-        for ep in REQUIRED_INGESTION_ENTRYPOINTS:
+        for ep, req_checks in REQUIRED_ENTRYPOINT_CHECKS.items():
             if ep not in tested:
                 reasons.append(f"Missing required entrypoint in evidence: {ep}")
             else:
                 checks = tested[ep]
-                if not isinstance(checks, dict) or not all(checks.values()):
+                if not isinstance(checks, dict):
                     reasons.append(f"Incomplete verification for entrypoint: {ep}")
+                else:
+                    for chk in req_checks:
+                        chk_val = checks.get(chk)
+                        if not isinstance(chk_val, bool) or chk_val is not True:
+                            reasons.append(f"Check '{chk}' for entrypoint '{ep}' must be boolean True, got {chk_val!r}")
 
     if evidence.get("all_entrypoints_verified") is not True:
-        reasons.append("all_entrypoints_verified must be True.")
+        reasons.append("all_entrypoints_verified must be boolean True.")
 
     return len(reasons) == 0, reasons
 
@@ -648,28 +736,43 @@ def verify_quarantine_enforcement_controls(
             return False
 
         if enforcement_evidence is not None:
-            if not isinstance(enforcement_evidence, dict):
+            if not isinstance(enforcement_evidence, dict) or not enforcement_evidence:
                 return False
 
-            # Reject unauthenticated bare boolean assertion
-            if len(enforcement_evidence) == 1 and "controls_active" in enforcement_evidence:
+            # Require validated proof for any provided enforcement evidence
+            is_valid, _ = verify_ingestion_quarantine_evidence(enforcement_evidence)
+            if not is_valid:
                 return False
-
-            if enforcement_evidence.get("controls_active") is False:
-                return False
-
-            if "immutable_registry_sha" in enforcement_evidence:
-                if str(enforcement_evidence["immutable_registry_sha"]).lower() != EXPECTED_QUARANTINE_REGISTRY_SHA256.lower():
-                    return False
-
-            if require_entrypoint_proof or "entrypoints_tested" in enforcement_evidence:
-                is_valid, _ = verify_ingestion_quarantine_evidence(enforcement_evidence)
-                if not is_valid:
-                    return False
 
         return True
     except Exception:
         return False
+
+
+def _is_approved_boundary(target_path: Path, current_root: Optional[Path], repo_root: Path) -> bool:
+    """Strictly validates component-based containment against approved repo and system temporary roots."""
+    try:
+        resolved = target_path.resolve()
+    except (RuntimeError, OSError):
+        return False
+    approved_candidates = [repo_root.resolve()]
+    if current_root is not None:
+        try:
+            approved_candidates.append(current_root.resolve())
+        except Exception:
+            pass
+    try:
+        temp_dir = Path(tempfile.gettempdir()).resolve()
+        approved_candidates.append(temp_dir)
+    except Exception:
+        pass
+    for cand in approved_candidates:
+        try:
+            if resolved == cand or resolved.is_relative_to(cand):
+                return True
+        except (AttributeError, ValueError):
+            pass
+    return False
 
 
 def verify_physical_holdout_quarantine(
@@ -713,12 +816,14 @@ def verify_physical_holdout_quarantine(
 
     search_roots_configured: List[str] = []
     search_roots_scanned: List[str] = []
+    search_roots_scanned_paths: List[Path] = []
     missing_search_roots: List[str] = []
     unapproved_search_roots: List[str] = []
 
     scan_complete = True
 
     search_dirs_to_process: List[Path] = []
+    seen_resolved: Set[Path] = set()
     if search_dirs is None:
         raw_candidates = [
             Path("Research-002/data"),
@@ -726,25 +831,50 @@ def verify_physical_holdout_quarantine(
             Path("Research-002/experiments"),
             Path("experiments"),
         ]
-        seen_dirs: Set[Path] = set()
         for raw in raw_candidates:
             search_roots_configured.append(str(raw))
+            # Inspect candidate with lstat before resolution to identify configured symlinks
+            try:
+                raw_st = os.lstat(raw)
+                if stat.S_ISLNK(raw_st.st_mode):
+                    scanned_symlinks_count += 1
+                    symlinks_detected.append(str(raw))
+                    directory_symlinks.append(str(raw))
+            except FileNotFoundError:
+                # Optional absent default candidate
+                continue
+            except OSError as exc:
+                unreadable_files.append(f"Invalid search root: {raw} ({exc})")
+                scan_complete = False
+                continue
+
             try:
                 rp = raw.resolve()
-                if rp.exists() and rp.is_dir() and rp not in seen_dirs:
-                    seen_dirs.add(rp)
-                    search_dirs_to_process.append(rp)
-            except Exception:
-                pass
-        if not any("experiments" in str(p).lower() for p in search_dirs_to_process):
+            except (OSError, RuntimeError) as exc:
+                broken_symlinks.append(str(raw))
+                unreadable_files.append(f"Broken default search root link: {raw} ({exc})")
+                scan_complete = False
+                continue
+
+            if rp.exists() and rp.is_dir():
+                if rp not in seen_resolved:
+                    seen_resolved.add(rp)
+                    search_dirs_to_process.append(raw)
+            else:
+                if stat.S_ISLNK(raw_st.st_mode):
+                    broken_symlinks.append(str(raw))
+                    unreadable_files.append(f"Dangling default search root link: {raw} -> {rp}")
+                    scan_complete = False
+
+        if not any("experiments" in str(p).lower() for p in seen_resolved):
             unreadable_files.append("Missing required search root: experiments")
             missing_search_roots.append("experiments")
             scan_complete = False
     else:
         for ed in search_dirs:
-            p_str = str(ed)
-            search_roots_configured.append(p_str)
-            search_dirs_to_process.append(Path(ed))
+            p = Path(ed)
+            search_roots_configured.append(str(p))
+            search_dirs_to_process.append(p)
 
     canonical_registry_path = CANONICAL_QUARANTINE_REGISTRY_PATH.resolve()
     canonical_quarantine_dir = (research_root / "experiments" / "stage36_holdout_quarantine").resolve()
@@ -798,20 +928,14 @@ def verify_physical_holdout_quarantine(
             scan_complete = False
             continue
 
-        try:
-            is_valid_boundary = (
-                resolved_p.is_relative_to(repo_root)
-                or any(kw in str(resolved_p).lower() for kw in ("temp", "tmp", "pytest"))
-            )
-            if not is_valid_boundary:
-                unreadable_files.append(f"Search root outside approved boundary: {resolved_p}")
-                unapproved_search_roots.append(str(resolved_p))
-                scan_complete = False
-                continue
-        except (AttributeError, ValueError):
-            pass
+        if not _is_approved_boundary(resolved_p, None, repo_root):
+            unreadable_files.append(f"Search root outside approved boundary: {resolved_p}")
+            unapproved_search_roots.append(str(resolved_p))
+            scan_complete = False
+            continue
 
         search_roots_scanned.append(str(resolved_p))
+        search_roots_scanned_paths.append(resolved_p)
 
         for root, dirs, files in os.walk(resolved_p, topdown=True, onerror=on_walk_error, followlinks=False):
             root_path = Path(root)
@@ -854,30 +978,22 @@ def verify_physical_holdout_quarantine(
                         if not target_path.is_absolute():
                             target_path = (d_entry.parent / target_path)
                         resolved_target = target_path.resolve()
-                    except (OSError, FileNotFoundError) as exc:
+                    except (OSError, RuntimeError) as exc:
                         broken_symlinks.append(str(d_entry))
-                        unreadable_files.append(f"{d_entry} (broken directory symlink: {exc})")
+                        is_loop = isinstance(exc, RuntimeError) or getattr(exc, "errno", None) == getattr(errno, "ELOOP", 40)
+                        status_label = "cyclic_symlink_loop" if is_loop else "broken"
+                        unreadable_files.append(f"{d_entry} ({status_label}: {exc})")
                         symlink_findings.append({
                             "path": str(d_entry),
                             "type": "directory_symlink",
-                            "status": "broken",
+                            "status": status_label,
                             "target": str(exc),
                         })
                         scan_complete = False
                         continue
 
                     # Boundary check: reject symlinks leaving approved search roots before inspecting target
-                    try:
-                        is_outside = not (
-                            resolved_target.is_relative_to(resolved_p)
-                            or resolved_target.is_relative_to(repo_root)
-                            or any(kw in str(resolved_target).lower() for kw in ("temp", "tmp", "pytest"))
-                        )
-                    except (AttributeError, ValueError):
-                        is_outside = not (
-                            str(resolved_target).startswith(str(resolved_p))
-                            or str(resolved_target).startswith(str(repo_root))
-                        )
+                    is_outside = not _is_approved_boundary(resolved_target, resolved_p, repo_root)
 
                     if is_outside:
                         external_symlinks.append(str(d_entry))
@@ -923,6 +1039,22 @@ def verify_physical_holdout_quarantine(
                     except Exception:
                         pass
 
+                    # Target coverage check: require target to be covered by an approved scan root
+                    is_target_scanned = any(
+                        (resolved_target == s_root or resolved_target.is_relative_to(s_root))
+                        for s_root in search_roots_scanned_paths
+                    )
+                    if not is_target_scanned:
+                        unreadable_files.append(f"{d_entry} (directory symlink points to unscanned target: {resolved_target})")
+                        symlink_findings.append({
+                            "path": str(d_entry),
+                            "type": "directory_symlink",
+                            "status": "unscanned_directory_target",
+                            "target": str(resolved_target),
+                        })
+                        scan_complete = False
+                        continue
+
                     symlink_findings.append({
                         "path": str(d_entry),
                         "type": "directory_symlink",
@@ -951,30 +1083,22 @@ def verify_physical_holdout_quarantine(
                         if not target_path.is_absolute():
                             target_path = (f_entry.parent / target_path)
                         resolved_target = target_path.resolve()
-                    except (OSError, FileNotFoundError) as exc:
+                    except (OSError, RuntimeError) as exc:
                         broken_symlinks.append(str(f_entry))
-                        unreadable_files.append(f"{f_entry} (broken symlink: {exc})")
+                        is_loop = isinstance(exc, RuntimeError) or getattr(exc, "errno", None) == getattr(errno, "ELOOP", 40)
+                        status_label = "cyclic_symlink_loop" if is_loop else "broken"
+                        unreadable_files.append(f"{f_entry} ({status_label}: {exc})")
                         symlink_findings.append({
                             "path": str(f_entry),
                             "type": "file_symlink",
-                            "status": "broken",
+                            "status": status_label,
                             "target": str(exc),
                         })
                         scan_complete = False
                         continue
 
                     # Boundary check: reject symlinks leaving approved search roots before inspecting target
-                    try:
-                        is_outside = not (
-                            resolved_target.is_relative_to(resolved_p)
-                            or resolved_target.is_relative_to(repo_root)
-                            or any(kw in str(resolved_target).lower() for kw in ("temp", "tmp", "pytest"))
-                        )
-                    except (AttributeError, ValueError):
-                        is_outside = not (
-                            str(resolved_target).startswith(str(resolved_p))
-                            or str(resolved_target).startswith(str(repo_root))
-                        )
+                    is_outside = not _is_approved_boundary(resolved_target, resolved_p, repo_root)
 
                     if is_outside:
                         external_symlinks.append(str(f_entry))
@@ -1069,6 +1193,7 @@ def verify_physical_holdout_quarantine(
                                         "status": "compromised_sample_id_detected",
                                         "target": str(resolved_target),
                                     })
+                                    continue
                             except Exception:
                                 pass
 
@@ -1344,7 +1469,7 @@ class SecurityAttestationBuilder:
             "rationale": str(rationale),
         }
 
-    def build(self) -> Dict[str, Any]:
+    def build(self, empirical_proof: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Constructs the complete, cryptographically anchored security attestation record."""
         now_utc = datetime.now(timezone.utc).isoformat()
         attestation_uuid = str(uuid.uuid4())
@@ -1373,7 +1498,8 @@ class SecurityAttestationBuilder:
             "milestone": ATTESTATION_MILESTONE,
         }
 
-        empirical_proof = run_empirical_ingestion_quarantine_proof()
+        if empirical_proof is None:
+            empirical_proof = run_empirical_ingestion_quarantine_proof()
         quarantine_evidence = verify_physical_holdout_quarantine(
             enforcement_evidence=empirical_proof,
             require_entrypoint_proof=True,
@@ -1643,9 +1769,20 @@ def validate_security_attestation_schema(
 
     # Dataset ingestion guard verification check
     ingest_guard = gov.get("dataset_ingestion_guard_verification")
+    controls = record.get("controls", record.get("security_controls", {}))
+    claims_verified_ingestion = False
+    for cid, cinfo in controls.items():
+        if isinstance(cinfo, dict) and ("ingestion" in cid.lower() or "quarantine" in cid.lower()):
+            if cinfo.get("status") in ("TESTED_AND_VERIFIED", "VERIFIED"):
+                claims_verified_ingestion = True
+
+    if claims_verified_ingestion and ingest_guard is None:
+        raise ContractViolationError("Record claims verified quarantine ingestion enforcement, but lacks mandatory dataset_ingestion_guard_verification proof.")
+
     if ingest_guard is not None:
-        if not isinstance(ingest_guard, dict) or ingest_guard.get("all_entrypoints_verified") is not True:
-            raise ContractViolationError("Dataset ingestion guard verification is incomplete or failed.")
+        is_valid, reasons = verify_ingestion_quarantine_evidence(ingest_guard)
+        if not is_valid:
+            raise ContractViolationError(f"Dataset ingestion guard verification evidence invalid: {reasons}")
 
     # Modern schemas require signature, trusted key, and provenance consistency
     if not is_legacy:

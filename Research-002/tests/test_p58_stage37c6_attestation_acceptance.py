@@ -41,6 +41,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from world_model_vnext.contracts import (
@@ -278,7 +279,8 @@ def test_p58_06_untrusted_key_substitution_rejected(synthetic_checkpoint: Tuple[
 
     # Attacker generates arbitrary Ed25519 key pair
     attacker_priv = ed25519.Ed25519PrivateKey.generate()
-    attacker_pub = attacker_priv.public_key().public_bytes_raw().hex()
+    attacker_pk = attacker_priv.public_key()
+    attacker_pub = getattr(attacker_pk, "public_bytes_raw", lambda: attacker_pk.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))().hex()
 
     digest = record["evidence_digest_sha256"]
     attacker_sig = attacker_priv.sign(digest.encode("utf-8")).hex()
@@ -339,7 +341,8 @@ def test_p58_08_unknown_or_dirty_source_provenance_rejected_for_trusted_acceptan
 
     # Generate a simulated production key pair
     fake_prod_priv = ed25519.Ed25519PrivateKey.generate()
-    fake_prod_pub_hex = fake_prod_priv.public_key().public_bytes_raw().hex()
+    fake_prod_pk = fake_prod_priv.public_key()
+    fake_prod_pub_hex = getattr(fake_prod_pk, "public_bytes_raw", lambda: fake_prod_pk.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))().hex()
     prod_policy = AttestationTrustPolicy(
         trusted_public_keys=frozenset({fake_prod_pub_hex}),
         enforce_production_acceptance=True,

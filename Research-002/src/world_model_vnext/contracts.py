@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, Optional, Set, Tuple
 
 
 @dataclass(frozen=True)
@@ -223,6 +224,49 @@ _COMPROMISED_SAMPLE_IDS_CACHE: Optional[FrozenSet[str]] = None
 _COMPROMISED_NPZ_SHA256_CACHE: Optional[FrozenSet[str]] = None
 _COMPROMISED_PRIV_SHA256_CACHE: Optional[FrozenSet[str]] = None
 _CACHED_QUARANTINE_RECORD: Optional[Dict[str, Any]] = None
+_SYNTHETIC_TEST_COMPROMISED_NPZ_DIGESTS: Set[str] = set()
+
+
+@contextmanager
+def temporary_synthetic_quarantine_digest(synthetic_digest: str) -> Iterator[str]:
+    """Temporarily registers a synthetic compromised digest for empirical quarantine proof testing.
+
+    Leaves real streaming SHA-256 calculation and registry matching active without mocking.
+    """
+    clean_digest = str(synthetic_digest).strip().lower()
+    _SYNTHETIC_TEST_COMPROMISED_NPZ_DIGESTS.add(clean_digest)
+    try:
+        yield clean_digest
+    finally:
+        _SYNTHETIC_TEST_COMPROMISED_NPZ_DIGESTS.discard(clean_digest)
+
+
+@contextmanager
+def temporary_quarantine_registry_override(override_path: Optional[Path | str]) -> Iterator[None]:
+    """Temporarily overrides the quarantine registry path or clears cache for fail-closed ingestion tests."""
+    global _CACHED_QUARANTINE_RECORD, _COMPROMISED_NPZ_SHA256_CACHE, _COMPROMISED_PRIV_SHA256_CACHE, _COMPROMISED_SAMPLE_IDS_CACHE
+    import world_model_vnext.contracts as c_mod
+
+    orig_cached_rec = _CACHED_QUARANTINE_RECORD
+    orig_npz = _COMPROMISED_NPZ_SHA256_CACHE
+    orig_priv = _COMPROMISED_PRIV_SHA256_CACHE
+    orig_sids = _COMPROMISED_SAMPLE_IDS_CACHE
+    orig_canonical = c_mod.CANONICAL_QUARANTINE_REGISTRY_PATH
+
+    _CACHED_QUARANTINE_RECORD = None
+    _COMPROMISED_NPZ_SHA256_CACHE = None
+    _COMPROMISED_PRIV_SHA256_CACHE = None
+    _COMPROMISED_SAMPLE_IDS_CACHE = None
+    if override_path is not None:
+        c_mod.CANONICAL_QUARANTINE_REGISTRY_PATH = Path(override_path)
+    try:
+        yield
+    finally:
+        c_mod.CANONICAL_QUARANTINE_REGISTRY_PATH = orig_canonical
+        _CACHED_QUARANTINE_RECORD = orig_cached_rec
+        _COMPROMISED_NPZ_SHA256_CACHE = orig_npz
+        _COMPROMISED_PRIV_SHA256_CACHE = orig_priv
+        _COMPROMISED_SAMPLE_IDS_CACHE = orig_sids
 
 
 def compute_file_sha256(path: Path | str, chunk_size: int = 65536) -> str:
@@ -446,16 +490,17 @@ def get_compromised_npz_sha256() -> FrozenSet[str]:
     Fails closed if the quarantine registry is missing or malformed.
     """
     global _COMPROMISED_NPZ_SHA256_CACHE
-    if _COMPROMISED_NPZ_SHA256_CACHE is not None:
-        return _COMPROMISED_NPZ_SHA256_CACHE
+    if _COMPROMISED_NPZ_SHA256_CACHE is None:
+        qrec = _load_quarantine_record_data()
+        shas = set(qrec.get("affected_episodes", {}).get("npz_sha256_digests", []))
+        if len(shas) != EXPECTED_QUARANTINE_EPISODE_COUNT:
+            raise ContractViolationError(
+                f"Mandatory quarantine record has invalid npz_sha256_digests count ({len(shas)} != {EXPECTED_QUARANTINE_EPISODE_COUNT})"
+            )
+        _COMPROMISED_NPZ_SHA256_CACHE = frozenset(shas)
 
-    qrec = _load_quarantine_record_data()
-    shas = set(qrec.get("affected_episodes", {}).get("npz_sha256_digests", []))
-    if len(shas) != EXPECTED_QUARANTINE_EPISODE_COUNT:
-        raise ContractViolationError(
-            f"Mandatory quarantine record has invalid npz_sha256_digests count ({len(shas)} != {EXPECTED_QUARANTINE_EPISODE_COUNT})"
-        )
-    _COMPROMISED_NPZ_SHA256_CACHE = frozenset(shas)
+    if _SYNTHETIC_TEST_COMPROMISED_NPZ_DIGESTS:
+        return _COMPROMISED_NPZ_SHA256_CACHE | frozenset(_SYNTHETIC_TEST_COMPROMISED_NPZ_DIGESTS)
     return _COMPROMISED_NPZ_SHA256_CACHE
 
 

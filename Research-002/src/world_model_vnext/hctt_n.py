@@ -37,12 +37,16 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .contact_encoder import PermutationAwareContactEncoder
-from .contact_tokens import CONTACT_TOKEN_DIM, MAX_SUPPORTED_CONTACTS
+from .contact_tokens import (
+    CONTACT_TOKEN_DIM,
+    MAX_SUPPORTED_CONTACTS,
+    assert_no_privileged_contact_data,
+)
 from .contracts import (
     ContractViolationError,
     assert_no_privileged_keys_in_inputs,
 )
-from .hctt import RotaryPositionEmbedding, _rotate_half
+from .hctt import HCTTDecoderLayer, RotaryPositionEmbedding
 from .runner import EXECUTION_AUTHORIZED, TRAINING_PERMITTED
 
 
@@ -68,6 +72,8 @@ class HCTTNWorldModel(nn.Module):
         self.config = config or HCTTNConfig()
         D = self.config.d_model
         H = self.config.num_heads
+        if D % H != 0:
+            raise ContractViolationError(f"d_model ({D}) must be divisible by num_heads ({H})")
         d_head = D // H
 
         # Strict governance invariant checks on instantiation
@@ -76,7 +82,7 @@ class HCTTNWorldModel(nn.Module):
         if EXECUTION_AUTHORIZED != 0:
             raise ContractViolationError("Governance violation: EXECUTION_AUTHORIZED != 0")
 
-        # 1. Permutation-Aware Contact Token Encoder
+        # 1. Permutation-Aware Contact Token Encoder (supports 21D v1.1.0 and 18D v1.0.0)
         self.contact_encoder = PermutationAwareContactEncoder(
             token_dim=self.config.contact_token_dim,
             d_model=D // 2,
@@ -91,22 +97,56 @@ class HCTTNWorldModel(nn.Module):
         self.future_action_proj = nn.Linear(self.config.action_dim, D)
         self.fusion_proj = nn.Linear((D // 2) + (D // 4) + (D // 4), D)
 
-        # Active probing pathways input projections
-        self.path1_proj = nn.Linear(5, D // 4)  # mu, sigma, kc, slip_ratio, margin
-        self.path2_proj = nn.Linear(5, D // 4)  # mass, sigma_m, diag_I (3)
-
-        # 3. Temporal Rotary Position Embedding & Transformer Decoder
-        self.rope = RotaryPositionEmbedding(head_dim=d_head, max_seq_len=64)
-        decoder_layer = nn.TransformerEncoderLayer(
-            d_model=D,
-            nhead=H,
-            dim_feedforward=4 * D,
-            dropout=self.config.dropout,
-            activation="gelu",
-            batch_first=True,
-            norm_first=True,
+        # Active probing pathways input projections & fusion layers
+        # Path 1 (tangential): [mu, sigma_mu, kc, slip_ratio, stability_margin]
+        self.path1_proj = nn.Linear(5, D // 4)
+        self.contact_path1_fusion = nn.Sequential(
+            nn.Linear((D // 2) + (D // 4), D // 2),
+            nn.LayerNorm(D // 2),
+            nn.GELU(),
         )
-        self.transformer = nn.TransformerEncoder(decoder_layer, num_layers=self.config.num_layers)
+        # Path 2 (micro-lift): [mass, sigma_m, Ixx, Iyy, Izz]
+        self.path2_proj = nn.Linear(5, D // 4)
+        self.global_path2_fusion = nn.Sequential(
+            nn.Linear(D + (D // 4), D),
+            nn.LayerNorm(D),
+            nn.GELU(),
+        )
+        self.future_path2_fusion = nn.Sequential(
+            nn.Linear(D + (D // 4), D),
+            nn.LayerNorm(D),
+            nn.GELU(),
+        )
+
+        # Explicit conservative fallback defaults when active probing features are unavailable (None)
+        # Path 1 prior: [mu=0.5, sigma_mu=0.5 (unprobed high uncertainty), kc=2.5 N/mm, slip_ratio=0.0, margin=1.0]
+        self.register_buffer(
+            "default_path1_prior",
+            torch.tensor([0.5, 0.5, 2.5, 0.0, 1.0], dtype=torch.float32),
+            persistent=False,
+        )
+        # Path 2 prior: [mass=0.5 kg, sigma_m=0.5 kg (unprobed high uncertainty), Ixx=0.0025, Iyy=0.0025, Izz=0.0025]
+        self.register_buffer(
+            "default_path2_prior",
+            torch.tensor([0.5, 0.5, 0.0025, 0.0025, 0.0025], dtype=torch.float32),
+            persistent=False,
+        )
+
+        # 3. Temporal Rotary Position Embedding & Causal RoPE Decoder Backbone
+        max_len = max(64, self.config.history_horizon + self.config.max_future_horizon + 8)
+        self.rope = RotaryPositionEmbedding(head_dim=d_head, max_seq_len=max_len)
+        self.layers = nn.ModuleList([
+            HCTTDecoderLayer(
+                d_model=D,
+                num_heads=H,
+                d_head=d_head,
+                ffn_mult=4,
+                dropout=self.config.dropout,
+                rope=self.rope,
+            )
+            for _ in range(self.config.num_layers)
+        ])
+        self.final_norm = nn.LayerNorm(D)
 
         # ==============================================================================
         # 12 World-Model Prediction Heads
@@ -202,82 +242,145 @@ class HCTTNWorldModel(nn.Module):
             nn.Sigmoid(),
         )
 
-    def forward(
+    def encode_temporal_backbone(
         self,
-        hist_states: torch.Tensor,              # (B, T_hist, state_dim)
-        hist_actions: torch.Tensor,             # (B, T_hist, action_dim)
-        hist_contact_tokens: torch.Tensor,      # (B, T_hist, N_max, 18)
-        contact_mask: torch.Tensor,             # (B, N_max) or (B, T_hist, N_max) bool
-        future_actions: torch.Tensor,           # (B, H_fut, action_dim)
-        probing_path1_features: Optional[torch.Tensor] = None, # (B, N_max, 5)
-        probing_path2_features: Optional[torch.Tensor] = None, # (B, 5)
-    ) -> Dict[str, torch.Tensor]:
-        """Forward prediction pass across all 12 physical world model heads."""
+        hist_states: torch.Tensor,
+        hist_actions: torch.Tensor,
+        hist_contact_tokens: torch.Tensor,
+        contact_mask: torch.Tensor,
+        future_actions: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Encodes history and future action tokens through the causal RoPE decoder."""
         B, T_hist, _ = hist_states.shape
         H_fut = future_actions.shape[1]
         N_max = hist_contact_tokens.shape[2]
 
-        # Expand contact mask if 2D (B, N_max) -> (B, T_hist, N_max)
         if contact_mask.ndim == 2:
             contact_mask_3d = contact_mask.unsqueeze(1).expand(B, T_hist, N_max)
         else:
             contact_mask_3d = contact_mask
 
         # 1. Permutation-aware contact token encoding
-        # per_contact_tokens: (B, T_hist, N_max, D//2)
-        # pooled_contact: (B, T_hist, D//2)
         per_contact_tokens, pooled_contact = self.contact_encoder(
             hist_contact_tokens,
             contact_mask_3d,
         )
 
         # 2. Fuse state, action, and pooled contact representations
-        s_emb = self.state_proj(hist_states)      # (B, T_hist, D//4)
-        a_emb = self.action_proj(hist_actions)    # (B, T_hist, D//4)
+        s_emb = self.state_proj(hist_states)
+        a_emb = self.action_proj(hist_actions)
         hist_fused = torch.cat([pooled_contact, s_emb, a_emb], dim=-1)
-        hist_tokens = self.fusion_proj(hist_fused) # (B, T_hist, D)
+        hist_tokens = self.fusion_proj(hist_fused)
 
         # 3. Project future action tokens
-        future_tokens = self.future_action_proj(future_actions) # (B, H_fut, D)
+        future_tokens = self.future_action_proj(future_actions)
 
         # 4. Concatenate sequence: [History Tokens (T_hist), Future Action Tokens (H_fut)]
-        seq_tokens = torch.cat([hist_tokens, future_tokens], dim=1) # (B, T_hist + H_fut, D)
+        seq_tokens = torch.cat([hist_tokens, future_tokens], dim=1)
         seq_len = seq_tokens.shape[1]
 
-        # 5. Causal attention mask: history can attend to history; future attends to history + past future
-        # In PyTorch nn.Transformer, causal mask uses float('-inf') on positions that cannot be attended
-        causal_mask = nn.Transformer.generate_square_subsequent_mask(seq_len, device=seq_tokens.device)
+        # 5. Strictly lower-triangular causal attention mask (B, L, L) where True = allowed to attend
+        causal = torch.tril(torch.ones((seq_len, seq_len), dtype=torch.bool, device=seq_tokens.device))
+        causal_mask = causal.unsqueeze(0).expand(B, -1, -1)
 
-        # 6. Transformer backbone encoding
-        encoded_seq = self.transformer(seq_tokens, mask=causal_mask) # (B, seq_len, D)
+        # 6. Causal RoPE Transformer Decoder pass (rotates Q and K at every layer via self.rope)
+        x = seq_tokens
+        for layer in self.layers:
+            x = layer(x, causal_mask)
+        encoded_seq = self.final_norm(x)
 
-        # Split encoded sequence back into history and future representations
-        encoded_hist = encoded_seq[:, :T_hist]   # (B, T_hist, D)
-        encoded_future = encoded_seq[:, T_hist:] # (B, H_fut, D)
+        encoded_hist = encoded_seq[:, :T_hist]
+        encoded_future = encoded_seq[:, T_hist:]
+        return encoded_hist, encoded_future, per_contact_tokens
 
-        # Anchor representations (latest observed history step t)
-        anchor_repr = encoded_hist[:, -1] # (B, D)
-        anchor_contact_equivariant = per_contact_tokens[:, -1] # (B, N_max, D//2)
+    def forward(
+        self,
+        hist_states: torch.Tensor,              # (B, T_hist, state_dim)
+        hist_actions: torch.Tensor,             # (B, T_hist, action_dim)
+        hist_contact_tokens: torch.Tensor,      # (B, T_hist, N_max, 18 or 21)
+        contact_mask: torch.Tensor,             # (B, N_max) or (B, T_hist, N_max) bool
+        future_actions: torch.Tensor,           # (B, H_fut, action_dim)
+        probing_path1_features: Optional[torch.Tensor] = None, # (B, N_max, 5)
+        probing_path2_features: Optional[torch.Tensor] = None, # (B, 5)
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, torch.Tensor]:
+        """Forward prediction pass across all 12 physical world model heads."""
+        if metadata is not None:
+            assert_no_privileged_keys_in_inputs(metadata)
+            assert_no_privileged_contact_data(metadata)
 
-        # Expand anchor repr to contact pads for equivariant heads
-        anchor_expanded = anchor_repr.unsqueeze(1).expand(-1, N_max, -1) # (B, N_max, D)
-        contact_joint = torch.cat([anchor_expanded, anchor_contact_equivariant], dim=-1) # (B, N_max, D + D//2)
+        B, _, _ = hist_states.shape
+        H_fut = future_actions.shape[1]
+        N_max = hist_contact_tokens.shape[2]
 
-        # For temporal per-contact heads, expand future repr to (B, H_fut, N_max, D)
-        future_expanded = encoded_future.unsqueeze(2).expand(-1, -1, N_max, -1)
-        # Broadcast latest contact token across future horizon
+        # Resolve active contact mask at latest observation step t
+        if contact_mask.ndim == 2:
+            c_mask = contact_mask.bool()
+        else:
+            c_mask = contact_mask[:, -1].bool()
+
+        encoded_hist, encoded_future, per_contact_tokens = self.encode_temporal_backbone(
+            hist_states=hist_states,
+            hist_actions=hist_actions,
+            hist_contact_tokens=hist_contact_tokens,
+            contact_mask=contact_mask,
+            future_actions=future_actions,
+        )
+
+        # Probing Path 1 (tangential): connect into per-contact equivariant pathway (with fallback default)
+        if probing_path1_features is None:
+            path1_in = self.default_path1_prior.to(
+                device=hist_states.device, dtype=hist_states.dtype
+            ).view(1, 1, 5).expand(B, N_max, 5)
+        else:
+            if probing_path1_features.shape != (B, N_max, 5):
+                raise ContractViolationError(
+                    f"probing_path1_features must have shape ({B}, {N_max}, 5), got {tuple(probing_path1_features.shape)}"
+                )
+            path1_in = probing_path1_features
+
+        path1_emb = self.path1_proj(path1_in) * c_mask.unsqueeze(-1).float()
+        anchor_contact_equivariant = self.contact_path1_fusion(
+            torch.cat([per_contact_tokens[:, -1], path1_emb], dim=-1)
+        ) * c_mask.unsqueeze(-1).float()
+
+        # Probing Path 2 (micro-lift): connect into global history & future pathways (with fallback default)
+        if probing_path2_features is None:
+            path2_in = self.default_path2_prior.to(
+                device=hist_states.device, dtype=hist_states.dtype
+            ).view(1, 5).expand(B, 5)
+        else:
+            if probing_path2_features.shape != (B, 5):
+                raise ContractViolationError(
+                    f"probing_path2_features must have shape ({B}, 5), got {tuple(probing_path2_features.shape)}"
+                )
+            path2_in = probing_path2_features
+
+        path2_emb = self.path2_proj(path2_in)  # (B, D//4)
+        anchor_repr = self.global_path2_fusion(
+            torch.cat([encoded_hist[:, -1], path2_emb], dim=-1)
+        )
+        encoded_future_global = self.future_path2_fusion(
+            torch.cat([encoded_future, path2_emb.unsqueeze(1).expand(-1, H_fut, -1)], dim=-1)
+        )
+
+        # Joint representations for per-contact heads
+        anchor_expanded = anchor_repr.unsqueeze(1).expand(-1, N_max, -1)
+        contact_joint = torch.cat([anchor_expanded, anchor_contact_equivariant], dim=-1)
+
+        future_expanded = encoded_future_global.unsqueeze(2).expand(-1, -1, N_max, -1)
         contact_hist_broad = anchor_contact_equivariant.unsqueeze(1).expand(-1, H_fut, -1, -1)
-        contact_temporal_joint = torch.cat([future_expanded, contact_hist_broad], dim=-1) # (B, H_fut, N_max, D + D//2)
+        contact_temporal_joint = torch.cat([future_expanded, contact_hist_broad], dim=-1)
 
         # ==============================================================================
         # Evaluate 12 World-Model Prediction Heads
         # ==============================================================================
 
         # Head 1: delta_state (B, H_fut, state_dim)
-        pred_delta_state = self.head_delta_state(encoded_future)
+        pred_delta_state = self.head_delta_state(encoded_future_global)
 
         # Head 2: net_wrench (B, H_fut, 6)
-        pred_net_wrench = self.head_net_wrench(encoded_future)
+        pred_net_wrench = self.head_net_wrench(encoded_future_global)
 
         # Head 3: contact_forces (B, H_fut, N_max, 3) - Equivariant
         pred_contact_forces = self.head_contact_forces(contact_temporal_joint)
@@ -308,12 +411,6 @@ class HCTTNWorldModel(nn.Module):
 
         # Head 12: trust_score (B, 1) - Invariant
         pred_trust_score = self.head_trust_score(anchor_repr)
-
-        # Mask outputs for inactive contact fingers
-        if contact_mask.ndim == 2:
-            c_mask = contact_mask
-        else:
-            c_mask = contact_mask[:, -1]
 
         # Zero out inactive contacts in per-contact predictions
         pred_contact_forces = pred_contact_forces * c_mask.unsqueeze(1).unsqueeze(-1).float()

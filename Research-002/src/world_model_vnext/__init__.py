@@ -14,8 +14,11 @@ from .active_probing import (
 from .contact_encoder import PermutationAwareContactEncoder
 from .contact_tokens import (
     CONTACT_TOKEN_DIM,
+    CONTACT_TOKEN_DIM_V1,
+    CONTACT_TOKEN_DIM_V2,
     MAX_SUPPORTED_CONTACTS,
     MIN_SUPPORTED_CONTACTS,
+    SCHEMA_VERSION,
     ContactFrame,
     ContactStatus,
     ContactToken,
@@ -290,8 +293,11 @@ __all__ = [
     "TangentialProbingResult",
     "PermutationAwareContactEncoder",
     "CONTACT_TOKEN_DIM",
+    "CONTACT_TOKEN_DIM_V1",
+    "CONTACT_TOKEN_DIM_V2",
     "MAX_SUPPORTED_CONTACTS",
     "MIN_SUPPORTED_CONTACTS",
+    "SCHEMA_VERSION",
     "ContactFrame",
     "ContactStatus",
     "ContactToken",

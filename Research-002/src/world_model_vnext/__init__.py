@@ -33,6 +33,7 @@ from .contact_tokens import (
     transform_contact_position,
 )
 from .hctt_n import HCTTNConfig, HCTTNWorldModel
+from .hctt_n_evaluator import HCTTNReadOnlyEvaluator
 from .multi_rate_adapter import MultiRateTemporalAdapter, assert_zero_future_leakage
 from .contracts import (
     BENCHMARK_ACCEPTANCE_TARGETS,
@@ -318,6 +319,7 @@ __all__ = [
     "extract_contact_tokens_from_raw_state",
     "transform_contact_position",
     "HCTTNConfig",
+    "HCTTNReadOnlyEvaluator",
     "HCTTNWorldModel",
     "MultiRateTemporalAdapter",
     "assert_zero_future_leakage",

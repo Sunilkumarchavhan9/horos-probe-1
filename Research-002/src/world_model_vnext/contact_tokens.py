@@ -243,9 +243,7 @@ class ContactToken:
             gv = GeometryValidity.MISSING
 
         cf_raw = payload.get("coordinate_frame") if has_pos else None
-        cf = CoordinateFrame(cf_raw) if cf_raw is not None else (
-            CoordinateFrame.OBJECT_ORIGIN if gv == GeometryValidity.VALID_MEASURED else CoordinateFrame.UNKNOWN
-        )
+        cf = CoordinateFrame(cf_raw) if cf_raw is not None else (None if has_pos else CoordinateFrame.UNKNOWN)
         return cls(
             finger_id=int(payload["finger_id"]),
             normal_force=float(payload["normal_force"]),

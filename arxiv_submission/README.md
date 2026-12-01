@@ -4,7 +4,7 @@
 **Primary Category:** `cs.RO` (Robotics)  
 **Cross-List Category:** `eess.SY` (Systems and Control)  
 **License:** arXiv Perpetual, Non-Exclusive License  
-**Author:** Sunil Kumar Chavhan (HOROS Physical Intelligence Research Group, `sunil@horoslab.io`)  
+**Author:** Sunil Kumar Chavhan (HOROS Physical Intelligence Research Group, `sunil@horoslab.org`)  
 **Structural Benchmark:** AutoMegaKernel (arXiv:2606.09682) Quality & Presentation Standard  
 
 ---
@@ -14,7 +14,7 @@
 ```
 arxiv_submission/
 ├── main.tex                    # Master LaTeX document (single-column article layout)
-├── references.bib              # Verified BibTeX bibliography (19 primary peer-reviewed citations)
+├── references.bib              # Corrected BibTeX bibliography (19 journal, conference, and preprint references)
 ├── check_latex.py              # Automated validation script verifying labels, cites & env balance
 ├── generate_paper_figures.py   # Publication figure engine generating vector PDFs from JSON
 ├── README.md                   # Submission dossier and build instructions
@@ -90,13 +90,13 @@ python -c "import os, tarfile, zipfile; base='research/PROBE-1/arxiv_submission'
 
 ## 5. arXiv Submission Checklist (AutoMegaKernel Standard)
 
-- [x] **Clear Authorship:** Sunil Kumar Chavhan, HOROS Physical Intelligence Research Group, `sunil@horoslab.io`.
+- [x] **Clear Authorship:** Sunil Kumar Chavhan, HOROS Physical Intelligence Research Group, `sunil@horoslab.org`.
 - [x] **Category Selection:** Primary `cs.RO` (Robotics), Secondary `eess.SY` (Systems and Control).
 - [x] **Self-Contained Archive:** All 7 figures, 10 sections, 2 raw data ledgers, and references are locally bundled.
 - [x] **Prior-Art Taxonomy Table:** Section 2 features Table 1 comparing OpenVLA, $\pi_0$, RT-2, TacClaw-Infinity, PANDAS, and Ames CBF.
 - [x] **System Architecture Diagrams:** Figure 1 (Overall system flow) and Figure 2 (QP safety filter and decision gate).
 - [x] **Mathematical Algorithm Box:** Algorithm 1 in Section 5 details the 100~Hz predictive safety filter execution loop.
-- [x] **No Fabricated References:** Every BibTeX entry is checked against primary peer-reviewed venues (all 19 cited).
+- [x] **No Fabricated References:** Bibliographic metadata reconciled against primary publisher, venue, and arXiv records; the bibliography includes both peer-reviewed publications and preprints.
 - [x] **Data-Grounded Figures:** All 7 PDF plots are generated directly from the experimental ledger.
 - [x] **Honest Simulation Stance:** Section 9 explicitly identifies simulated measurements in Isaac Lab v2.3 / PhysX 5 and specifies the benchtop physical validation rig for laboratory transfer.
 - [x] **Deep-Dive into Key Findings:** Section 8 thoroughly analyzes (i) 100% baseline failure vs 0% HOROS in Regime D, (ii) heavy payload saturation boundary, (iii) dynamic anti-slip normal force derivation (5.42 N, 6.00 N, 2.58 N), and (iv) 100% crushing without proprioception.

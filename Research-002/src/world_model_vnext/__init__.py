@@ -8,7 +8,10 @@ authorization-locked training runner.
 
 from .active_probing import (
     ActivePhysicalProbingEstimator,
+    IdentificationStatus,
+    InertiaIdentificationResult,
     MicroLiftProbingResult,
+    PhysicalEstimate,
     TangentialProbingResult,
 )
 from .contact_encoder import PermutationAwareContactEncoder
@@ -22,8 +25,12 @@ from .contact_tokens import (
     ContactFrame,
     ContactStatus,
     ContactToken,
+    CoordinateFrame,
+    GeometryValidity,
     assert_no_privileged_contact_data,
+    extract_com_relative_lever_arms_m,
     extract_contact_tokens_from_raw_state,
+    transform_contact_position,
 )
 from .hctt_n import HCTTNConfig, HCTTNWorldModel
 from .multi_rate_adapter import MultiRateTemporalAdapter, assert_zero_future_leakage
@@ -289,7 +296,10 @@ __all__ = [
     "verify_signed_manifest_signature",
     "verify_split_manifest_disjointness",
     "ActivePhysicalProbingEstimator",
+    "IdentificationStatus",
+    "InertiaIdentificationResult",
     "MicroLiftProbingResult",
+    "PhysicalEstimate",
     "TangentialProbingResult",
     "PermutationAwareContactEncoder",
     "CONTACT_TOKEN_DIM",
@@ -301,8 +311,12 @@ __all__ = [
     "ContactFrame",
     "ContactStatus",
     "ContactToken",
+    "CoordinateFrame",
+    "GeometryValidity",
     "assert_no_privileged_contact_data",
+    "extract_com_relative_lever_arms_m",
     "extract_contact_tokens_from_raw_state",
+    "transform_contact_position",
     "HCTTNConfig",
     "HCTTNWorldModel",
     "MultiRateTemporalAdapter",

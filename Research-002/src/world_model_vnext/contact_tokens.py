@@ -46,6 +46,22 @@ class ContactStatus(enum.IntEnum):
     BREAKING = 4
 
 
+class GeometryValidity(str, enum.Enum):
+    """Explicit validity state for 3D contact geometry."""
+    VALID_MEASURED = "VALID_MEASURED"
+    MISSING = "MISSING"
+    INVALID = "INVALID"
+    ESTIMATED_OR_INFERRED = "ESTIMATED_OR_INFERRED"
+
+
+class CoordinateFrame(str, enum.Enum):
+    """Coordinate convention for 3D contact positions (units: millimeters in token, meters in dynamics)."""
+    WORLD = "WORLD"
+    OBJECT_ORIGIN = "OBJECT_ORIGIN"
+    COM_RELATIVE = "COM_RELATIVE"
+    UNKNOWN = "UNKNOWN"
+
+
 @dataclass(frozen=True)
 class ContactToken:
     """Observable physical state at an individual physical contact point."""
@@ -59,6 +75,38 @@ class ContactToken:
     action_history: Tuple[float, float, float]
     sensor_confidence: float = 1.0
     contact_position: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    geometry_validity: Optional[GeometryValidity] = None
+    coordinate_frame: CoordinateFrame = CoordinateFrame.UNKNOWN
+
+    def __post_init__(self):
+        pos_arr = np.asarray(self.contact_position, dtype=np.float64)
+        is_finite_pos = pos_arr.shape == (3,) and bool(np.all(np.isfinite(pos_arr)))
+        if self.geometry_validity is None:
+            if not is_finite_pos:
+                resolved = GeometryValidity.INVALID
+            elif np.allclose(pos_arr, 0.0, atol=1e-12):
+                # Default (0, 0, 0) without explicit VALID_MEASURED flag is treated as MISSING
+                resolved = GeometryValidity.MISSING
+            else:
+                resolved = GeometryValidity.VALID_MEASURED
+            object.__setattr__(self, "geometry_validity", resolved)
+        elif not is_finite_pos and self.geometry_validity != GeometryValidity.MISSING:
+            object.__setattr__(self, "geometry_validity", GeometryValidity.INVALID)
+
+        if (
+            self.geometry_validity == GeometryValidity.VALID_MEASURED
+            and self.coordinate_frame == CoordinateFrame.UNKNOWN
+            and not np.allclose(pos_arr, 0.0, atol=1e-12)
+        ):
+            object.__setattr__(self, "coordinate_frame", CoordinateFrame.OBJECT_ORIGIN)
+
+    @property
+    def has_valid_geometry(self) -> bool:
+        """True only when contact_position is measured or inferred and finite (not MISSING/INVALID)."""
+        return self.geometry_validity in (
+            GeometryValidity.VALID_MEASURED,
+            GeometryValidity.ESTIMATED_OR_INFERRED,
+        )
 
     def to_vector(self, schema_version: str = SCHEMA_VERSION) -> np.ndarray:
         """Serializes token into a feature vector (21D for v1.1.0, 18D for v1.0.0)."""
@@ -82,11 +130,20 @@ class ContactToken:
         vec[14:17] = self.action_history
         vec[17] = float(np.clip(self.sensor_confidence, 0.0, 1.0))
         if dim == CONTACT_TOKEN_DIM_V2:
-            vec[18:21] = self.contact_position
+            if self.has_valid_geometry:
+                vec[18:21] = self.contact_position
+            else:
+                vec[18:21] = (0.0, 0.0, 0.0)
         return vec
 
     @classmethod
-    def from_vector(cls, vec: Sequence[float], finger_id: int = 0) -> "ContactToken":
+    def from_vector(
+        cls,
+        vec: Sequence[float],
+        finger_id: int = 0,
+        geometry_validity: Optional[GeometryValidity] = None,
+        coordinate_frame: CoordinateFrame = CoordinateFrame.UNKNOWN,
+    ) -> "ContactToken":
         """Deserializes an 18D (v1.0.0) or 21D (v1.1.0) feature vector into a ContactToken."""
         arr = np.asarray(vec, dtype=np.float32)
         if arr.ndim != 1 or arr.shape[0] not in (CONTACT_TOKEN_DIM_V1, CONTACT_TOKEN_DIM_V2):
@@ -94,11 +151,12 @@ class ContactToken:
                 f"Expected 18D or 21D contact token vector, got shape {arr.shape}"
             )
         status_idx = int(np.argmax(arr[6:11]))
-        contact_pos = (
-            (float(arr[18]), float(arr[19]), float(arr[20]))
-            if arr.shape[0] == CONTACT_TOKEN_DIM_V2
-            else (0.0, 0.0, 0.0)
-        )
+        if arr.shape[0] == CONTACT_TOKEN_DIM_V2:
+            contact_pos = (float(arr[18]), float(arr[19]), float(arr[20]))
+            inferred_validity = geometry_validity
+        else:
+            contact_pos = (0.0, 0.0, 0.0)
+            inferred_validity = geometry_validity or GeometryValidity.MISSING
         return cls(
             finger_id=finger_id,
             normal_force=float(arr[0]),
@@ -110,6 +168,8 @@ class ContactToken:
             action_history=(float(arr[14]), float(arr[15]), float(arr[16])),
             sensor_confidence=float(arr[17]),
             contact_position=contact_pos,
+            geometry_validity=inferred_validity,
+            coordinate_frame=coordinate_frame,
         )
 
     def to_dict(self, schema_version: str = SCHEMA_VERSION) -> Dict[str, Any]:
@@ -127,7 +187,46 @@ class ContactToken:
         }
         if schema_version != "1.0.0":
             payload["contact_position"] = [float(c) for c in self.contact_position]
+            payload["geometry_validity"] = (self.geometry_validity or GeometryValidity.MISSING).value
+            payload["coordinate_frame"] = self.coordinate_frame.value
         return payload
+
+    @classmethod
+    def from_dict(cls, payload: Dict[str, Any]) -> "ContactToken":
+        """Deserializes v1.0.0 or v1.1.0 ContactToken dictionary payloads."""
+        sv = str(payload.get("schema_version", "1.0.0"))
+        has_pos = "contact_position" in payload and sv != "1.0.0"
+        pos = tuple(float(c) for c in payload["contact_position"]) if has_pos else (0.0, 0.0, 0.0)
+        gv_raw = payload.get("geometry_validity") if has_pos else None
+        gv = GeometryValidity(gv_raw) if gv_raw is not None else (
+            GeometryValidity.VALID_MEASURED if has_pos else GeometryValidity.MISSING
+        )
+        cf_raw = payload.get("coordinate_frame") if has_pos else None
+        cf = CoordinateFrame(cf_raw) if cf_raw is not None else (
+            CoordinateFrame.OBJECT_ORIGIN if has_pos else CoordinateFrame.UNKNOWN
+        )
+        return cls(
+            finger_id=int(payload["finger_id"]),
+            normal_force=float(payload["normal_force"]),
+            shear_force=(float(payload["shear_force"][0]), float(payload["shear_force"][1])),
+            deformation=float(payload["deformation"]),
+            slip_velocity=(float(payload["slip_velocity"][0]), float(payload["slip_velocity"][1])),
+            status=ContactStatus[str(payload["status"])],
+            surface_normal=(
+                float(payload["surface_normal"][0]),
+                float(payload["surface_normal"][1]),
+                float(payload["surface_normal"][2]),
+            ),
+            action_history=(
+                float(payload["action_history"][0]),
+                float(payload["action_history"][1]),
+                float(payload["action_history"][2]),
+            ),
+            sensor_confidence=float(payload.get("sensor_confidence", 1.0)),
+            contact_position=(pos[0], pos[1], pos[2]),
+            geometry_validity=gv,
+            coordinate_frame=cf,
+        )
 
 
 @dataclass
@@ -181,6 +280,104 @@ class ContactFrame:
         return torch.from_numpy(feats), torch.from_numpy(mask)
 
 
+def transform_contact_position(
+    position_mm: Sequence[float],
+    from_frame: CoordinateFrame,
+    to_frame: CoordinateFrame,
+    object_origin_world_mm: Optional[Sequence[float]] = None,
+    object_rotation_world: Optional[np.ndarray] = None,
+    com_offset_in_object_mm: Optional[Sequence[float]] = None,
+) -> Tuple[float, float, float]:
+    """Converts a 3D contact position (mm) between WORLD, OBJECT_ORIGIN, and COM_RELATIVE frames.
+
+    Raises ContractViolationError if required frame transformation metadata is missing
+    or if either frame is CoordinateFrame.UNKNOWN.
+    """
+    pos = np.asarray(position_mm, dtype=np.float64)
+    if pos.shape != (3,) or not np.all(np.isfinite(pos)):
+        raise ContractViolationError(f"Invalid 3D contact position for frame transform: {position_mm}")
+    if from_frame == CoordinateFrame.UNKNOWN or to_frame == CoordinateFrame.UNKNOWN:
+        raise ContractViolationError("Cannot transform contact position with UNKNOWN coordinate frame")
+    if from_frame == to_frame:
+        return (float(pos[0]), float(pos[1]), float(pos[2]))
+
+    # Step 1: convert from `from_frame` to `OBJECT_ORIGIN`
+    if from_frame == CoordinateFrame.OBJECT_ORIGIN:
+        pos_obj = pos
+    elif from_frame == CoordinateFrame.COM_RELATIVE:
+        if com_offset_in_object_mm is None:
+            raise ContractViolationError("com_offset_in_object_mm required to convert from COM_RELATIVE")
+        com_off = np.asarray(com_offset_in_object_mm, dtype=np.float64)
+        pos_obj = pos + com_off
+    elif from_frame == CoordinateFrame.WORLD:
+        if object_origin_world_mm is None or object_rotation_world is None:
+            raise ContractViolationError(
+                "object_origin_world_mm and object_rotation_world required to convert from WORLD"
+            )
+        origin = np.asarray(object_origin_world_mm, dtype=np.float64)
+        rot = np.asarray(object_rotation_world, dtype=np.float64)
+        if rot.shape != (3, 3) or not np.allclose(rot.T @ rot, np.eye(3), atol=1e-4):
+            raise ContractViolationError("object_rotation_world must be a valid 3x3 rotation matrix")
+        pos_obj = rot.T @ (pos - origin)
+    else:
+        raise ContractViolationError(f"Unsupported source frame: {from_frame}")
+
+    # Step 2: convert from `OBJECT_ORIGIN` to `to_frame`
+    if to_frame == CoordinateFrame.OBJECT_ORIGIN:
+        out = pos_obj
+    elif to_frame == CoordinateFrame.COM_RELATIVE:
+        if com_offset_in_object_mm is None:
+            raise ContractViolationError(
+                "com_offset_in_object_mm is required; refusing to silently treat OBJECT_ORIGIN as COM_RELATIVE"
+            )
+        com_off = np.asarray(com_offset_in_object_mm, dtype=np.float64)
+        out = pos_obj - com_off
+    elif to_frame == CoordinateFrame.WORLD:
+        if object_origin_world_mm is None or object_rotation_world is None:
+            raise ContractViolationError(
+                "object_origin_world_mm and object_rotation_world required to convert to WORLD"
+            )
+        origin = np.asarray(object_origin_world_mm, dtype=np.float64)
+        rot = np.asarray(object_rotation_world, dtype=np.float64)
+        if rot.shape != (3, 3) or not np.allclose(rot.T @ rot, np.eye(3), atol=1e-4):
+            raise ContractViolationError("object_rotation_world must be a valid 3x3 rotation matrix")
+        out = origin + (rot @ pos_obj)
+    else:
+        raise ContractViolationError(f"Unsupported target frame: {to_frame}")
+
+    return (float(out[0]), float(out[1]), float(out[2]))
+
+
+def extract_com_relative_lever_arms_m(
+    tokens: Sequence[ContactToken],
+    com_offset_in_object_mm: Optional[Sequence[float]] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Extracts COM-relative lever arms in meters and a validity mask from contact tokens.
+
+    Unavailable (MISSING), INVALID, or UNKNOWN-frame geometry is marked invalid in the
+    returned boolean mask and never treated as a valid zero vector for dynamics/inertia.
+    """
+    n = len(tokens)
+    arms_m = np.zeros((n, 3), dtype=np.float64)
+    valid_mask = np.zeros(n, dtype=bool)
+    for i, tok in enumerate(tokens):
+        if tok.status == ContactStatus.UNCONTACTED or not tok.has_valid_geometry:
+            continue
+        if tok.coordinate_frame == CoordinateFrame.COM_RELATIVE:
+            arms_m[i] = np.asarray(tok.contact_position, dtype=np.float64) * 1e-3
+            valid_mask[i] = True
+        elif tok.coordinate_frame == CoordinateFrame.OBJECT_ORIGIN and com_offset_in_object_mm is not None:
+            com_pos_mm = transform_contact_position(
+                tok.contact_position,
+                from_frame=CoordinateFrame.OBJECT_ORIGIN,
+                to_frame=CoordinateFrame.COM_RELATIVE,
+                com_offset_in_object_mm=com_offset_in_object_mm,
+            )
+            arms_m[i] = np.asarray(com_pos_mm, dtype=np.float64) * 1e-3
+            valid_mask[i] = True
+    return arms_m, valid_mask
+
+
 def extract_contact_tokens_from_raw_state(
     normal_forces: np.ndarray,
     shear_forces: np.ndarray,
@@ -192,6 +389,8 @@ def extract_contact_tokens_from_raw_state(
     contact_threshold: float = 0.05,
     slip_threshold: float = 0.005,
     contact_positions: Optional[np.ndarray] = None,
+    coordinate_frame: Optional[CoordinateFrame] = None,
+    geometry_validities: Optional[Sequence[GeometryValidity]] = None,
 ) -> List[ContactToken]:
     """Constructs contact tokens from raw sensor/state arrays."""
     n_fingers = len(normal_forces)
@@ -217,11 +416,21 @@ def extract_contact_tokens_from_raw_state(
         sn = (float(surface_normals[i, 0]), float(surface_normals[i, 1]), float(surface_normals[i, 2])) if surface_normals is not None else (0.0, 0.0, 1.0)
         act = (float(action_deltas[i, 0]), float(action_deltas[i, 1]), float(action_deltas[i, 2])) if action_deltas is not None else (0.0, 0.0, 0.0)
         conf = float(confidences[i]) if confidences is not None else 1.0
-        pos = (
-            (float(contact_positions[i, 0]), float(contact_positions[i, 1]), float(contact_positions[i, 2]))
-            if contact_positions is not None
-            else (0.0, 0.0, 0.0)
-        )
+
+        if contact_positions is not None:
+            pos_arr = np.asarray(contact_positions[i], dtype=np.float64)
+            pos = (float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2]))
+            if geometry_validities is not None:
+                gv = geometry_validities[i]
+            elif pos_arr.shape == (3,) and np.all(np.isfinite(pos_arr)):
+                gv = GeometryValidity.VALID_MEASURED
+            else:
+                gv = GeometryValidity.INVALID
+            cf = coordinate_frame if coordinate_frame is not None else CoordinateFrame.OBJECT_ORIGIN
+        else:
+            pos = (0.0, 0.0, 0.0)
+            gv = geometry_validities[i] if geometry_validities is not None else GeometryValidity.MISSING
+            cf = coordinate_frame if coordinate_frame is not None else CoordinateFrame.UNKNOWN
 
         tokens.append(
             ContactToken(
@@ -235,6 +444,8 @@ def extract_contact_tokens_from_raw_state(
                 action_history=act,
                 sensor_confidence=conf,
                 contact_position=pos,
+                geometry_validity=gv,
+                coordinate_frame=cf,
             )
         )
 

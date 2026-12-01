@@ -35,7 +35,8 @@ jobs:
         run: |
           mkdir -p dist
           cd arxiv_submission
-          zip -r ../dist/HOROS_PROBE1_ARXIV_SOURCE_ORG.zip main.tex references.bib sections figures
+          zip -r ../dist/HOROS_PROBE1_ARXIV_SOURCE_ORG.zip main.tex references.bib sections
+          find figures -maxdepth 1 -type f -name '*.pdf' -print | sort | zip ../dist/HOROS_PROBE1_ARXIV_SOURCE_ORG.zip -@
           cd ..
           unzip -l dist/HOROS_PROBE1_ARXIV_SOURCE_ORG.zip
           cp arxiv_submission/main.pdf dist/HOROS_PROBE1_COMPILED_ORG.pdf

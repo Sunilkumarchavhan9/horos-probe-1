@@ -194,17 +194,31 @@ class ActivePhysicalProbingEstimator:
         A low nonzero slip velocity without a prior sticking phase and loading ramp is
         never classified as IDENTIFIED.
         """
-        fn_arr = np.asarray(normal_forces, dtype=np.float64).reshape(-1)
-        fs_arr = np.asarray(shear_forces, dtype=np.float64)
-        if fs_arr.ndim == 1:
-            fs_arr = fs_arr.reshape(-1, 1)
-        v_arr = np.asarray(slip_velocities, dtype=np.float64)
-        if v_arr.ndim == 1:
-            v_arr = v_arr.reshape(-1, 1)
+        fn_raw = np.asarray(normal_forces, dtype=np.float64)
+        fs_raw = np.asarray(shear_forces, dtype=np.float64)
+        v_raw = np.asarray(slip_velocities, dtype=np.float64)
+
+        if fn_raw.ndim != 1 or fs_raw.ndim not in (1, 2) or v_raw.ndim not in (1, 2):
+            return PhysicalEstimate(
+                value=None,
+                unit="dimensionless",
+                status=IdentificationStatus.INVALID_MEASUREMENT,
+                uncertainty=None,
+                uncertainty_note="Unsupported array rank for friction identification (expected 1D/2D trajectories).",
+                observation_count=0,
+                assumptions=("Coulomb dry friction model mu = ||Ft|| / Fn at slip onset",),
+                validity_checks={"synchronized": bool(synchronized), "valid_ranks": False},
+                rejection_reason="Unsupported input array rank (scalar or >2D)",
+            )
+
+        fn_arr = fn_raw
+        fs_arr = fs_raw.reshape(-1, 1) if fs_raw.ndim == 1 else fs_raw
+        v_arr = v_raw.reshape(-1, 1) if v_raw.ndim == 1 else v_raw
 
         T = fn_arr.shape[0]
         checks: Dict[str, bool] = {
             "synchronized": bool(synchronized),
+            "valid_ranks": True,
             "non_empty": T > 0,
             "shapes_match": fs_arr.shape[0] == T and v_arr.shape[0] == T,
             "finite": bool(np.all(np.isfinite(fn_arr)) and np.all(np.isfinite(fs_arr)) and np.all(np.isfinite(v_arr))),
@@ -274,9 +288,25 @@ class ActivePhysicalProbingEstimator:
         v_mag = np.linalg.norm(v_arr, axis=1)
         ratios = fs_mag / fn_arr
 
+        # Validate force_noise_std_n if provided (reject negative or non-finite)
+        if force_noise_std_n is not None:
+            if not np.isfinite(force_noise_std_n) or float(force_noise_std_n) < 0.0:
+                checks["snr_sufficient"] = False
+                return PhysicalEstimate(
+                    value=None,
+                    unit="dimensionless",
+                    status=IdentificationStatus.INVALID_MEASUREMENT,
+                    uncertainty=None,
+                    uncertainty_note="force_noise_std_n must be non-negative and finite.",
+                    observation_count=T,
+                    assumptions=("Valid non-negative sensor noise specification required",),
+                    validity_checks=checks,
+                    rejection_reason="Invalid negative or non-finite force_noise_std_n",
+                )
+
         # Noise check (explicit or high-frequency normal force jitter)
         mean_fn = float(np.mean(fn_arr))
-        if force_noise_std_n is not None and force_noise_std_n > 0.25 * mean_fn:
+        if force_noise_std_n is not None and float(force_noise_std_n) > 0.25 * mean_fn:
             checks["snr_sufficient"] = False
             return PhysicalEstimate(
                 value=None,
@@ -365,10 +395,16 @@ class ActivePhysicalProbingEstimator:
             )
 
         if len(sticking_indices) > 0 and len(incipient_indices) > 0:
-            first_inc = int(incipient_indices[0])
-            prior_stick = sticking_indices[sticking_indices < first_inc]
-            if len(prior_stick) > 0:
-                t0 = int(prior_stick[0])
+            # Require an uninterrupted sticking segment immediately before candidate onset
+            for cand in incipient_indices:
+                first_inc = int(cand)
+                if first_inc < 1 or v_mag[first_inc - 1] >= INCIPIENT_SLIP_MIN_VEL_MPS:
+                    continue
+                # Walk backwards through contiguous sticking samples immediately before first_inc
+                stick_start = first_inc - 1
+                while stick_start > 0 and v_mag[stick_start - 1] < INCIPIENT_SLIP_MIN_VEL_MPS:
+                    stick_start -= 1
+                t0 = stick_start
                 delta_ft = float(fs_mag[first_inc] - fs_mag[t0])
                 delta_r = float(ratios[first_inc] - ratios[t0])
                 # Check tangential loading monotonicity/noise against force jitter
@@ -377,7 +413,23 @@ class ActivePhysicalProbingEstimator:
                 if delta_ft >= 0.05 and delta_r >= 0.02 and jitter_ratio <= 0.75:
                     checks["observed_transition"] = True
                     checks["controlled_tangential_ramp"] = True
+                    checks["timestamps_supplied"] = timestamps_s is not None
                     mu_hat = float(ratios[first_inc])
+                    if timestamps_s is None:
+                        return PhysicalEstimate(
+                            value=mu_hat,
+                            unit="dimensionless",
+                            status=IdentificationStatus.PARTIALLY_IDENTIFIABLE,
+                            uncertainty=None,
+                            uncertainty_note=(
+                                "Transition observed, but finite strictly-increasing timestamps are required "
+                                "before returning IDENTIFIED."
+                            ),
+                            observation_count=T,
+                            assumptions=("Synchronized finite timestamps required for identified friction",),
+                            validity_checks=checks,
+                            rejection_reason="Missing timestamps_s for identified friction transition",
+                        )
                     if force_noise_std_n is not None:
                         # First-order error propagation for mu = Ft / Fn
                         unc = float(force_noise_std_n * np.hypot(1.0 / fn_arr[first_inc], mu_hat / fn_arr[first_inc]))
@@ -415,21 +467,25 @@ class ActivePhysicalProbingEstimator:
                 rejection_reason="No slip transition observed; friction boundary not reached",
             )
 
-        # Case: Slow sliding without sticking-to-slipping transition or without controlled loading ramp
+        # Case: Sliding without uninterrupted sticking-to-slipping transition under controlled ramp
         checks["observed_transition"] = False
+        sliding_mask = v_mag >= INCIPIENT_SLIP_MIN_VEL_MPS
+        sliding_ratios = ratios[sliding_mask] if np.any(sliding_mask) else ratios
+        has_gross = bool(np.any(v_mag > INCIPIENT_SLIP_MAX_VEL_MPS))
+        slide_desc = "gross sliding" if has_gross else "slow sliding"
         return PhysicalEstimate(
-            value=float(np.mean(ratios)),
+            value=float(np.mean(sliding_ratios)),
             unit="dimensionless",
             status=IdentificationStatus.PARTIALLY_IDENTIFIABLE,
             uncertainty=None,
             uncertainty_note=(
-                "Slow/steady sliding ratio observed without a sticking-to-slipping transition under "
-                "controlled tangential loading; cannot be claimed as identified static friction."
+                f"Observed {slide_desc} force ratio across sliding samples without an uninterrupted "
+                "sticking-to-incipient-slip transition; cannot be claimed as identified static friction."
             ),
             observation_count=T,
             assumptions=("Velocity threshold alone does not establish static friction boundary",),
             validity_checks=checks,
-            rejection_reason="Slow sliding without observed sticking-to-slip transition or controlled loading ramp",
+            rejection_reason=f"{slide_desc.capitalize()} without uninterrupted sticking-to-slip transition",
         )
 
     # ==========================================================================
@@ -450,13 +506,25 @@ class ActivePhysicalProbingEstimator:
         Requires >= 2 synchronized observations and never reports a single snapshot
         as identified incremental stiffness.
         """
-        fs_arr = np.asarray(shear_forces, dtype=np.float64)
-        if fs_arr.ndim == 1:
-            fs_arr = fs_arr.reshape(-1, 1)
-        T = fs_arr.shape[0]
-
+        fs_raw = np.asarray(shear_forces, dtype=np.float64)
         uses_measured = measured_deformations is not None
         disp_raw = measured_deformations if uses_measured else commanded_displacements
+
+        if fs_raw.ndim not in (1, 2):
+            return PhysicalEstimate(
+                value=None,
+                unit="N/mm",
+                status=IdentificationStatus.INVALID_MEASUREMENT,
+                uncertainty=None,
+                uncertainty_note="Unsupported shear_forces array rank for compliance identification.",
+                observation_count=0,
+                assumptions=("Incremental stiffness requires 1D/2D force trajectory",),
+                validity_checks={"synchronized": bool(synchronized), "valid_ranks": False},
+                rejection_reason="Unsupported shear_forces array rank",
+            )
+
+        fs_arr = fs_raw.reshape(-1, 1) if fs_raw.ndim == 1 else fs_raw
+        T = fs_arr.shape[0]
 
         checks: Dict[str, bool] = {
             "synchronized": bool(synchronized),
@@ -506,9 +574,21 @@ class ActivePhysicalProbingEstimator:
                 rejection_reason="Missing deformation and displacement signals",
             )
 
-        disp_arr = np.asarray(disp_raw, dtype=np.float64)
-        if disp_arr.ndim == 1:
-            disp_arr = disp_arr.reshape(-1, 1)
+        disp_raw_arr = np.asarray(disp_raw, dtype=np.float64)
+        if disp_raw_arr.ndim not in (1, 2):
+            checks["valid_ranks"] = False
+            return PhysicalEstimate(
+                value=None,
+                unit="N/mm",
+                status=IdentificationStatus.INVALID_MEASUREMENT,
+                uncertainty=None,
+                uncertainty_note="Unsupported displacement/deformation array rank.",
+                observation_count=T,
+                assumptions=("Aligned 1D/2D trajectories required",),
+                validity_checks=checks,
+                rejection_reason="Unsupported displacement/deformation array rank",
+            )
+        disp_arr = disp_raw_arr.reshape(-1, 1) if disp_raw_arr.ndim == 1 else disp_raw_arr
 
         if disp_arr.shape[0] != T or not np.all(np.isfinite(fs_arr)) or not np.all(np.isfinite(disp_arr)):
             checks["finite_and_aligned"] = False
@@ -590,8 +670,19 @@ class ActivePhysicalProbingEstimator:
         else:
             checks["locally_linear"] = True
 
-        status = IdentificationStatus.IDENTIFIED if uses_measured else IdentificationStatus.PRIOR_OR_FALLBACK
-        if uses_measured:
+        if uses_measured and not checks["locally_linear"]:
+            status = IdentificationStatus.PARTIALLY_IDENTIFIABLE
+            note = (
+                f"Nonlinear force-displacement behavior (R^2={linearity_r2:.3f} < 0.70); linear OLS slope "
+                "cannot be reported as identified stiffness."
+            )
+            assumptions = (
+                "Linear elastic stiffness assumption failed across measured deformation range",
+                "Local secant/tangent stiffness varies with preload/deformation",
+            )
+            rej = f"Failed linearity check (R^2={linearity_r2:.3f} < 0.70)"
+        elif uses_measured:
+            status = IdentificationStatus.IDENTIFIED
             note = (
                 f"OLS incremental stiffness over {len(dx_v)} step(s); valid only within measured deformation range."
                 if std_err is not None
@@ -603,6 +694,7 @@ class ActivePhysicalProbingEstimator:
             )
             rej = None
         else:
+            status = IdentificationStatus.PRIOR_OR_FALLBACK
             note = (
                 "Fallback using commanded displacement; includes series robot/transmission compliance "
                 "and potential slip."
@@ -636,9 +728,10 @@ class ActivePhysicalProbingEstimator:
         gravity_vector: Sequence[float] = (0.0, 0.0, -GRAVITY_MPS2),
         external_forces: Optional[np.ndarray] = None,
         external_forces_observed: bool = True,
-        frame: str = "WORLD",
+        frame: Any = "WORLD",
         sensor_to_world_rotation: Optional[np.ndarray] = None,
         contact_mask: Optional[np.ndarray] = None,
+        force_noise_std_n: Optional[float] = None,
     ) -> PhysicalEstimate:
         """Identifies object mass via Newton's second law: sum(F_contact) + F_ext = m * (a - g).
 
@@ -676,7 +769,8 @@ class ActivePhysicalProbingEstimator:
                 rejection_reason="External forces unobserved; mass cannot be uniquely identified",
             )
 
-        frame_norm = str(frame).upper()
+        frame_str = frame.value if isinstance(frame, CoordinateFrame) else str(frame)
+        frame_norm = frame_str.upper()
         if frame_norm not in ("WORLD", "SENSOR_FRAME"):
             checks["frame_valid"] = False
             return PhysicalEstimate(
@@ -707,22 +801,23 @@ class ActivePhysicalProbingEstimator:
                 )
             rot = np.asarray(sensor_to_world_rotation, dtype=np.float64)
         else:
-            rot = np.eye(3, dtype=np.float64)
             if sensor_to_world_rotation is not None:
-                if not _validate_rotation_matrix(sensor_to_world_rotation):
+                if not _validate_rotation_matrix(sensor_to_world_rotation) or not np.allclose(
+                    sensor_to_world_rotation, np.eye(3), atol=1e-4
+                ):
                     checks["frame_valid"] = False
                     return PhysicalEstimate(
                         value=None,
                         unit="kg",
                         status=IdentificationStatus.INVALID_MEASUREMENT,
                         uncertainty=None,
-                        uncertainty_note="Provided sensor_to_world_rotation is not a valid SO(3) matrix.",
+                        uncertainty_note="Contradictory non-identity sensor_to_world_rotation supplied for WORLD frame.",
                         observation_count=0,
-                        assumptions=("Proper SO(3) rotation required",),
+                        assumptions=("WORLD frame forces must not carry a non-identity sensor rotation",),
                         validity_checks=checks,
-                        rejection_reason="Invalid sensor_to_world_rotation matrix",
+                        rejection_reason="Contradictory sensor_to_world_rotation for WORLD frame",
                     )
-                rot = np.asarray(sensor_to_world_rotation, dtype=np.float64)
+            rot = np.eye(3, dtype=np.float64)
         checks["frame_valid"] = True
 
         g_vec = np.asarray(gravity_vector, dtype=np.float64).reshape(-1)
@@ -742,23 +837,33 @@ class ActivePhysicalProbingEstimator:
             )
 
         f_raw = np.asarray(contact_forces, dtype=np.float64)
+        acc_raw = np.asarray(object_accelerations, dtype=np.float64)
         # Normalize shapes to (T, 3) total contact force
         if f_raw.ndim == 2 and f_raw.shape[1] == 3:
-            # Either (N, 3) single timestep OR (T, 3) already summed; distinguish using object_accelerations
-            acc_raw = np.asarray(object_accelerations, dtype=np.float64)
-            if acc_raw.ndim == 1:
+            if acc_raw.shape == (3,):
+                T = 1
+                acc = acc_raw.reshape(1, 3)
                 if contact_mask is not None:
                     cm = np.asarray(contact_mask, dtype=bool).reshape(-1)
+                    if cm.shape[0] != f_raw.shape[0]:
+                        checks["shapes_valid"] = False
+                        return PhysicalEstimate(
+                            value=None,
+                            unit="kg",
+                            status=IdentificationStatus.INVALID_MEASUREMENT,
+                            uncertainty=None,
+                            uncertainty_note="contact_mask length does not match contact_forces.",
+                            observation_count=0,
+                            assumptions=(),
+                            validity_checks=checks,
+                            rejection_reason="contact_mask shape mismatch",
+                        )
                     f_tot = np.sum(f_raw[cm], axis=0, keepdims=True)
                 else:
                     f_tot = np.sum(f_raw, axis=0, keepdims=True)
-                T = 1
-                acc = acc_raw.reshape(1, 3)
-            else:
+            elif acc_raw.ndim == 2 and acc_raw.shape[1] == 3:
                 T = acc_raw.shape[0]
-                if f_raw.shape[0] == T:
-                    f_tot = f_raw
-                else:
+                if f_raw.shape[0] != T:
                     checks["shapes_valid"] = False
                     return PhysicalEstimate(
                         value=None,
@@ -771,16 +876,60 @@ class ActivePhysicalProbingEstimator:
                         validity_checks=checks,
                         rejection_reason="Shape mismatch between contact_forces and object_accelerations",
                     )
-                acc = acc_raw.reshape(T, 3)
+                f_tot = f_raw
+                acc = acc_raw
+            else:
+                checks["shapes_valid"] = False
+                return PhysicalEstimate(
+                    value=None,
+                    unit="kg",
+                    status=IdentificationStatus.INVALID_MEASUREMENT,
+                    uncertainty=None,
+                    uncertainty_note="object_accelerations must have shape (3,) or (T, 3).",
+                    observation_count=0,
+                    assumptions=(),
+                    validity_checks=checks,
+                    rejection_reason="Invalid object_accelerations shape",
+                )
         elif f_raw.ndim == 3 and f_raw.shape[2] == 3:
             T, N, _ = f_raw.shape
-            acc_raw = np.asarray(object_accelerations, dtype=np.float64)
-            acc = acc_raw.reshape(T, 3) if acc_raw.size == 3 * T else np.broadcast_to(acc_raw, (T, 3))
+            if acc_raw.shape == (3,):
+                acc = np.broadcast_to(acc_raw[None, :], (T, 3))
+            elif acc_raw.shape == (T, 3):
+                acc = acc_raw
+            else:
+                checks["shapes_valid"] = False
+                return PhysicalEstimate(
+                    value=None,
+                    unit="kg",
+                    status=IdentificationStatus.INVALID_MEASUREMENT,
+                    uncertainty=None,
+                    uncertainty_note="object_accelerations must have shape (3,) or (T, 3) matching contact_forces.",
+                    observation_count=0,
+                    assumptions=(),
+                    validity_checks=checks,
+                    rejection_reason="Invalid object_accelerations shape",
+                )
             if contact_mask is not None:
                 cm = np.asarray(contact_mask, dtype=bool)
-                if cm.ndim == 1:
+                if cm.shape == (N,):
                     cm = np.broadcast_to(cm[None, :], (T, N))
-                f_tot = np.sum(f_raw * cm[..., None], axis=1)
+                elif cm.shape != (T, N):
+                    checks["shapes_valid"] = False
+                    return PhysicalEstimate(
+                        value=None,
+                        unit="kg",
+                        status=IdentificationStatus.INVALID_MEASUREMENT,
+                        uncertainty=None,
+                        uncertainty_note="contact_mask must have shape (N,) or (T, N).",
+                        observation_count=0,
+                        assumptions=(),
+                        validity_checks=checks,
+                        rejection_reason="Invalid contact_mask shape",
+                    )
+                # Exclude inactive contact entries BEFORE summing so inactive NaNs do not poison active sums
+                f_masked = np.where(cm[..., None], f_raw, 0.0)
+                f_tot = np.sum(f_masked, axis=1)
             else:
                 f_tot = np.sum(f_raw, axis=1)
         else:
@@ -799,8 +948,26 @@ class ActivePhysicalProbingEstimator:
         checks["shapes_valid"] = True
 
         if external_forces is not None:
-            f_ext = np.asarray(external_forces, dtype=np.float64)
-            f_ext = f_ext.reshape(1, 3) if f_ext.ndim == 1 else f_ext.reshape(T, 3)
+            f_ext_raw = np.asarray(external_forces, dtype=np.float64)
+            if f_ext_raw.shape == (3,):
+                f_ext = np.broadcast_to(f_ext_raw[None, :], (T, 3))
+            elif f_ext_raw.shape == (1, 3):
+                f_ext = np.broadcast_to(f_ext_raw, (T, 3))
+            elif f_ext_raw.shape == (T, 3):
+                f_ext = f_ext_raw
+            else:
+                checks["shapes_valid"] = False
+                return PhysicalEstimate(
+                    value=None,
+                    unit="kg",
+                    status=IdentificationStatus.INVALID_MEASUREMENT,
+                    uncertainty=None,
+                    uncertainty_note="external_forces must have shape (3,), (1, 3), or (T, 3).",
+                    observation_count=T,
+                    assumptions=(),
+                    validity_checks=checks,
+                    rejection_reason="Invalid external_forces shape",
+                )
         else:
             f_ext = np.zeros((T, 3), dtype=np.float64)
 
@@ -858,6 +1025,47 @@ class ActivePhysicalProbingEstimator:
         checks["positive_mass"] = True
 
         residuals = y_flat - m_hat * u_flat
+        res_norm = float(np.linalg.norm(residuals))
+        y_norm = float(np.linalg.norm(y_flat))
+        max_abs_res = float(np.max(np.abs(residuals)))
+        rms_res = float(np.sqrt(np.mean(residuals ** 2)))
+
+        if force_noise_std_n is not None:
+            if not np.isfinite(force_noise_std_n) or float(force_noise_std_n) < 0.0:
+                checks["force_balance_consistent"] = False
+                return PhysicalEstimate(
+                    value=None,
+                    unit="kg",
+                    status=IdentificationStatus.INVALID_MEASUREMENT,
+                    uncertainty=None,
+                    uncertainty_note="force_noise_std_n must be non-negative and finite.",
+                    observation_count=T,
+                    assumptions=(),
+                    validity_checks=checks,
+                    rejection_reason="Invalid negative or non-finite force_noise_std_n",
+                )
+            residual_ok = rms_res <= max(3.5 * float(force_noise_std_n), 1e-6)
+        else:
+            # Grounded against contact force measurement floor (0.25 N) and 15% relative residual
+            residual_ok = not ((res_norm / max(y_norm, 1e-9)) > 0.15 and max_abs_res > 0.25)
+
+        checks["force_balance_consistent"] = residual_ok
+        if not residual_ok:
+            return PhysicalEstimate(
+                value=None,
+                unit="kg",
+                status=IdentificationStatus.INVALID_MEASUREMENT,
+                uncertainty=None,
+                uncertainty_note=(
+                    f"Unexplained force-balance residual (RMS={rms_res:.3f} N, max={max_abs_res:.3f} N) "
+                    "exceeds measurement-noise bound; unmodeled external force or frame error."
+                ),
+                observation_count=T,
+                assumptions=("Rigid-body Newton force balance sum(F_contact) + F_ext = m * (a - g)",),
+                validity_checks=checks,
+                rejection_reason=f"Unexplained force-balance residual (max={max_abs_res:.3f} N)",
+            )
+
         dof = 3 * T - 1
         if T >= 2 and dof > 0:
             s2 = float(np.dot(residuals, residuals) / dof)
@@ -894,7 +1102,7 @@ class ActivePhysicalProbingEstimator:
         contact_forces: Optional[np.ndarray] = None,
         com_relative_positions_m: Optional[np.ndarray] = None,
         geometry_valid_mask: Optional[np.ndarray] = None,
-        frame: str = "COM_RELATIVE",
+        frame: Any = "COM_RELATIVE",
         synchronized: bool = True,
         max_condition_number: float = MAX_EULER_INERTIA_CONDITION_NUMBER,
     ) -> InertiaIdentificationResult:
@@ -907,7 +1115,8 @@ class ActivePhysicalProbingEstimator:
         full design-matrix rank (rank == 6), bounded condition number, and physical
         tensor validity (symmetry, positive-semidefiniteness, triangle inequality).
         """
-        frame_norm = str(frame).upper()
+        frame_str = frame.value if isinstance(frame, CoordinateFrame) else str(frame)
+        frame_norm = frame_str.upper()
         checks: Dict[str, bool] = {
             "synchronized": bool(synchronized),
             "com_relative_frame": frame_norm in ("COM_RELATIVE", "BODY_COM", "OBJECT_COM"),
@@ -960,12 +1169,31 @@ class ActivePhysicalProbingEstimator:
                 inertia_estimate_status=IdentificationStatus.UNIDENTIFIABLE,
             )
 
-        omega = np.asarray(angular_velocities, dtype=np.float64)
-        alpha = np.asarray(angular_accelerations, dtype=np.float64)
-        if omega.ndim == 1:
-            omega = omega.reshape(1, 3)
-        if alpha.ndim == 1:
-            alpha = alpha.reshape(1, 3)
+        omega_raw = np.asarray(angular_velocities, dtype=np.float64)
+        alpha_raw = np.asarray(angular_accelerations, dtype=np.float64)
+        if (
+            omega_raw.ndim not in (1, 2)
+            or alpha_raw.ndim not in (1, 2)
+            or (omega_raw.ndim == 1 and omega_raw.shape != (3,))
+            or (alpha_raw.ndim == 1 and alpha_raw.shape != (3,))
+        ):
+            checks["finite_kinematics"] = False
+            return InertiaIdentificationResult(
+                value=None,
+                unit="kg*m^2",
+                status=IdentificationStatus.INVALID_MEASUREMENT,
+                uncertainty=None,
+                uncertainty_note="Malformed angular velocity or angular acceleration vector shape.",
+                observation_count=0,
+                assumptions=(),
+                validity_checks=checks,
+                rejection_reason="Malformed angular velocity/acceleration vector shape",
+                inertia_identifiable=False,
+                inertia_estimate_status=IdentificationStatus.INVALID_MEASUREMENT,
+            )
+
+        omega = omega_raw.reshape(1, 3) if omega_raw.ndim == 1 else omega_raw
+        alpha = alpha_raw.reshape(1, 3) if alpha_raw.ndim == 1 else alpha_raw
         T = omega.shape[0]
 
         if alpha.shape != (T, 3) or omega.shape != (T, 3) or not np.all(np.isfinite(omega)) or not np.all(np.isfinite(alpha)):
@@ -987,9 +1215,23 @@ class ActivePhysicalProbingEstimator:
 
         # Resolve torque vector (direct or from COM-relative lever arms x contact forces)
         if torques is not None:
-            tau = np.asarray(torques, dtype=np.float64)
-            if tau.ndim == 1:
-                tau = tau.reshape(1, 3)
+            tau_raw = np.asarray(torques, dtype=np.float64)
+            if tau_raw.ndim not in (1, 2) or (tau_raw.ndim == 1 and tau_raw.shape != (3,)):
+                checks["has_valid_torque"] = False
+                return InertiaIdentificationResult(
+                    value=None,
+                    unit="kg*m^2",
+                    status=IdentificationStatus.INVALID_MEASUREMENT,
+                    uncertainty=None,
+                    uncertainty_note="Malformed torque vector shape.",
+                    observation_count=T,
+                    assumptions=(),
+                    validity_checks=checks,
+                    rejection_reason="Malformed torque vector shape",
+                    inertia_identifiable=False,
+                    inertia_estimate_status=IdentificationStatus.INVALID_MEASUREMENT,
+                )
+            tau = tau_raw.reshape(1, 3) if tau_raw.ndim == 1 else tau_raw
             if tau.shape != (T, 3) or not np.all(np.isfinite(tau)):
                 checks["has_valid_torque"] = False
                 return InertiaIdentificationResult(
@@ -1007,13 +1249,64 @@ class ActivePhysicalProbingEstimator:
                 )
             checks["has_valid_torque"] = True
         elif contact_forces is not None and com_relative_positions_m is not None:
-            f_c = np.asarray(contact_forces, dtype=np.float64)
-            r_c = np.asarray(com_relative_positions_m, dtype=np.float64)
-            if f_c.ndim == 2:
-                f_c = f_c.reshape(1, -1, 3)
-            if r_c.ndim == 2:
-                r_c = np.broadcast_to(r_c[None, :, :], f_c.shape)
-            if f_c.shape[0] != T or r_c.shape != f_c.shape or not np.all(np.isfinite(f_c)) or not np.all(np.isfinite(r_c)):
+            f_c_raw = np.asarray(contact_forces, dtype=np.float64)
+            r_c_raw = np.asarray(com_relative_positions_m, dtype=np.float64)
+            if (
+                f_c_raw.ndim not in (2, 3)
+                or r_c_raw.ndim not in (2, 3)
+                or f_c_raw.shape[-1] != 3
+                or r_c_raw.shape[-1] != 3
+            ):
+                checks["has_valid_torque"] = False
+                return InertiaIdentificationResult(
+                    value=None,
+                    unit="kg*m^2",
+                    status=IdentificationStatus.INVALID_MEASUREMENT,
+                    uncertainty=None,
+                    uncertainty_note="Malformed contact_forces or com_relative_positions_m rank/shape.",
+                    observation_count=T,
+                    assumptions=(),
+                    validity_checks=checks,
+                    rejection_reason="Invalid contact_forces or com_relative_positions_m rank",
+                    inertia_identifiable=False,
+                    inertia_estimate_status=IdentificationStatus.INVALID_MEASUREMENT,
+                )
+            f_c = f_c_raw.reshape(1, -1, 3) if f_c_raw.ndim == 2 else f_c_raw
+            if f_c.shape[0] != T:
+                checks["has_valid_torque"] = False
+                return InertiaIdentificationResult(
+                    value=None,
+                    unit="kg*m^2",
+                    status=IdentificationStatus.INVALID_MEASUREMENT,
+                    uncertainty=None,
+                    uncertainty_note="contact_forces timestep count does not match kinematics.",
+                    observation_count=T,
+                    assumptions=(),
+                    validity_checks=checks,
+                    rejection_reason="contact_forces timestep mismatch",
+                    inertia_identifiable=False,
+                    inertia_estimate_status=IdentificationStatus.INVALID_MEASUREMENT,
+                )
+            if r_c_raw.ndim == 2:
+                if r_c_raw.shape != f_c.shape[1:]:
+                    checks["has_valid_torque"] = False
+                    return InertiaIdentificationResult(
+                        value=None,
+                        unit="kg*m^2",
+                        status=IdentificationStatus.INVALID_MEASUREMENT,
+                        uncertainty=None,
+                        uncertainty_note="com_relative_positions_m contact count does not match contact_forces.",
+                        observation_count=T,
+                        assumptions=(),
+                        validity_checks=checks,
+                        rejection_reason="com_relative_positions_m contact count mismatch",
+                        inertia_identifiable=False,
+                        inertia_estimate_status=IdentificationStatus.INVALID_MEASUREMENT,
+                    )
+                r_c = np.broadcast_to(r_c_raw[None, :, :], f_c.shape)
+            else:
+                r_c = r_c_raw
+            if r_c.shape != f_c.shape or not np.all(np.isfinite(f_c)) or not np.all(np.isfinite(r_c)):
                 checks["has_valid_torque"] = False
                 return InertiaIdentificationResult(
                     value=None,
@@ -1029,9 +1322,27 @@ class ActivePhysicalProbingEstimator:
                     inertia_estimate_status=IdentificationStatus.INVALID_MEASUREMENT,
                 )
             if geometry_valid_mask is not None:
-                gmask = np.asarray(geometry_valid_mask, dtype=bool)
-                if gmask.ndim == 1:
-                    gmask = np.broadcast_to(gmask[None, :], f_c.shape[:2])
+                gmask_raw = np.asarray(geometry_valid_mask, dtype=bool)
+                N_contacts = f_c.shape[1]
+                if gmask_raw.shape == (N_contacts,):
+                    gmask = np.broadcast_to(gmask_raw[None, :], (T, N_contacts))
+                elif gmask_raw.shape == (T, N_contacts):
+                    gmask = gmask_raw
+                else:
+                    checks["has_valid_torque"] = False
+                    return InertiaIdentificationResult(
+                        value=None,
+                        unit="kg*m^2",
+                        status=IdentificationStatus.INVALID_MEASUREMENT,
+                        uncertainty=None,
+                        uncertainty_note=f"geometry_valid_mask must have shape ({N_contacts},) or ({T}, {N_contacts}), got {gmask_raw.shape}.",
+                        observation_count=T,
+                        assumptions=("Explicit geometry validity required per contact and timestep",),
+                        validity_checks=checks,
+                        rejection_reason=f"Invalid geometry_valid_mask shape {gmask_raw.shape}",
+                        inertia_identifiable=False,
+                        inertia_estimate_status=IdentificationStatus.INVALID_MEASUREMENT,
+                    )
                 if not np.all(gmask):
                     checks["has_valid_torque"] = False
                     return InertiaIdentificationResult(
@@ -1217,7 +1528,9 @@ class ActivePhysicalProbingEstimator:
         compliance_results: List[PhysicalEstimate] = []
 
         uses_measured_def = measured_deformations is not None
-        has_prev_step = (prev_shear_forces is not None) or (prev_measured_deformations is not None) or (prev_displacements is not None)
+        has_measured_priors = uses_measured_def and (prev_shear_forces is not None) and (prev_measured_deformations is not None)
+        has_fallback_priors = (not uses_measured_def) and (prev_shear_forces is not None) and (prev_displacements is not None)
+        has_prev_step = has_measured_priors or has_fallback_priors
         deformation_source = (
             "MEASURED_DEFORMATION" if uses_measured_def else "COMMANDED_DISPLACEMENT_FALLBACK"
         )
@@ -1286,11 +1599,13 @@ class ActivePhysicalProbingEstimator:
                     delta_def_mag = float(np.linalg.norm(cur_disp))
 
             if delta_def_mag >= MIN_DEFORMATION_DELTA_MM and delta_fs_mag >= MIN_SHEAR_DELTA_N:
-                kc_est[i] = float(np.clip(delta_fs_mag / delta_def_mag, 0.01, 1000.0))
+                raw_kc = float(delta_fs_mag / delta_def_mag)
+                kc_est[i] = float(np.clip(raw_kc, 0.01, 1000.0))
                 kc_identifiable[i] = True
                 base_kc_sigma = 0.05 if uses_measured_def else 0.30
                 kc_sigma[i] = float(np.clip(base_kc_sigma / (1.0 + delta_def_mag * 2.0), 0.02, 0.50))
             else:
+                raw_kc = float(self.nominal_compliance)
                 kc_est[i] = float(self.nominal_compliance)
                 kc_identifiable[i] = False
                 kc_sigma[i] = 1.0
@@ -1303,17 +1618,17 @@ class ActivePhysicalProbingEstimator:
                         unit="N/mm",
                         status=IdentificationStatus.UNIDENTIFIABLE,
                         uncertainty=None,
-                        uncertainty_note="Single-snapshot call without previous force/deformation cannot establish incremental stiffness.",
+                        uncertainty_note="Single-snapshot or partial-prior call without complete prior force & deformation cannot establish incremental stiffness.",
                         observation_count=1,
-                        assumptions=("Incremental stiffness requires >= 2 synchronized steps",),
+                        assumptions=("Incremental stiffness requires >= 2 synchronized steps with both prior force and prior deformation",),
                         validity_checks={"multi_step_increment": False},
-                        rejection_reason="Single snapshot cannot identify incremental stiffness",
+                        rejection_reason="Missing required prior shear force and/or prior deformation",
                     )
                 )
             elif kc_identifiable[i]:
                 compliance_results.append(
                     PhysicalEstimate(
-                        value=float(kc_est[i]),
+                        value=raw_kc,
                         unit="N/mm",
                         status=IdentificationStatus.IDENTIFIED if uses_measured_def else IdentificationStatus.PRIOR_OR_FALLBACK,
                         uncertainty=None,
@@ -1385,19 +1700,34 @@ class ActivePhysicalProbingEstimator:
                     if has_excitation
                     else 0.85
                 )
-                friction_results.append(
-                    PhysicalEstimate(
-                        value=float(obs_ratio),
-                        unit="dimensionless",
-                        status=IdentificationStatus.LOWER_BOUND,
-                        uncertainty=None,
-                        uncertainty_note="Sticking contact establishes only lower bound mu >= ||Ft||/Fn.",
-                        observation_count=1,
-                        assumptions=("Sticking lower bound only",),
-                        validity_checks={"observed_transition": False},
-                        rejection_reason="Sticking contact; friction boundary not reached",
+                if slip_velocities is None:
+                    friction_results.append(
+                        PhysicalEstimate(
+                            value=None,
+                            unit="dimensionless",
+                            status=IdentificationStatus.UNIDENTIFIABLE,
+                            uncertainty=None,
+                            uncertainty_note="Slip velocity was not measured; cannot confirm sticking vs sliding.",
+                            observation_count=1,
+                            assumptions=("Measured slip velocity required to establish static sticking lower bound",),
+                            validity_checks={"slip_measured": False, "observed_transition": False},
+                            rejection_reason="Missing slip velocity measurement",
+                        )
                     )
-                )
+                else:
+                    friction_results.append(
+                        PhysicalEstimate(
+                            value=float(obs_ratio),
+                            unit="dimensionless",
+                            status=IdentificationStatus.LOWER_BOUND,
+                            uncertainty=None,
+                            uncertainty_note="Sticking contact establishes only lower bound mu >= ||Ft||/Fn.",
+                            observation_count=1,
+                            assumptions=("Sticking lower bound only",),
+                            validity_checks={"slip_measured": True, "observed_transition": False},
+                            rejection_reason="Sticking contact; friction boundary not reached",
+                        )
+                    )
 
         max_obs_ratio = max(active_obs_ratios) if active_obs_ratios else self.default_min_friction
         shared_mu_ref = (
@@ -1440,15 +1770,16 @@ class ActivePhysicalProbingEstimator:
     def estimate_microlift_path(
         self,
         vertical_forces: np.ndarray,
-        vertical_accelerations: np.ndarray,
+        vertical_accelerations: Optional[np.ndarray],
         contact_mask: np.ndarray,
         lever_arms: Optional[np.ndarray] = None,
     ) -> MicroLiftProbingResult:
         """Path 2 controlled micro-lift estimator.
 
         Separates mass_identifiable (force balance) from inertia_identifiable (requires
-        rotational excitation tau, omega, alpha via identify_inertia). Never claims
-        inertia is identified from static contact load shares or fallback priors.
+        rotational excitation tau, omega, alpha via identify_inertia). Mass identification
+        is independent of lever-arm rank/conditioning, and missing vertical_accelerations
+        is never converted into a measured zero-acceleration observation.
         """
         N = len(vertical_forces)
         mask_arr = np.asarray(contact_mask, dtype=bool)
@@ -1456,15 +1787,32 @@ class ActivePhysicalProbingEstimator:
         active_fz = [float(vertical_forces[i]) for i in range(N) if mask_arr[i]]
         total_fz = float(sum(active_fz))
 
-        az_arr = np.asarray(vertical_accelerations, dtype=np.float64)
-        if az_arr.size == 0:
-            mean_az = 0.0
-        elif az_arr.shape[0] == N and active_count > 0:
-            mean_az = float(np.mean(az_arr[mask_arr]))
+        has_accel = vertical_accelerations is not None and np.asarray(vertical_accelerations).size > 0
+        if has_accel:
+            az_arr = np.asarray(vertical_accelerations, dtype=np.float64)
+            if az_arr.shape[0] == N and active_count > 0:
+                mean_az = float(np.mean(az_arr[mask_arr]))
+            else:
+                mean_az = float(np.mean(az_arr))
+            accel_for_mass: Optional[np.ndarray] = np.array([0.0, 0.0, mean_az], dtype=np.float64)
         else:
-            mean_az = float(np.mean(az_arr))
+            mean_az = float("nan")
+            accel_for_mass = None
 
-        if not np.isfinite(mean_az) or not np.isfinite(total_fz):
+        if not has_accel or not np.isfinite(mean_az) or not np.isfinite(total_fz):
+            status_err = IdentificationStatus.UNIDENTIFIABLE if not has_accel else IdentificationStatus.INVALID_MEASUREMENT
+            reason_err = "Missing vertical acceleration measurement" if not has_accel else "Non-finite vertical force or acceleration"
+            mass_err_res = PhysicalEstimate(
+                value=None,
+                unit="kg",
+                status=status_err,
+                uncertainty=None,
+                uncertainty_note=reason_err,
+                observation_count=0 if not has_accel else 1,
+                assumptions=("Newton's second law F_net = m * (a - g)",),
+                validity_checks={"has_acceleration": has_accel},
+                rejection_reason=reason_err,
+            )
             return MicroLiftProbingResult(
                 estimated_mass_kg=0.0,
                 mass_uncertainty_kg=1.0,
@@ -1474,7 +1822,8 @@ class ActivePhysicalProbingEstimator:
                 identifiability_condition_number=float("inf"),
                 mass_identifiable=False,
                 inertia_identifiable=False,
-                inertia_estimate_status=IdentificationStatus.INVALID_MEASUREMENT,
+                inertia_estimate_status=IdentificationStatus.UNIDENTIFIABLE,
+                mass_result=mass_err_res,
             )
 
         effective_accel = GRAVITY_MPS2 + mean_az
@@ -1496,6 +1845,17 @@ class ActivePhysicalProbingEstimator:
                 inertia_estimate_status=IdentificationStatus.UNIDENTIFIABLE,
             )
 
+        # Mass identification runs independently of lever-arm rank/conditioning
+        forces_3d = np.zeros((N, 3), dtype=np.float64)
+        forces_3d[:, 2] = np.asarray(vertical_forces, dtype=np.float64)
+        mass_res = self.identify_mass(
+            contact_forces=forces_3d,
+            object_accelerations=accel_for_mass,
+            contact_mask=mask_arr,
+        )
+        m_hat = float(mass_res.value) if mass_res.value is not None else 0.0
+
+        # Evaluate lever-arm geometry conditioning ONLY for inertia proxy / lift_identifiable
         if lever_arms is not None:
             arms = np.asarray(lever_arms, dtype=np.float64)
             active_arms = arms[mask_arr]
@@ -1509,30 +1869,9 @@ class ActivePhysicalProbingEstimator:
         else:
             cond = 1.0
 
-        if not np.isfinite(cond) or cond > MAX_INERTIA_CONDITION_NUMBER:
-            return MicroLiftProbingResult(
-                estimated_mass_kg=0.0,
-                mass_uncertainty_kg=1.0,
-                load_distribution=np.zeros(N, dtype=np.float32),
-                dynamic_inertia_diag=np.zeros(3, dtype=np.float32),
-                lift_identifiable=False,
-                identifiability_condition_number=cond,
-                mass_identifiable=False,
-                inertia_identifiable=False,
-                inertia_estimate_status=IdentificationStatus.UNIDENTIFIABLE,
-            )
-
-        # Mass identification via vertical Newton force balance
-        forces_3d = np.zeros((N, 3), dtype=np.float64)
-        forces_3d[:, 2] = np.asarray(vertical_forces, dtype=np.float64)
-        mass_res = self.identify_mass(
-            contact_forces=forces_3d,
-            object_accelerations=np.array([0.0, 0.0, mean_az], dtype=np.float64),
-            contact_mask=mask_arr,
-        )
-        m_hat = float(mass_res.value) if mass_res.value is not None else float(total_fz / effective_accel)
-        cond_penalty = 1.0 + max(0.0, (cond - 1.0) / 25.0)
-        sigma_m = float(np.clip((0.15 / (1.0 + total_fz * 0.5)) * cond_penalty, 0.01, 0.5))
+        geom_ok = np.isfinite(cond) and (cond <= MAX_INERTIA_CONDITION_NUMBER)
+        cond_penalty = 1.0 + max(0.0, (min(cond, 100.0) - 1.0) / 25.0)
+        sigma_m = float(np.clip((0.15 / (1.0 + total_fz * 0.5)) * cond_penalty, 0.01, 0.5)) if mass_res.is_identified else 1.0
 
         load_dist = np.zeros(N, dtype=np.float32)
         for i in range(N):
@@ -1543,7 +1882,7 @@ class ActivePhysicalProbingEstimator:
             load_dist = load_dist / load_sum
 
         # Separate inertia identifiability: vertical micro-lift alone NEVER identifies rigid-body inertia
-        if lever_arms is not None:
+        if lever_arms is not None and geom_ok and mass_res.is_identified:
             arms = np.asarray(lever_arms, dtype=np.float64)
             Ixx, Iyy, Izz = 0.0, 0.0, 0.0
             for i in range(N):
@@ -1562,7 +1901,9 @@ class ActivePhysicalProbingEstimator:
         else:
             diag_I = np.zeros(3, dtype=np.float32)
             inertia_status = IdentificationStatus.UNIDENTIFIABLE
-            inertia_note = "Missing COM-relative lever arms and rotational excitation; inertia unidentifiable."
+            inertia_note = (
+                "Missing or ill-conditioned lever arms and rotational excitation; inertia unidentifiable."
+            )
 
         inertia_res = InertiaIdentificationResult(
             value=None,
@@ -1572,10 +1913,10 @@ class ActivePhysicalProbingEstimator:
             uncertainty_note=inertia_note,
             observation_count=1,
             assumptions=("Vertical micro-lift without rotational excitation cannot identify inertia tensor",),
-            validity_checks={"has_rotational_excitation": False, "has_lever_arms": lever_arms is not None},
+            validity_checks={"has_rotational_excitation": False, "has_lever_arms": lever_arms is not None, "lever_arms_well_conditioned": geom_ok},
             rejection_reason="Rotational dynamics (tau, omega, alpha) not provided in vertical micro-lift",
             tensor_3x3=None,
-            diagonal_inertia=diag_I if lever_arms is not None else None,
+            diagonal_inertia=diag_I if (lever_arms is not None and geom_ok) else None,
             inertia_identifiable=False,
             inertia_estimate_status=inertia_status,
             condition_number=cond,
@@ -1586,7 +1927,7 @@ class ActivePhysicalProbingEstimator:
             mass_uncertainty_kg=sigma_m,
             load_distribution=load_dist,
             dynamic_inertia_diag=diag_I,
-            lift_identifiable=mass_res.is_identified,
+            lift_identifiable=mass_res.is_identified and geom_ok,
             identifiability_condition_number=cond,
             mass_identifiable=mass_res.is_identified,
             inertia_identifiable=False,

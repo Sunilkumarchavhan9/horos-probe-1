@@ -277,15 +277,32 @@ def test_p62_3_07_inertia_rejects_insufficient_excitation_missing_inputs_and_non
     assert est.identify_inertia(omega_1ax, None, torques=tau_1ax).inertia_identifiable is False
     assert est.identify_inertia(omega_1ax, alpha_1ax, torques=tau_1ax, frame="OBJECT_ORIGIN").inertia_identifiable is False
 
-    # Missing COM-relative contact geometry flag -> UNIDENTIFIABLE
+    # Missing COM-relative contact geometry flag -> UNIDENTIFIABLE even with full-rank motion
+    rng_full = np.random.default_rng(17)
+    omega_full = rng_full.uniform(-2.0, 2.0, size=(10, 3))
+    alpha_full = rng_full.uniform(-4.0, 4.0, size=(10, 3))
+    I_ref = np.diag([0.025, 0.040, 0.055])
+    tau_target = _simulate_euler_torques(I_ref, omega_full, alpha_full)
+    # Build 2 contacts at +z and +x so r x f produces exact tau_target
+    r_full = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
+    f_full = np.zeros((10, 2, 3))
+    f_full[:, 0, 0] = tau_target[:, 1]
+    f_full[:, 0, 1] = -tau_target[:, 0]
+    f_full[:, 1, 2] = -tau_target[:, 1]  # wait: [1,0,0] x [0, fz_y, 0] = [0, 0, fz_y] -> put tau_z on contact 1 y-force
+    f_full[:, 1, 1] = tau_target[:, 2]
+    f_full[:, 1, 2] = 0.0
+    res_full_geom = est.identify_inertia(
+        omega_full, alpha_full, contact_forces=f_full, com_relative_positions_m=r_full,
+        geometry_valid_mask=np.array([True, True]),
+    )
+    assert res_full_geom.inertia_identifiable is True
+
     res_bad_geom = est.identify_inertia(
-        omega_1ax,
-        alpha_1ax,
-        contact_forces=np.ones((T, 3, 3)),
-        com_relative_positions_m=np.ones((3, 3)) * 0.05,
-        geometry_valid_mask=np.array([True, False, True]),
+        omega_full, alpha_full, contact_forces=f_full, com_relative_positions_m=r_full,
+        geometry_valid_mask=np.array([True, False]),
     )
     assert res_bad_geom.inertia_identifiable is False
+    assert res_bad_geom.status == IdentificationStatus.UNIDENTIFIABLE
 
     # Single timestep T=1 -> underdetermined
     assert est.identify_inertia(np.array([[1.0, 0.5, -0.2]]), np.array([[0.5, -1.0, 0.3]]), torques=np.ones((1, 3))).inertia_identifiable is False

@@ -16,7 +16,7 @@
 
 ## 3. Baseline Failure Comparison
 
-Both the pre-P62.3 baseline (`73412e7d49669933d75c88538af6cc56c0b7c25c`) and the P62.3.1 branch produced the **exact same 6 failures** under the identical WSL2 / Python 3.10.12 environment, confirming zero regressions introduced by P62.3 or P62.3.1:
+Both the pre-P62.3 baseline (`73412e7d49669933d75c88538af6cc56c0b7c25c`) and the P62.3.1 branch produced the same 6 failures under the identical WSL2 / Python 3.10.12 environment, showing that these compared test runs found no additional failing tests (without establishing zero regressions in untested behavior):
 
 1. `test_p39_stage3_pilot.py::test_saved_episode_modes_belong_to_contact_mode_enum` — `TypeError` in Python 3.10 `Enum.__contains__` (`int in ContactMode`; supported in Python 3.12+ CI).
 2. `test_p55_stage37c3_adversarial_validation.py::test_01_worker_identity_and_privilege_escalation_denial` — WSL2 unprivileged capability/namespace environment (`escalation_prevented is False`).

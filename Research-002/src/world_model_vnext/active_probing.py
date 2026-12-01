@@ -1598,7 +1598,7 @@ class ActivePhysicalProbingEstimator:
                 else:
                     delta_def_mag = float(np.linalg.norm(cur_disp))
 
-            if delta_def_mag >= MIN_DEFORMATION_DELTA_MM and delta_fs_mag >= MIN_SHEAR_DELTA_N:
+            if has_prev_step and delta_def_mag >= MIN_DEFORMATION_DELTA_MM and delta_fs_mag >= MIN_SHEAR_DELTA_N:
                 raw_kc = float(delta_fs_mag / delta_def_mag)
                 kc_est[i] = float(np.clip(raw_kc, 0.01, 1000.0))
                 kc_identifiable[i] = True

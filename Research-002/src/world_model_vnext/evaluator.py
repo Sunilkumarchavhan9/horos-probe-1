@@ -544,6 +544,8 @@ class HCTTReadOnlyEvaluator:
         dataset: HCTTTemporalDataset,
         batch_size: int = 32,
         nominal_alpha: float = 0.10,
+        bootstrap_replicates: int = DEFAULT_BOOTSTRAP_REPLICATES,
+        bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
     ) -> Dict[str, Any]:
         """Executes full strictly read-only evaluation (torch.no_grad(), zero weight updates)."""
         self.verify_dataset_eligibility(dataset, self.target_loader)
@@ -555,6 +557,7 @@ class HCTTReadOnlyEvaluator:
         all_true_modes: List[np.ndarray] = []
         all_pred_modes: List[np.ndarray] = []
         all_mode_probs: List[np.ndarray] = []
+        episode_mode_buffers: Dict[str, Tuple[List[np.ndarray], List[np.ndarray]]] = {}
         all_true_mu: List[np.ndarray] = []
         all_pred_mu: List[np.ndarray] = []
         all_true_mass: List[np.ndarray] = []
@@ -610,6 +613,20 @@ class HCTTReadOnlyEvaluator:
                     all_true_modes.append(t_modes[valid_flat])
                     all_pred_modes.append(p_modes[valid_flat])
                     all_mode_probs.append(p_probs[valid_flat])
+
+                sample_ids_batch = batch["sample_ids"]
+                if len(sample_ids_batch) != t_modes.shape[0]:
+                    raise ContractViolationError(
+                        f"Batch sample_ids length ({len(sample_ids_batch)}) != batch rows ({t_modes.shape[0]})"
+                    )
+                for b_i, raw_sid in enumerate(sample_ids_batch):
+                    valid_b = valid_flat[b_i]
+                    if np.any(valid_b):
+                        sid = str(raw_sid)
+                        if sid not in episode_mode_buffers:
+                            episode_mode_buffers[sid] = ([], [])
+                        episode_mode_buffers[sid][0].append(t_modes[b_i][valid_b])
+                        episode_mode_buffers[sid][1].append(p_modes[b_i][valid_b])
 
                 # Latent SysID (anchor-level)
                 all_true_mu.append(audit_targets["target_mu"].numpy())
@@ -679,13 +696,23 @@ class HCTTReadOnlyEvaluator:
                     "coverage": round(float(np.mean(hits)), 4) if hits else None,
                 }
 
-        return {
+        episode_records = self.build_episode_records_from_target_loader(
+            episode_mode_buffers, self.target_loader
+        )
+        mode_bootstrap = self.evaluate_mode_bootstrap(
+            records=episode_records,
+            n_bootstrap=bootstrap_replicates,
+            seed=bootstrap_seed,
+        )
+
+        report: Dict[str, Any] = {
             "model_status": "EVALUATED_READ_ONLY",
             "trust_calibrated": q_attached,
             "finite_outputs_verified": all_finite,
             "total_windows_evaluated": len(dataset),
             "horizon_metrics": horizon_metrics,
             "contact_mode_metrics": mode_metrics,
+            "contact_mode_bootstrap": mode_bootstrap,
             "mode_calibration": calib_metrics,
             "sysid_friction": {"r2": _compute_r2(mu_t, mu_p), **_safe_corr(mu_t, mu_p)},
             "sysid_mass": {"r2": _compute_r2(mass_t, mass_p), **_safe_corr(mass_t, mass_p)},
@@ -695,6 +722,8 @@ class HCTTReadOnlyEvaluator:
             "conformal_coverage": conformal_by_mode if q_attached else "UNCALIBRATED_PRETRAINING",
             "benchmark_acceptance_targets": BENCHMARK_ACCEPTANCE_TARGETS,
         }
+        verify_redacted_benchmark_output(report)
+        return report
 
     def evaluate_frozen_baseline_on_dataset(
         self,
@@ -932,6 +961,49 @@ class HCTTReadOnlyEvaluator:
                 for h in horizons
             },
         }
+
+    @staticmethod
+    def build_episode_records_from_target_loader(
+        episode_mode_buffers: Dict[str, Tuple[List[np.ndarray], List[np.ndarray]]],
+        target_loader: AuditTargetLoader,
+    ) -> List[EpisodeClassificationRecord]:
+        """Builds EpisodeClassificationRecord clusters from per-episode mode buffers and AuditTargetLoader."""
+        if not episode_mode_buffers:
+            raise ContractViolationError("No valid episode contact-mode predictions were collected for evaluation.")
+        targets_map = getattr(target_loader, "targets_by_sample_id", None)
+        if not isinstance(targets_map, dict):
+            raise ContractViolationError("target_loader must expose targets_by_sample_id dict.")
+
+        records: List[EpisodeClassificationRecord] = []
+        for sid, (yt_chunks, yp_chunks) in episode_mode_buffers.items():
+            ep_meta = targets_map.get(sid)
+            if ep_meta is None:
+                raise ContractViolationError(f"Missing AuditEpisodeTargets metadata for sample_id '{sid}'.")
+
+            task = getattr(ep_meta, "task", None)
+            stratum = getattr(ep_meta, "stratum", None)
+            regime = getattr(ep_meta, "regime", None)
+            seed = getattr(ep_meta, "seed", None)
+
+            for field_name, field_val in (("task", task), ("stratum", stratum), ("regime", regime)):
+                if not isinstance(field_val, str) or not field_val.strip():
+                    raise ContractViolationError(
+                        f"Missing or invalid '{field_name}' metadata for sample_id '{sid}'."
+                    )
+            if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+                raise ContractViolationError(f"Missing or invalid integer 'seed' metadata for sample_id '{sid}'.")
+
+            predeclared_stratum = f"{task.strip()}:{stratum.strip()}:{regime.strip()}"
+            records.append(
+                EpisodeClassificationRecord(
+                    episode_id=sid,
+                    stratum=predeclared_stratum,
+                    y_true=np.concatenate(yt_chunks).astype(np.int64, copy=False),
+                    y_pred=np.concatenate(yp_chunks).astype(np.int64, copy=False),
+                    source_cluster_id=f"seed:{int(seed)}",
+                )
+            )
+        return records
 
     @staticmethod
     def evaluate_mode_bootstrap(

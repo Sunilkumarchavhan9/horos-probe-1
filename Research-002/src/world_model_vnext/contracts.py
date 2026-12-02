@@ -719,6 +719,34 @@ def enforce_one_time_evaluation_lock(
         )
 
 
+REQUIRED_STATISTICAL_REPORT_KEYS: FrozenSet[str] = frozenset(
+    {
+        "point_estimate",
+        "lcb95",
+        "ci95_lower",
+        "ci95_upper",
+        "bootstrap_mean",
+        "bootstrap_median",
+        "bootstrap_std",
+        "n_episodes",
+        "n_timesteps",
+        "n_strata",
+        "strata_episode_counts",
+        "n_unique_source_clusters",
+        "independence_metadata_verified",
+        "episodes_with_class",
+        "zero_support_classes_in_sample",
+        "absent_class_disclosure",
+        "per_class",
+        "confusion_matrix",
+        "n_bootstrap",
+        "seed",
+        "quantile_method",
+        "resampling_unit",
+    }
+)
+
+
 def verify_redacted_benchmark_output(output_report: Dict[str, Any]) -> None:
     """Validates that a benchmark summary report contains only aggregate data and zero privileged leakage."""
     if not isinstance(output_report, dict):
@@ -742,4 +770,25 @@ def verify_redacted_benchmark_output(output_report: Dict[str, Any]) -> None:
 
     if "per_episode_errors" in output_report:
         raise ContractViolationError("Per-episode errors must not be exposed in public benchmark output.")
+
+    stat_section = output_report.get("contact_mode_bootstrap")
+    if stat_section is not None:
+        if not isinstance(stat_section, dict):
+            raise ContractViolationError("'contact_mode_bootstrap' must be a dictionary when present.")
+        for k in stat_section.keys():
+            k_low = str(k).lower()
+            for token in forbidden_output_tokens + ("sample_id", "episode_ids", "per_episode"):
+                if token in k_low:
+                    raise ContractViolationError(
+                        f"Redacted statistical report contains forbidden identifier/detail token '{k}'."
+                    )
+        missing_keys = sorted(REQUIRED_STATISTICAL_REPORT_KEYS - set(stat_section.keys()))
+        if missing_keys:
+            raise ContractViolationError(
+                f"'contact_mode_bootstrap' missing required statistical report keys: {missing_keys}"
+            )
+        if stat_section.get("resampling_unit") != "episode":
+            raise ContractViolationError(
+                f"'contact_mode_bootstrap.resampling_unit' must be 'episode', got {stat_section.get('resampling_unit')!r}"
+            )
 

@@ -34,6 +34,17 @@ from .contact_tokens import (
 )
 from .hctt_n import HCTTNConfig, HCTTNWorldModel
 from .hctt_n_evaluator import HCTTNReadOnlyEvaluator
+from .hcttn_benchmark import HCTTNBenchmarkRunner
+from .hcttn_dataset import (
+    ActionSchemaMismatchError,
+    HCTTNBatchCollator,
+    HCTTNDataset,
+    HCTTNEpisodeRecord,
+    HCTTNWindowIndex,
+    build_hcttn_temporal_windows,
+    validate_hcttn_episode,
+)
+from .hcttn_target_loader import HCTTNAuditTargetLoader, HCTTNEpisodeTargets
 from .multi_rate_adapter import MultiRateTemporalAdapter, assert_zero_future_leakage
 from .contracts import (
     BENCHMARK_ACCEPTANCE_TARGETS,
@@ -321,6 +332,16 @@ __all__ = [
     "HCTTNConfig",
     "HCTTNReadOnlyEvaluator",
     "HCTTNWorldModel",
+    "ActionSchemaMismatchError",
+    "HCTTNBatchCollator",
+    "HCTTNBenchmarkRunner",
+    "HCTTNDataset",
+    "HCTTNEpisodeRecord",
+    "HCTTNWindowIndex",
+    "build_hcttn_temporal_windows",
+    "validate_hcttn_episode",
+    "HCTTNAuditTargetLoader",
+    "HCTTNEpisodeTargets",
     "MultiRateTemporalAdapter",
     "assert_zero_future_leakage",
 ]

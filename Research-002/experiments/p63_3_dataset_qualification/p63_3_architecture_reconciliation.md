@@ -37,5 +37,7 @@ To achieve the long-term PROBE-1 objective (predicting physical consequences of 
 
 ## 3. Recommended Execution Strategy
 
-1. **Immediate Track (Proprioceptive-Tactile Foundation):** Keep `HCTTWorldModel` (`hctt.py`) as the frozen Stage 3.4/3.5 baseline compatible with existing `1,500` episodes, and advance `HCTTNWorldModel` (`hctt_n.py`) only after generating/acquiring genuine variable-contact 12D/21D trajectories (do **not** fake compatibility with 5D/6D archives).
-2. **Long-Term Humanoid Track:** Gate RGB-D + 29-DoF whole-body world modeling behind External Gates `E1` (local GR00T acquisition) and `E2` (Isaac Sim / PhysX 5 / MuJoCo tactile humanoid simulation).
+1. **Immediate Track Separation:**
+   - **Track 1 (`HCTT-256` baseline, `hctt.py`):** Single-gripper contact-dynamics baseline compatible with existing `1,500` Stage 3/3.5 episodes; evaluated by `HCTTReadOnlyEvaluator`.
+   - **Track 2 (`HCTT-N`, `hctt_n.py`):** Variable-contact (`N in {3, 4, 5}`) dynamics; requires genuine `12D/21D` data (`hcttn_compatible=True`) and is evaluated by `HCTTNReadOnlyEvaluator` (never fake compatibility with `5D/6D` archives).
+2. **Track 3 — Humanoid Visual-Spatial World Model (`GR00T-G1` + Future 3D/Tactile Simulation):** Gate RGB-D + 29-DoF whole-body world modeling behind External Gates `E1` (local GR00T HDF5 acquisition, visual-kinematic only) and `E2` (Isaac Sim / PhysX 5 / MuJoCo tactile humanoid simulation), with a dedicated future visual-kinematic evaluator. None of Tracks 1–3 is an already completed full humanoid world model.

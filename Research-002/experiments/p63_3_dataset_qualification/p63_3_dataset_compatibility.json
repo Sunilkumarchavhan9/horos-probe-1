@@ -1,0 +1,202 @@
+{
+  "audit_version": "P63.3",
+  "base_commit": "c5a6af37bda4c04bbb1e2e98ff5f73a015f25e93",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED"
+  },
+  "datasets": [
+    {
+      "dataset_id": "phase3_4_and_phase3_7_2",
+      "paths": [
+        "Research-002/datasets/phase3_4/",
+        "Research-002/datasets/phase3_7_2/"
+      ],
+      "present_locally": true,
+      "data_origin": "SIMULATED_PURE_PYTHON",
+      "license": "Repository-owned (internal)",
+      "embodiment": "Single-gripper Prelift / Peg-in-Hole",
+      "episode_count": 700,
+      "frequency_hz": 100.0,
+      "state_dims": [15, 23],
+      "action_dims": [5, 6],
+      "wrench_dim": 6,
+      "rgb_d_available": false,
+      "contact_tokens_21d_available": false,
+      "per_contact_targets_available": false,
+      "base_pose_available": false,
+      "object_pose_trajectory_available": false,
+      "compatibility": {
+        "B1_B4_frozen_baselines": true,
+        "HCTT_256": false,
+        "HCTT_N": false,
+        "Humanoid_RGBD_WorldModel": false
+      },
+      "incompatibility_reasons": [
+        "CO_LOCATED_PRIVILEGED_KEYS",
+        "ACTION_SCHEMA_MISMATCH",
+        "MISSING_CONTACT_TOKENS"
+      ]
+    },
+    {
+      "dataset_id": "stage3_2_pilot",
+      "paths": ["Research-002/experiments/stage3_preflight/pilot/accepted/"],
+      "present_locally": true,
+      "data_origin": "SIMULATED_PURE_PYTHON",
+      "license": "Repository-owned (internal)",
+      "embodiment": "Single-gripper Prelift / Peg-in-Hole",
+      "episode_count": 40,
+      "frequency_hz": 100.0,
+      "state_dims": [15, 23],
+      "action_dims": [5, 6],
+      "wrench_dim": 6,
+      "rgb_d_available": false,
+      "contact_tokens_21d_available": false,
+      "per_contact_targets_available": false,
+      "base_pose_available": false,
+      "object_pose_trajectory_available": false,
+      "compatibility": {
+        "B1_B4_frozen_baselines": false,
+        "HCTT_256": true,
+        "HCTT_N": false,
+        "Humanoid_RGBD_WorldModel": false
+      },
+      "incompatibility_reasons": [
+        "ACTION_SCHEMA_MISMATCH",
+        "MISSING_CONTACT_TOKENS"
+      ]
+    },
+    {
+      "dataset_id": "stage3_production",
+      "paths": ["Research-002/experiments/stage3_production/"],
+      "present_locally": true,
+      "data_origin": "SIMULATED_PURE_PYTHON",
+      "license": "Repository-owned (internal)",
+      "embodiment": "Single-gripper Prelift / Peg-in-Hole",
+      "episode_count": 1000,
+      "split_integrity": {
+        "manifest": "Research-002/experiments/stage3_production/stage34_episode_split_manifest.json",
+        "train": 700,
+        "val": 100,
+        "calib": 100,
+        "test": 100,
+        "overlap_count": 0
+      },
+      "frequency_hz": 100.0,
+      "state_dims": [15, 23],
+      "action_dims": [5, 6],
+      "wrench_dim": 6,
+      "rgb_d_available": false,
+      "contact_tokens_21d_available": false,
+      "per_contact_targets_available": false,
+      "base_pose_available": false,
+      "object_pose_trajectory_available": false,
+      "compatibility": {
+        "B1_B4_frozen_baselines": false,
+        "HCTT_256": true,
+        "HCTT_N": false,
+        "Humanoid_RGBD_WorldModel": false
+      },
+      "incompatibility_reasons": [
+        "ACTION_SCHEMA_MISMATCH",
+        "MISSING_CONTACT_TOKENS"
+      ]
+    },
+    {
+      "dataset_id": "stage35_prelift_long",
+      "paths": ["Research-002/experiments/stage35_production/prelift_long/"],
+      "present_locally": true,
+      "data_origin": "SIMULATED_PURE_PYTHON",
+      "license": "Repository-owned (internal)",
+      "embodiment": "Single-gripper Compliant Prelift (T=40)",
+      "episode_count": 500,
+      "frequency_hz": 100.0,
+      "state_dims": [23],
+      "action_dims": [5],
+      "wrench_dim": 6,
+      "rgb_d_available": false,
+      "contact_tokens_21d_available": false,
+      "per_contact_targets_available": false,
+      "base_pose_available": false,
+      "object_pose_trajectory_available": false,
+      "compatibility": {
+        "B1_B4_frozen_baselines": false,
+        "HCTT_256": true,
+        "HCTT_N": false,
+        "Humanoid_RGBD_WorldModel": false
+      },
+      "incompatibility_reasons": [
+        "ACTION_SCHEMA_MISMATCH",
+        "MISSING_CONTACT_TOKENS"
+      ]
+    },
+    {
+      "dataset_id": "stage35_final_holdout",
+      "paths": ["Research-002/experiments/stage35_production/final_holdout/"],
+      "present_locally": true,
+      "status": "QUARANTINED_COMPROMISED_PUBLIC_EXPOSURE",
+      "inspected": false,
+      "episode_count": 120,
+      "compatibility": {
+        "B1_B4_frozen_baselines": false,
+        "HCTT_256": false,
+        "HCTT_N": false,
+        "Humanoid_RGBD_WorldModel": false
+      },
+      "incompatibility_reasons": ["COMPROMISED_PUBLIC_EXPOSURE"]
+    },
+    {
+      "dataset_id": "PhysicalAI-Robotics-GR00T-Teleop-G1",
+      "paths": [
+        "datasets/groot_teleop_g1.py",
+        "reproducibility/manifests/groot_teleop_g1_manifest.json"
+      ],
+      "present_locally": false,
+      "local_h5_count": 0,
+      "manifest_declared_episodes": 1000,
+      "pinned_commit": "a78f30b2c89d81d227448378d3885e7836171ef9",
+      "data_origin": "REAL_ROBOT_TELEOP_EXTERNAL_NOT_ACQUIRED",
+      "license": "CC-BY-4.0",
+      "embodiment": "Unitree G1 Humanoid (29-DoF)",
+      "frequency_hz": {"proprioception": 100.0, "rgb": 30.0},
+      "state_dims": [58],
+      "action_dims": [26],
+      "wrench_dim": 0,
+      "rgb_d_available": false,
+      "rgb_only_available": true,
+      "contact_tokens_21d_available": false,
+      "per_contact_targets_available": false,
+      "base_pose_available": false,
+      "object_pose_trajectory_available": false,
+      "compatibility": {
+        "B1_B4_frozen_baselines": false,
+        "HCTT_256": false,
+        "HCTT_N": false,
+        "Humanoid_RGBD_WorldModel": false
+      },
+      "incompatibility_reasons": [
+        "NOT_ACQUIRED_LOCALLY",
+        "NO_TACTILE_OR_WRIST_FT",
+        "ACTION_SCHEMA_MISMATCH"
+      ]
+    },
+    {
+      "dataset_id": "ati_nano17_10k_baseline",
+      "paths": ["Research-002/calibration/ati_nano17_10k_baseline.npz"],
+      "present_locally": true,
+      "data_origin": "REAL_HARDWARE_SENSOR_NOISE_BASELINE",
+      "license": "Repository-owned (internal)",
+      "embodiment": "ATI Nano17 Bench Force/Torque Sensor",
+      "sample_count": 10000,
+      "compatibility": {
+        "B1_B4_frozen_baselines": false,
+        "HCTT_256": false,
+        "HCTT_N": false,
+        "Humanoid_RGBD_WorldModel": false
+      },
+      "note": "Sensor noise calibration baseline only; not a manipulation trajectory dataset."
+    }
+  ]
+}

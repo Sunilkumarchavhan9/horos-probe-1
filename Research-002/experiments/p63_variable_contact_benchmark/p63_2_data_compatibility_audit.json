@@ -1,0 +1,62 @@
+{
+  "action_dims_found": {
+    "5": 1000,
+    "6": 500
+  },
+  "audit_version": "P63.2",
+  "contact_tokens_available_count": 0,
+  "duplicate_sample_ids": 0,
+  "episodes_accepted": 0,
+  "episodes_discovered": 1500,
+  "episodes_rejected": 1500,
+  "hcttn_compatible": false,
+  "manifest_integrity": {
+    "checked": true,
+    "path": "Research-002/experiments/stage3_production/stage34_episode_split_manifest.json",
+    "sha256": "6b34cd67029bb1fae6692b82a74571801797f7b84a89130955f6e8f3c7633c2d",
+    "status": "VALID_JSON"
+  },
+  "per_root": [
+    {
+      "episodes_accepted": 0,
+      "episodes_discovered": 500,
+      "episodes_rejected": 500,
+      "rejection_reasons": {
+        "ACTION_SCHEMA_MISMATCH+MISSING_CONTACT_TOKENS": 500
+      },
+      "root": "Research-002/experiments/stage35_production/prelift_long"
+    },
+    {
+      "episodes_accepted": 0,
+      "episodes_discovered": 1000,
+      "episodes_rejected": 1000,
+      "rejection_reasons": {
+        "ACTION_SCHEMA_MISMATCH+MISSING_CONTACT_TOKENS": 1000
+      },
+      "root": "Research-002/experiments/stage3_production"
+    }
+  ],
+  "rejection_reasons": {
+    "ACTION_SCHEMA_MISMATCH+MISSING_CONTACT_TOKENS": 1500
+  },
+  "split_overlap": {
+    "checked": true,
+    "overlap_count": 0,
+    "partitions": {
+      "calib": 100,
+      "test": 100,
+      "train": 700,
+      "val": 100
+    },
+    "seed_overlap_count": 0
+  },
+  "state_dims_found": {
+    "15": 500,
+    "23": 1000
+  },
+  "target_availability": {
+    "note": "Legacy Stage 3 / Stage 3.5 archives contain global 1D modes and 5D/6D actions only.",
+    "per_contact_targets_available": false
+  },
+  "topology_coverage": {}
+}

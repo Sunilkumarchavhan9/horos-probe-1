@@ -86,6 +86,15 @@ def _validate_predictions_dict(preds: Mapping[str, Any]) -> Dict[str, np.ndarray
             raise ContractViolationError(f"Non-finite values detected in HCTT-N prediction head '{name}'.")
         arrays[name] = arr
 
+    if arrays["delta_state"].ndim != 3:
+        raise ContractViolationError(
+            f"Head 'delta_state' must have rank 3 (B, H_fut, state_dim), got shape {arrays['delta_state'].shape}."
+        )
+    if arrays["contact_forces"].ndim != 4:
+        raise ContractViolationError(
+            f"Head 'contact_forces' must have rank 4 (B, H_fut, N_max, 3), got shape {arrays['contact_forces'].shape}."
+        )
+
     B = arrays["delta_state"].shape[0]
     H_fut = arrays["delta_state"].shape[1]
     N_max = arrays["contact_forces"].shape[2]
@@ -112,24 +121,31 @@ def _validate_predictions_dict(preds: Mapping[str, Any]) -> Dict[str, np.ndarray
     return arrays
 
 
-def _resolve_contact_mask_2d_and_3d(
+def _resolve_reference_and_future_contact_masks(
     contact_mask: Any,
+    future_contact_mask: Optional[Any],
     B: int,
     H_fut: int,
     N_max: int,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    mask_arr = _to_numpy(contact_mask).astype(bool, copy=False)
-    if mask_arr.shape == (B, N_max):
-        mask_2d = mask_arr
-        mask_3d = np.broadcast_to(mask_arr[:, None, :], (B, H_fut, N_max))
-    elif mask_arr.shape == (B, H_fut, N_max):
-        mask_3d = mask_arr
-        mask_2d = mask_arr[:, -1, :]
-    else:
+    """Resolves strictly separated 2D reference-time and 3D future-step contact masks."""
+    ref_arr = _to_numpy(contact_mask).astype(bool, copy=False)
+    if ref_arr.ndim != 2 or ref_arr.shape != (B, N_max):
         raise ContractViolationError(
-            f"contact_mask must have shape ({B}, {N_max}) or ({B}, {H_fut}, {N_max}), got {mask_arr.shape}."
+            f"contact_mask must be a 2D reference-time mask of shape ({B}, {N_max}), got {ref_arr.shape}; "
+            "pass per-step future activity separately via future_contact_mask."
         )
-    return mask_2d, mask_3d
+
+    if future_contact_mask is None:
+        fut_3d = np.broadcast_to(ref_arr[:, None, :], (B, H_fut, N_max))
+    else:
+        fut_arr = _to_numpy(future_contact_mask).astype(bool, copy=False)
+        if fut_arr.ndim != 3 or fut_arr.shape != (B, H_fut, N_max):
+            raise ContractViolationError(
+                f"future_contact_mask must have shape ({B}, {H_fut}, {N_max}), got {fut_arr.shape}."
+            )
+        fut_3d = fut_arr
+    return ref_arr, fut_3d
 
 
 def _resolve_future_valid_mask(
@@ -508,14 +524,27 @@ class HCTTNReadOnlyEvaluator:
         targets: Optional[Mapping[str, Any]],
         contact_mask: Any,
         future_valid_mask: Optional[Any] = None,
+        future_contact_mask: Optional[Any] = None,
     ) -> Dict[str, Any]:
-        """Evaluates pre-computed HCTT-N 12-head predictions against separated targets."""
+        """Evaluates pre-computed HCTT-N 12-head predictions against separated targets.
+
+        Args:
+            contact_mask: 2D reference-time active contact mask of shape (B, N_max).
+            future_valid_mask: Optional 2D future-step valid mask of shape (B, H_fut).
+            future_contact_mask: Optional 3D per-future-step contact activity mask of shape (B, H_fut, N_max).
+        """
         preds = _validate_predictions_dict(predictions)
         tgt_map: Mapping[str, Any] = targets or {}
 
         B, H_fut, _ = preds["delta_state"].shape
         N_max = preds["contact_forces"].shape[2]
-        mask_2d, mask_3d = _resolve_contact_mask_2d_and_3d(contact_mask, B, H_fut, N_max)
+        mask_2d, mask_3d = _resolve_reference_and_future_contact_masks(
+            contact_mask=contact_mask,
+            future_contact_mask=future_contact_mask,
+            B=B,
+            H_fut=H_fut,
+            N_max=N_max,
+        )
         fut_mask = _resolve_future_valid_mask(future_valid_mask, B, H_fut)
 
         per_sample_n = np.sum(mask_2d, axis=-1).astype(int)
@@ -648,18 +677,18 @@ class HCTTNReadOnlyEvaluator:
                 model.train()
 
         _assert_params_unchanged(model, params_before)
-        eval_contact_mask = future_contact_mask
-        if eval_contact_mask is None:
-            cm_raw = inputs["contact_mask"]
-            cm_np = _to_numpy(cm_raw)
-            h_fut = int(preds["delta_state"].shape[1])
-            if cm_np.ndim == 3 and cm_np.shape[1] != h_fut:
-                eval_contact_mask = cm_np[:, -1, :]
-            else:
-                eval_contact_mask = cm_raw
+        cm_raw = inputs["contact_mask"]
+        cm_np = _to_numpy(cm_raw)
+        if cm_np.ndim == 3:
+            # A 3D contact_mask passed to the model always represents history (B, T_hist, N_max),
+            # even when T_hist == H_fut; its final history step is the reference-time mask.
+            ref_contact_mask = cm_np[:, -1, :]
+        else:
+            ref_contact_mask = cm_raw
         return self.evaluate_predictions(
             predictions=preds,
             targets=targets,
-            contact_mask=eval_contact_mask,
+            contact_mask=ref_contact_mask,
             future_valid_mask=future_valid_mask,
+            future_contact_mask=future_contact_mask,
         )

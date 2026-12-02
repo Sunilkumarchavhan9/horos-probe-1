@@ -146,8 +146,9 @@ def test_p63_1_02_mixed_contact_masks_and_dynamic_making_breaking():
     # Dynamic 3D contact making/breaking mask (batch=3, H=20, N_max=5)
     mask_3d = np.broadcast_to(contact_mask[:, None, :], (3, 20, 5)).copy()
     mask_3d[0, 10:, 2] = False  # contact 2 breaks at step 10 in sample 0
-    rep_dyn = ev.evaluate_predictions(preds, targets, mask_3d)
+    rep_dyn = ev.evaluate_predictions(preds, targets, contact_mask, future_contact_mask=mask_3d)
     assert rep_dyn["head_metrics"]["contact_forces"]["sample_count"] == (3 + 4 + 5) * 20 - 10
+    assert rep_dyn["head_metrics"]["contact_loss_prob"]["sample_count"] == 3 + 4 + 5
 
 
 def test_p63_1_03_inactive_contact_exclusion_and_future_padding():

@@ -78,15 +78,20 @@ def _safe_corr(x: np.ndarray, y: np.ndarray) -> Dict[str, Optional[float]]:
 
 
 def _compute_auroc(scores: np.ndarray, labels: np.ndarray) -> Optional[float]:
-    s = np.asarray(scores, dtype=np.float64)
-    y = np.asarray(labels, dtype=np.int64)
-    pos = s[y == 1]
-    neg = s[y == 0]
-    if len(pos) == 0 or len(neg) == 0:
+    s = np.asarray(scores, dtype=np.float64).reshape(-1)
+    y = np.asarray(labels, dtype=np.int64).reshape(-1)
+    valid = (y == 0) | (y == 1)
+    if not np.all(valid):
+        s = s[valid]
+        y = y[valid]
+    n_pos = int(np.sum(y == 1))
+    n_neg = int(len(y) - n_pos)
+    if n_pos == 0 or n_neg == 0:
         return None
-    # Exact Mann-Whitney U rank calculation handling ties
-    diffs = pos[:, None] - neg[None, :]
-    auc = float(np.mean((diffs > 0.0) + 0.5 * (diffs == 0.0)))
+    # Tie-aware O(n log n) time, O(n) memory Mann-Whitney U rank calculation
+    ranks = scipy_stats.rankdata(s, method="average")
+    u_pos = float(np.sum(ranks[y == 1])) - (n_pos * (n_pos + 1)) / 2.0
+    auc = u_pos / float(n_pos * n_neg)
     return round(auc, 4)
 
 

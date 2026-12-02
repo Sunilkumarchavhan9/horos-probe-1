@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "milestone": "P63.4",
+  "base_commit": "d2055c9",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED"
+  },
+  "tracks": [
+    {
+      "track_id": "HCTT-256",
+      "dataset_contract": "Fixed 15D/6D (peg_in_hole) or 23D/5D (compliant_prelift) task schema",
+      "model_class": "HCTTWorldModel",
+      "model_path": "Research-002/src/world_model_vnext/hctt.py",
+      "evaluator_class": "HCTTReadOnlyEvaluator",
+      "evaluator_path": "Research-002/src/world_model_vnext/evaluator.py",
+      "status": "Qualification required",
+      "recommended_first_baseline": true,
+      "approval_status": "PENDING_HUMAN_SIGN_OFF"
+    },
+    {
+      "track_id": "HCTT-N",
+      "dataset_contract": "23D/12D/21D contact-token schema (N in {3, 4, 5})",
+      "model_class": "HCTTNWorldModel",
+      "model_path": "Research-002/src/world_model_vnext/hctt_n.py",
+      "evaluator_class": "HCTTNReadOnlyEvaluator",
+      "evaluator_path": "Research-002/src/world_model_vnext/hctt_n_evaluator.py",
+      "status": "Compatible data unavailable",
+      "recommended_first_baseline": false,
+      "approval_status": "PENDING_HUMAN_SIGN_OFF"
+    },
+    {
+      "track_id": "GR00T-G1",
+      "dataset_contract": "29-DoF joints, 26D actions, 3x RGB (30 Hz)",
+      "model_class": "Future dedicated visual-kinematic model",
+      "model_path": null,
+      "evaluator_class": "Future visual-kinematic evaluator",
+      "evaluator_path": null,
+      "status": "Data acquisition required",
+      "recommended_first_baseline": false,
+      "approval_status": "PENDING_HUMAN_SIGN_OFF"
+    }
+  ]
+}

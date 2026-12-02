@@ -42,6 +42,13 @@ from .dataset import HCTTTemporalDataset, split_batch_inputs_and_targets
 from .ed25519_manifest import verify_signed_evaluation_manifest
 from .evaluation_lock import DurableHoldoutLock
 from .hctt import HCTTWorldModel
+from .statistical_bootstrap import (
+    DEFAULT_BOOTSTRAP_REPLICATES,
+    DEFAULT_BOOTSTRAP_SEED,
+    EpisodeClassificationRecord,
+    evaluate_episode_stratified_bootstrap,
+    group_episodes_from_arrays,
+)
 from .target_loader import AuditTargetLoader
 from .worker_isolation import (
     IsolatedInferenceWorker,
@@ -925,3 +932,41 @@ class HCTTReadOnlyEvaluator:
                 for h in horizons
             },
         }
+
+    @staticmethod
+    def evaluate_mode_bootstrap(
+        records: Optional[Sequence[EpisodeClassificationRecord]] = None,
+        *,
+        episode_ids: Optional[Sequence[str]] = None,
+        strata: Optional[Sequence[str]] = None,
+        y_true: Optional[Any] = None,
+        y_pred: Optional[Any] = None,
+        n_bootstrap: int = DEFAULT_BOOTSTRAP_REPLICATES,
+        seed: int = DEFAULT_BOOTSTRAP_SEED,
+        return_replicates: bool = False,
+    ) -> Dict[str, Any]:
+        """Computes episode-level stratified cluster bootstrap LCB95 for macro_f1_all_5.
+
+        Accepts either pre-grouped EpisodeClassificationRecord objects or flat aligned
+        arrays (episode_ids, strata, y_true, y_pred). Does not alter locked thresholds.
+        """
+        if records is not None:
+            if any(x is not None for x in (episode_ids, strata, y_true, y_pred)):
+                raise ContractViolationError(
+                    "Provide either 'records' OR flat arrays ('episode_ids', 'strata', 'y_true', 'y_pred'), not both"
+                )
+            grouped = records
+        else:
+            if any(x is None for x in (episode_ids, strata, y_true, y_pred)):
+                raise ContractViolationError(
+                    "Must provide either 'records' or all of ('episode_ids', 'strata', 'y_true', 'y_pred')"
+                )
+            grouped = group_episodes_from_arrays(episode_ids, strata, y_true, y_pred)
+
+        return evaluate_episode_stratified_bootstrap(
+            grouped,
+            n_bootstrap=n_bootstrap,
+            seed=seed,
+            return_replicates=return_replicates,
+        )
+

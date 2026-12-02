@@ -1,0 +1,40 @@
+{
+  "milestone": "P63.6",
+  "title": "Independent Statistical Audit & Evaluation Contract Validation",
+  "base_commit": "7d2e03c",
+  "branch": "research/probe1-p636-statistical-audit",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "HCTT_N_ACTION_CONTRACT": "NOT_FROZEN",
+    "HCTT_N_STATUS": "BLOCKED",
+    "final_holdout_accessed": false,
+    "real_datasets_evaluated": false,
+    "checkpoints_loaded_or_modified": false
+  },
+  "audit_findings": {
+    "F-01_aggregate_cm_macro_f1": "PASS",
+    "F-02_stratified_cluster_resampling": "PASS",
+    "F-03_rare_and_absent_class_disclosure": "PASS",
+    "F-04_episode_independence_metadata": "PASS_WITH_ASSUMPTIONS",
+    "F-05_negative_seed_and_generator_validation": "PASS",
+    "F-06_percentile_bootstrap_methodology": "PASS_WITH_ASSUMPTIONS",
+    "F-07_real_dataset_and_holdout_qualification": "BLOCKED_BY_MISSING_EVIDENCE"
+  },
+  "narrow_code_corrections_applied": [
+    "Enforced seed >= 0 in generate_bootstrap_macro_f1_distribution so negative seeds raise ContractViolationError",
+    "Materialized iterable records in validate_episode_records to prevent silent generator exhaustion",
+    "Added optional source_cluster_id field and validate_cluster_independence helper to enforce cluster independence metadata"
+  ],
+  "decisions": {
+    "D-01": "PENDING_HUMAN_SIGN_OFF",
+    "D-02": "PENDING_HUMAN_SIGN_OFF",
+    "D-03": "PENDING_HUMAN_SIGN_OFF",
+    "D-04": "PENDING_HUMAN_SIGN_OFF",
+    "D-05": "PENDING_HUMAN_SIGN_OFF",
+    "D-06": "PENDING_HUMAN_SIGN_OFF",
+    "D-07": "PENDING_HUMAN_SIGN_OFF"
+  }
+}

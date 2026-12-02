@@ -1,6 +1,7 @@
 {
-  "audit_version": "P63.3",
-  "base_commit": "c5a6af37bda4c04bbb1e2e98ff5f73a015f25e93",
+  "schema_version": "1.1",
+  "audit_version": "P63.3.1",
+  "base_commit": "3811d60abeb164bf77bcc13973243cb48361202b",
   "governance": {
     "TRAINING_PERMITTED": 0,
     "EXECUTION_AUTHORIZED": 0,
@@ -19,7 +20,14 @@
       "license": "Repository-owned (internal)",
       "embodiment": "Single-gripper Prelift / Peg-in-Hole",
       "episode_count": 700,
-      "frequency_hz": 100.0,
+      "frequency_hz": {
+        "compliant_prelift": 100.0,
+        "peg_in_hole": 50.0
+      },
+      "dt_s": {
+        "compliant_prelift": 0.01,
+        "peg_in_hole": 0.02
+      },
       "state_dims": [15, 23],
       "action_dims": [5, 6],
       "wrench_dim": 6,
@@ -48,7 +56,14 @@
       "license": "Repository-owned (internal)",
       "embodiment": "Single-gripper Prelift / Peg-in-Hole",
       "episode_count": 40,
-      "frequency_hz": 100.0,
+      "frequency_hz": {
+        "compliant_prelift": 100.0,
+        "peg_in_hole": 100.0
+      },
+      "dt_s": {
+        "compliant_prelift": 0.01,
+        "peg_in_hole": 0.01
+      },
       "state_dims": [15, 23],
       "action_dims": [5, 6],
       "wrench_dim": 6,
@@ -84,7 +99,14 @@
         "test": 100,
         "overlap_count": 0
       },
-      "frequency_hz": 100.0,
+      "frequency_hz": {
+        "compliant_prelift": 100.0,
+        "peg_in_hole": 100.0
+      },
+      "dt_s": {
+        "compliant_prelift": 0.01,
+        "peg_in_hole": 0.01
+      },
       "state_dims": [15, 23],
       "action_dims": [5, 6],
       "wrench_dim": 6,

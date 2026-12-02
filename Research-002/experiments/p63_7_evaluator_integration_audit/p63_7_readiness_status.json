@@ -1,0 +1,46 @@
+{
+  "milestone": "P63.7",
+  "title": "Statistical Evaluator Integration & Benchmark Readiness Audit",
+  "base_commit": "d356ce9",
+  "branch": "research/probe1-p637-evaluator-integration-audit",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "HCTT_N_ACTION_CONTRACT": "NOT_FROZEN",
+    "HCTT_N_STATUS": "BLOCKED",
+    "GROOT_G1_STATUS": "BLOCKED",
+    "final_holdout_accessed": false,
+    "real_datasets_evaluated": false,
+    "checkpoints_loaded_or_modified": false
+  },
+  "hctt256_readiness": {
+    "dataset_schema_qualification": "VERIFIED",
+    "temporal_window_qualification": "VERIFIED",
+    "split_provenance": "VERIFIED",
+    "train_val_calib_separation": "VERIFIED",
+    "episode_independence_evidence": "VERIFIED_WITH_ASSUMPTIONS",
+    "model_architecture_specification": "VERIFIED",
+    "loss_function_specification": "VERIFIED_WITH_ASSUMPTIONS",
+    "baseline_evaluator": "VERIFIED",
+    "statistical_evaluator": "IMPLEMENTATION_REQUIRED",
+    "safety_and_operational_mode_metrics": "VERIFIED_WITH_ASSUMPTIONS",
+    "system_identification_metrics": "VERIFIED_WITH_ASSUMPTIONS",
+    "uncertainty_and_calibration_metrics": "VERIFIED",
+    "reproducibility_configuration": "VERIFIED",
+    "experiment_manifest": "EVIDENCE_REQUIRED",
+    "checkpoint_provenance_requirements": "VERIFIED",
+    "evaluation_report_specification": "IMPLEMENTATION_REQUIRED",
+    "human_authorization_and_blind_holdout": "BLOCKED_BY_HUMAN_AUTHORIZATION"
+  },
+  "decisions": {
+    "D-01": "PENDING_HUMAN_SIGN_OFF",
+    "D-02": "PENDING_HUMAN_SIGN_OFF",
+    "D-03": "PENDING_HUMAN_SIGN_OFF",
+    "D-04": "PENDING_HUMAN_SIGN_OFF",
+    "D-05": "PENDING_HUMAN_SIGN_OFF",
+    "D-06": "PENDING_HUMAN_SIGN_OFF",
+    "D-07": "PENDING_HUMAN_SIGN_OFF"
+  }
+}

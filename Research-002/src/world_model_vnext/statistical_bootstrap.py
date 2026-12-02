@@ -112,6 +112,7 @@ class EpisodeClassificationRecord:
     stratum: str
     y_true: np.ndarray
     y_pred: np.ndarray
+    source_cluster_id: Optional[str] = None
     confusion_matrix: np.ndarray = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -120,6 +121,12 @@ class EpisodeClassificationRecord:
         if not isinstance(self.stratum, str) or not self.stratum.strip():
             raise ContractViolationError(
                 f"episode '{self.episode_id}' must have a non-empty stratum string"
+            )
+        if self.source_cluster_id is not None and (
+            not isinstance(self.source_cluster_id, str) or not self.source_cluster_id.strip()
+        ):
+            raise ContractViolationError(
+                f"episode '{self.episode_id}' has invalid source_cluster_id; must be a non-empty string or None"
             )
         yt, yp = validate_mode_arrays(
             self.y_true, self.y_pred, context=f"episode '{self.episode_id}'"
@@ -175,15 +182,18 @@ def group_episodes_from_arrays(
 
 
 def validate_episode_records(
-    records: Sequence[EpisodeClassificationRecord],
+    records: Iterable[EpisodeClassificationRecord],
 ) -> List[EpisodeClassificationRecord]:
     """Validates a non-empty sequence of EpisodeClassificationRecord clusters."""
-    if not records:
+    if records is None:
+        raise ContractViolationError("Cannot evaluate bootstrap confidence bounds on None")
+    record_list = list(records)
+    if not record_list:
         raise ContractViolationError("Cannot evaluate bootstrap confidence bounds on empty episode input")
 
     validated: List[EpisodeClassificationRecord] = []
     seen_ids = set()
-    for rec in records:
+    for rec in record_list:
         if not isinstance(rec, EpisodeClassificationRecord):
             raise ContractViolationError(
                 f"Expected EpisodeClassificationRecord, got {type(rec).__name__}"
@@ -193,6 +203,42 @@ def validate_episode_records(
         seen_ids.add(rec.episode_id)
         validated.append(rec)
     return validated
+
+
+def validate_cluster_independence(
+    records: Sequence[EpisodeClassificationRecord],
+    require_source_cluster_id: bool = False,
+) -> Dict[str, Any]:
+    """Validates independence metadata (source_cluster_id) across episode records."""
+    validated = validate_episode_records(records)
+    present_flags = [rec.source_cluster_id is not None for rec in validated]
+
+    if require_source_cluster_id and not all(present_flags):
+        missing_eps = [rec.episode_id for rec in validated if rec.source_cluster_id is None]
+        raise ContractViolationError(
+            f"Missing required independence metadata (source_cluster_id) for episodes: {missing_eps[:5]}"
+        )
+    if any(present_flags) and not all(present_flags):
+        raise ContractViolationError(
+            "Partial source_cluster_id metadata: either all episodes or none must provide source_cluster_id"
+        )
+    if not any(present_flags):
+        return {"independence_metadata_verified": False, "n_unique_source_clusters": None}
+
+    cluster_to_eps: Dict[str, List[str]] = {}
+    for rec in validated:
+        assert rec.source_cluster_id is not None
+        cluster_to_eps.setdefault(rec.source_cluster_id, []).append(rec.episode_id)
+
+    shared = {cid: eps for cid, eps in cluster_to_eps.items() if len(eps) > 1}
+    if shared:
+        raise ContractViolationError(
+            f"Multiple episodes share source_cluster_id (cluster independence violated): {shared}"
+        )
+    return {
+        "independence_metadata_verified": True,
+        "n_unique_source_clusters": len(cluster_to_eps),
+    }
 
 
 def validate_strata(records: Sequence[EpisodeClassificationRecord]) -> Dict[str, List[int]]:
@@ -308,7 +354,7 @@ def generate_bootstrap_macro_f1_distribution(
 ) -> np.ndarray:
     """Generates bootstrap macro_f1_all_5 replicates via episode-level stratified resampling."""
     b_count = _validate_int_scalar(n_bootstrap, "n_bootstrap", minimum=1)
-    seed_val = _validate_int_scalar(seed, "seed")
+    seed_val = _validate_int_scalar(seed, "seed", minimum=0)
     rng = np.random.default_rng(seed_val)
 
     cm_stack = np.stack([rec.confusion_matrix for rec in records], axis=0)
@@ -346,9 +392,13 @@ def evaluate_episode_stratified_bootstrap(
     n_bootstrap: int = DEFAULT_BOOTSTRAP_REPLICATES,
     seed: int = DEFAULT_BOOTSTRAP_SEED,
     return_replicates: bool = False,
+    require_source_cluster_id: bool = False,
 ) -> Dict[str, Any]:
     """Runs complete episode-level stratified cluster bootstrap evaluation for macro_f1_all_5."""
     validated = validate_episode_records(records)
+    independence_info = validate_cluster_independence(
+        validated, require_source_cluster_id=require_source_cluster_id
+    )
     strata_map = validate_strata(validated)
 
     agg_cm = aggregate_confusion_matrices(validated)
@@ -386,6 +436,8 @@ def evaluate_episode_stratified_bootstrap(
         "metric_name": "macro_f1_all_5",
         "class_ids": list(OPERATIONAL_MODE_CLASS_IDS),
         "resampling_unit": "episode",
+        "independence_metadata_verified": independence_info["independence_metadata_verified"],
+        "n_unique_source_clusters": independence_info["n_unique_source_clusters"],
         "n_episodes": len(validated),
         "n_timesteps": int(total_timesteps),
         "n_strata": len(strata_map),

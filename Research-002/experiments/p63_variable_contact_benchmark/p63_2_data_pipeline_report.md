@@ -11,13 +11,13 @@ Audited `1,500` approved non-holdout episodes (`500` in `Research-002/experiment
 - **Episodes accepted for HCTT-N:** `0` (`hcttn_compatible: false`)
 - **Episodes rejected:** `1,500` (`ACTION_SCHEMA_MISMATCH+MISSING_CONTACT_TOKENS`)
 - **Schemas observed:** `actions` in `{5D: 1,000, 6D: 500}`, `states` in `{15D: 500, 23D: 1,000}`, `contact_tokens_available_count: 0`, `per_contact_targets_available: false` (global 1D modes only).
-- **Split integrity (`stage34_episode_split_manifest.json`):** `train=700, val=100, calib=100, test=100`, `overlap_count=0`, `seed_overlap_count=0`.
+- **Split integrity (`stage34_episode_split_manifest.json`, covering the 1,000 manifest-indexed Stage 3 episodes only; not the 500 `prelift_long` archives):** `train=700, val=100, calib=100, test=100`, `overlap_count=0`, `seed_overlap_status=NOT_CHECKED`.
 
 Machine-readable audit: `Research-002/experiments/p63_variable_contact_benchmark/p63_2_data_compatibility_audit.json`.
 
 ## 2. Implemented Components
 
-- **`Research-002/src/world_model_vnext/hcttn_dataset.py`:** `HCTTNEpisodeRecord`, `HCTTNDataset`, `HCTTNWindowIndex`, `HCTTNBatchCollator`, `validate_hcttn_episode`, `build_hcttn_temporal_windows`, `ActionSchemaMismatchError`. Enforces canonical `(T, 23)` states, `(T, 12)` actions, `(T, 6)` wrenches, `(T, 5, 21)` ContactToken v1.1.0, `(T, 5)` masks, 10-step causal history (`hist_actions[tau] = actions[tau-1]`), 20-step future actions, incremental `delta_state = s_{t+k} - s_{t+k-1}`, and explicit rejection of 5D/6D actions without silently padding or manufacturing tokens.
+- **`Research-002/src/world_model_vnext/hcttn_dataset.py`:** `HCTTNEpisodeRecord`, `HCTTNDataset`, `HCTTNWindowIndex`, `HCTTNBatchCollator`, `validate_hcttn_episode`, `build_hcttn_temporal_windows`, `ActionSchemaMismatchError`. Enforces canonical `(T, 23)` states, `(T, 12)` actions, `(T, 6)` wrenches, `(T, 5, 21)` ContactToken v1.1.0, `(T, 5)` masks, 10-step causal history (`hist_actions[tau] = actions[tau-1]`), 20-step future actions, incremental `delta_state[k] = s_{t+k+1} - s_{t+k}`, and explicit rejection of 5D/6D actions without silently padding or manufacturing tokens.
 - **`Research-002/src/world_model_vnext/hcttn_target_loader.py`:** `HCTTNAuditTargetLoader` and `HCTTNEpisodeTargets` joining separated supervision by opaque `sample_id`, preserving identifiability masks, never broadcasting global 1D modes, and never exposing seeds/privileged fields to inference.
 - **`Research-002/src/world_model_vnext/hcttn_benchmark.py`:** `HCTTNBenchmarkRunner` (`audit_dataset`, `validate_dataset`, `run_read_only_benchmark`, `generate_benchmark_report`) with compromised-holdout rejection, split-disjointness checks, untrained-checkpoint refusal for real benchmarks, canonical SHA-256 manifests, and redacted aggregate reports.
 - **`Research-002/src/world_model_vnext/__init__.py`:** Exports P63.2 symbols while keeping `dataset.py`, `target_loader.py`, and `hctt.py` untouched.

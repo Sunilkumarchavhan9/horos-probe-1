@@ -3,7 +3,7 @@
     "5": 1000,
     "6": 500
   },
-  "audit_version": "P63.2",
+  "audit_version": "P63.2.1",
   "contact_tokens_available_count": 0,
   "duplicate_sample_ids": 0,
   "episodes_accepted": 0,
@@ -48,15 +48,18 @@
       "train": 700,
       "val": 100
     },
-    "seed_overlap_count": 0
+    "scope_note": "Split and seed checks cover manifest-indexed episodes only.",
+    "seed_overlap_count": 0,
+    "seed_overlap_status": "CHECKED"
   },
   "state_dims_found": {
     "15": 500,
     "23": 1000
   },
   "target_availability": {
-    "note": "Legacy Stage 3 / Stage 3.5 archives contain global 1D modes and 5D/6D actions only.",
-    "per_contact_targets_available": false
+    "note": "No HCTTNAuditTargetLoader inspected; target availability not inferred from contact tokens.",
+    "per_contact_targets_available": null,
+    "status": "NOT_CHECKED"
   },
   "topology_coverage": {}
 }

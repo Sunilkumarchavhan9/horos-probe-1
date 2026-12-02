@@ -1,4 +1,4 @@
-"""Variable-contact HCTT-N dataset adapter and causal temporal windowing (P63.2).
+"""Variable-contact HCTT-N dataset adapter and causal temporal windowing (P63.2 / P63.2.1).
 
 Strictly separate from the frozen HCTT-256 fixed-dimension dataset loader (dataset.py).
 Canonical HCTT-N model-visible schema:
@@ -6,11 +6,11 @@ Canonical HCTT-N model-visible schema:
 - actions: (T, 12)
 - wrenches: (T, 6)
 - contact_tokens: (T, 5, 21)  [ContactToken v1.1.0 21D representation]
-- contact_mask: (T, 5)        [bool active mask supporting N in {3, 4, 5}]
+- contact_mask: (T, 5)        [bool active mask supporting 0 or N in {3, 4, 5}]
 - next_states: (T, 23)
 - next_wrenches: (T, 6)
-- sample_id: opaque str
-- task: str
+- sample_id: opaque scalar str
+- task: scalar str
 
 Never manufactures contact tokens from global wrenches and never zero-pads,
 repeats, or silently transforms 5D/6D legacy actions into 12D actions.
@@ -48,6 +48,9 @@ HCTTN_MAX_CONTACTS: int = MAX_SUPPORTED_CONTACTS  # 5
 HCTTN_CONTACT_TOKEN_DIM: int = CONTACT_TOKEN_DIM_V2  # 21
 HCTTN_HISTORY_HORIZON: int = 10
 HCTTN_FUTURE_HORIZON: int = 20
+
+_DEFAULT_PATH1_PRIOR = np.array([0.5, 0.5, 2.5, 0.0, 1.0], dtype=np.float32)
+_DEFAULT_PATH2_PRIOR = np.array([0.5, 0.5, 0.0025, 0.0025, 0.0025], dtype=np.float32)
 
 REQUIRED_HCTTN_NPZ_KEYS: Tuple[str, ...] = (
     "sample_id",
@@ -96,11 +99,45 @@ class HCTTNEpisodeRecord:
     probing_path2_features: Optional[np.ndarray] = None  # (T, 5) or (5,)
 
 
-def _scalar_str(val: Any) -> str:
-    arr = np.asarray(val)
-    if arr.shape == ():
-        return str(arr.item())
-    return str(arr.reshape(-1)[0])
+def _scalar_str(val: Any, field_name: str = "identifier") -> str:
+    """Validates that `val` is a scalar string (Python str or 0-D numpy string/bytes)."""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, (bytes, np.bytes_)):
+        return val.decode("utf-8")
+    if isinstance(val, np.ndarray):
+        if val.ndim != 0:
+            raise ContractViolationError(
+                f"Field '{field_name}' must be a scalar string, got array with shape {val.shape}."
+            )
+        item = val.item()
+        if isinstance(item, bytes):
+            return item.decode("utf-8")
+        if isinstance(item, str):
+            return item
+        raise ContractViolationError(
+            f"Field '{field_name}' must be a scalar string, got scalar of type {type(item).__name__}."
+        )
+    if isinstance(val, np.str_):
+        return str(val)
+    raise ContractViolationError(
+        f"Field '{field_name}' must be a scalar string, got {type(val).__name__}."
+    )
+
+
+def _validate_bool_mask_values(raw_mask: Any, field_name: str) -> np.ndarray:
+    """Validates that mask entries are boolean or {0, 1} before converting to bool."""
+    arr = np.asarray(raw_mask)
+    if arr.dtype == bool:
+        return arr
+    if np.issubdtype(arr.dtype, np.floating):
+        if not np.all(np.isfinite(arr)):
+            raise ContractViolationError(f"Non-finite values in mask '{field_name}'.")
+    if not np.all((arr == 0) | (arr == 1)):
+        raise ContractViolationError(
+            f"Mask '{field_name}' must contain only boolean or {{0, 1}} values."
+        )
+    return arr.astype(bool)
 
 
 def _refuse_colocated_audit_files(training_dir: Path) -> None:
@@ -161,8 +198,8 @@ def validate_hcttn_episode(
     if missing:
         raise ContractViolationError(f"Missing required HCTT-N episode keys: {missing}")
 
-    sample_id = _scalar_str(raw["sample_id"]).strip()
-    task = _scalar_str(raw["task"]).strip()
+    sample_id = _scalar_str(raw["sample_id"], field_name="sample_id").strip()
+    task = _scalar_str(raw["task"], field_name="task").strip()
     if not sample_id or not task:
         raise ContractViolationError("sample_id and task must be non-empty strings.")
     if is_compromised_holdout_sample_id(sample_id):
@@ -174,7 +211,7 @@ def validate_hcttn_episode(
     actions = np.asarray(raw["actions"], dtype=np.float32)
     wrenches = np.asarray(raw["wrenches"], dtype=np.float32)
     contact_tokens = np.asarray(raw["contact_tokens"], dtype=np.float32)
-    contact_mask = np.asarray(raw["contact_mask"], dtype=bool)
+    contact_mask = _validate_bool_mask_values(raw["contact_mask"], field_name="contact_mask")
     next_states = np.asarray(raw["next_states"], dtype=np.float32)
     next_wrenches = np.asarray(raw["next_wrenches"], dtype=np.float32)
 
@@ -220,10 +257,14 @@ def validate_hcttn_episode(
         if not np.all(np.isfinite(arr)):
             raise ContractViolationError(f"Non-finite values in '{arr_name}' for sample_id='{sample_id}'.")
 
-    # Verify active contact counts fit variable-contact contract (0 for uncontacted or 3..5 active)
+    # Active contact count per step must be 0 (uncontacted) or in {3, 4, 5}
     active_counts = np.sum(contact_mask, axis=-1)
-    if np.any((active_counts > HCTTN_MAX_CONTACTS)):
-        raise ContractViolationError("Active contact count exceeds maximum 5 contacts.")
+    invalid_counts = (active_counts == 1) | (active_counts == 2) | (active_counts > HCTTN_MAX_CONTACTS)
+    if np.any(invalid_counts):
+        bad_vals = sorted(set(int(v) for v in active_counts[invalid_counts]))
+        raise ContractViolationError(
+            f"Unsupported active contact count(s) {bad_vals}: must be 0 or in {{3, 4, 5}}."
+        )
 
     p1 = raw.get("probing_path1_features")
     p1_arr = np.asarray(p1, dtype=np.float32) if p1 is not None else None
@@ -277,6 +318,14 @@ def build_hcttn_temporal_windows(
     window_mode: str = "allow_left_padding",
 ) -> List[HCTTNWindowIndex]:
     """Builds causal temporal window indices for validated HCTT-N episodes."""
+    if history_horizon <= 0 or future_horizon <= 0:
+        raise ContractViolationError(
+            f"history_horizon ({history_horizon}) and future_horizon ({future_horizon}) must be positive."
+        )
+    if min_history_steps <= 0 or min_future_steps <= 0:
+        raise ContractViolationError(
+            f"min_history_steps ({min_history_steps}) and min_future_steps ({min_future_steps}) must be positive."
+        )
     if window_mode not in ("allow_left_padding", "strict_unpadded"):
         raise ContractViolationError(f"Unsupported window_mode: {window_mode}")
     req_hist = history_horizon if window_mode == "strict_unpadded" else min_history_steps
@@ -318,6 +367,10 @@ class HCTTNDataset:
         min_future_steps: int = 1,
         window_mode: str = "allow_left_padding",
     ):
+        if int(history_horizon) <= 0 or int(future_horizon) <= 0:
+            raise ContractViolationError(
+                f"history_horizon ({history_horizon}) and future_horizon ({future_horizon}) must be positive."
+            )
         self.history_horizon = int(history_horizon)
         self.future_horizon = int(future_horizon)
         self.min_history_steps = int(min_history_steps)
@@ -343,9 +396,10 @@ class HCTTNDataset:
                     rec = load_hcttn_episode(path)
                     self._register_episode(rec, seen_ids)
 
+        # Verify source completeness against seen_ids unconditionally (even when task_filter is set)
         if self.allowed_sample_ids is not None:
-            missing = self.allowed_sample_ids - set(self.sample_id_to_episode_idx.keys())
-            if missing and self.task_filter is None:
+            missing = self.allowed_sample_ids - seen_ids
+            if missing:
                 raise ContractViolationError(
                     f"Split requested {len(missing)} sample_ids absent from dataset: {sorted(missing)[:5]}"
                 )
@@ -468,14 +522,22 @@ class HCTTNBatchCollator:
             "contact_mask": torch.from_numpy(np.stack([b["contact_mask"] for b in batch], axis=0)),
             "future_actions": torch.from_numpy(np.stack([b["future_actions"] for b in batch], axis=0)),
         }
-        if all("probing_path1_features" in b for b in batch):
-            inputs["probing_path1_features"] = torch.from_numpy(
-                np.stack([b["probing_path1_features"] for b in batch], axis=0)
-            )
-        if all("probing_path2_features" in b for b in batch):
-            inputs["probing_path2_features"] = torch.from_numpy(
-                np.stack([b["probing_path2_features"] for b in batch], axis=0)
-            )
+        if any("probing_path1_features" in b for b in batch):
+            p1_rows = [
+                np.asarray(b["probing_path1_features"], dtype=np.float32)
+                if "probing_path1_features" in b
+                else np.broadcast_to(_DEFAULT_PATH1_PRIOR[None, :], (HCTTN_MAX_CONTACTS, 5)).copy()
+                for b in batch
+            ]
+            inputs["probing_path1_features"] = torch.from_numpy(np.stack(p1_rows, axis=0))
+        if any("probing_path2_features" in b for b in batch):
+            p2_rows = [
+                np.asarray(b["probing_path2_features"], dtype=np.float32)
+                if "probing_path2_features" in b
+                else _DEFAULT_PATH2_PRIOR.copy()
+                for b in batch
+            ]
+            inputs["probing_path2_features"] = torch.from_numpy(np.stack(p2_rows, axis=0))
 
         assert_no_privileged_keys_in_inputs(inputs)
         assert_no_privileged_contact_data(inputs)

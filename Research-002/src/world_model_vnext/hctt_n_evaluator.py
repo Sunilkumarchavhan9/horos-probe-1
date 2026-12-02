@@ -645,10 +645,17 @@ class HCTTNReadOnlyEvaluator:
         targets: Optional[Mapping[str, Any]] = None,
         future_valid_mask: Optional[Any] = None,
         future_contact_mask: Optional[Any] = None,
+        hist_mask: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Runs read-only HCTTNWorldModel inference under eval()+inference_mode() and evaluates all 12 heads."""
         if not isinstance(model, HCTTNWorldModel):
             raise ContractViolationError("HCTTNReadOnlyEvaluator requires an HCTTNWorldModel instance.")
+        if hist_mask is not None:
+            hm_arr = _to_numpy(hist_mask).astype(bool, copy=False)
+            if not np.all(hm_arr):
+                raise ContractViolationError(
+                    "Left-padded or invalid history rows (hist_mask == False) are prohibited in HCTT-N evaluation."
+                )
 
         # Validate strictly non-privileged inference inputs
         assert_no_privileged_keys_in_inputs(inputs)

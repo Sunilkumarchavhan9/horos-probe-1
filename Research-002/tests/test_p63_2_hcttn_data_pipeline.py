@@ -194,22 +194,24 @@ def test_p63_2_04_privileged_input_rejection_and_target_separation():
 
 
 def test_p63_2_05_separate_target_loader_manifest_and_unidentifiable(tmp_path: Path):
-    ep = validate_hcttn_episode(_make_synthetic_episode("s_tgt", T=25, n_contacts=4, seed=7))
-    ds = HCTTNDataset(episodes=[ep], history_horizon=10, future_horizon=20)
+    ep = validate_hcttn_episode(_make_synthetic_episode("s_tgt", T=30, n_contacts=4, seed=7))
+    ds = HCTTNDataset(episodes=[ep], history_horizon=10, future_horizon=20, window_mode="strict_unpadded")
 
     # Reject global 1D contact_modes in manifest target file
     bad_tgt_file = tmp_path / "bad_target.json"
-    bad_tgt_file.write_text(json.dumps({"contact_modes": [0] * 25}), encoding="utf-8")
+    bad_tgt_bytes = json.dumps({"contact_modes": [0] * 30}).encode("utf-8")
+    bad_tgt_file.write_bytes(bad_tgt_bytes)
+    bad_hash = hashlib.sha256(bad_tgt_bytes).hexdigest()
     bad_manifest = tmp_path / "bad_manifest.json"
     bad_manifest.write_text(
-        json.dumps([{"sample_id": "s_tgt", "provenance_hash": "abc", "episode_length": 25, "target_file": "bad_target.json"}]),
+        json.dumps([{"sample_id": "s_tgt", "provenance_hash": bad_hash, "episode_length": 30, "target_file": "bad_target.json"}]),
         encoding="utf-8",
     )
     with pytest.raises(ContractViolationError, match="refusing to broadcast"):
         HCTTNAuditTargetLoader(manifest_path=bad_manifest, audit_dir=tmp_path)
 
     # Valid target record with partial identifiability (mass qualified False)
-    tgt_rec = _make_targets_for_episode("s_tgt", 25, ep.contact_mask, seed=7, include_all=True)
+    tgt_rec = _make_targets_for_episode("s_tgt", 30, ep.contact_mask, seed=7, include_all=True)
     tgt_rec = HCTTNEpisodeTargets(
         sample_id=tgt_rec.sample_id,
         provenance_hash=tgt_rec.provenance_hash,
@@ -220,7 +222,7 @@ def test_p63_2_05_separate_target_loader_manifest_and_unidentifiable(tmp_path: P
         time_to_slip_identifiable_mask=tgt_rec.time_to_slip_identifiable_mask,
         contact_loss_prob=tgt_rec.contact_loss_prob,
         dynamic_mass=tgt_rec.dynamic_mass,
-        dynamic_mass_qualified_mask=np.zeros(25, dtype=bool),  # Unidentifiable!
+        dynamic_mass_qualified_mask=np.zeros(30, dtype=bool),  # Unidentifiable!
         friction_estimates=tgt_rec.friction_estimates,
         friction_identifiable_mask=tgt_rec.friction_identifiable_mask,
         compliance_estimates=tgt_rec.compliance_estimates,
@@ -257,11 +259,11 @@ def test_p63_2_06_compromised_holdout_and_split_disjointness(tmp_path: Path):
 
 def test_p63_2_07_missing_targets_untrained_checkpoint_rejection_and_e2e_pipeline():
     episodes = [
-        validate_hcttn_episode(_make_synthetic_episode("e2e_n3", T=25, n_contacts=3, seed=10)),
-        validate_hcttn_episode(_make_synthetic_episode("e2e_n4", T=25, n_contacts=4, seed=11)),
-        validate_hcttn_episode(_make_synthetic_episode("e2e_n5", T=25, n_contacts=5, seed=12)),
+        validate_hcttn_episode(_make_synthetic_episode("e2e_n3", T=30, n_contacts=3, seed=10)),
+        validate_hcttn_episode(_make_synthetic_episode("e2e_n4", T=30, n_contacts=4, seed=11)),
+        validate_hcttn_episode(_make_synthetic_episode("e2e_n5", T=30, n_contacts=5, seed=12)),
     ]
-    ds = HCTTNDataset(episodes=episodes, history_horizon=10, future_horizon=20)
+    ds = HCTTNDataset(episodes=episodes, history_horizon=10, future_horizon=20, window_mode="strict_unpadded")
     model = HCTTNWorldModel(HCTTNConfig())
     runner = HCTTNBenchmarkRunner()
 
@@ -271,12 +273,12 @@ def test_p63_2_07_missing_targets_untrained_checkpoint_rejection_and_e2e_pipelin
 
     # Missing privileged targets -> NOT_AVAILABLE reported honestly for target-loader heads
     sparse_targets = HCTTNAuditTargetLoader(
-        records=[_make_targets_for_episode(ep.sample_id, 25, ep.contact_mask, seed=20 + i, include_all=False) for i, ep in enumerate(episodes)]
+        records=[_make_targets_for_episode(ep.sample_id, 30, ep.contact_mask, seed=20 + i, include_all=False) for i, ep in enumerate(episodes)]
     )
     report = runner.run_read_only_benchmark(
         dataset=ds, model=model, target_loader=sparse_targets, allow_synthetic_verification=True
     )
-    assert report["topology_counts"] == {"N=3": 25, "N=4": 25, "N=5": 25}
+    assert report["topology_counts"] == {"N=3": 2, "N=4": 2, "N=5": 2}
     assert report["head_metrics"]["delta_state"]["status"] == "EVALUATED"
     assert report["head_metrics"]["net_wrench"]["status"] == "EVALUATED"
     assert report["head_metrics"]["contact_forces"]["status"] == "NOT_AVAILABLE"

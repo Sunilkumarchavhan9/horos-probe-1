@@ -1,0 +1,73 @@
+{
+  "audit_version": "P63.4.1",
+  "base_commit": "9911c02",
+  "governance": {
+    "EXECUTION_AUTHORIZED": 0,
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "TRAINING_PERMITTED": 0,
+    "final_holdout_accessed": false
+  },
+  "prelift_long": {
+    "action_dim": 5,
+    "compliant_prelift_episodes": 500,
+    "dt_s": 0.01,
+    "episode_length_steps": 40,
+    "episodes_total": 500,
+    "frequency_hz": 100.0,
+    "hctt_256_compatible": true,
+    "stage35_final_split_manifest_sha256": "3a12c74d894e062bfc530f10d93eab38fc08616fed6803733f3182114c2e4d64",
+    "state_dim": 23,
+    "target_loader_join_missing_count": 0,
+    "training_authorized": false,
+    "windows_allow_left_padding": 20000,
+    "windows_strict_unpadded_h10_f20": 15500
+  },
+  "stage3_production": {
+    "action_dim": {
+      "compliant_prelift": 5,
+      "peg_in_hole": 6
+    },
+    "compliant_prelift_episodes": 500,
+    "dt_s": {
+      "compliant_prelift": 0.01,
+      "peg_in_hole": 0.01
+    },
+    "episode_length_steps": {
+      "compliant_prelift": 20,
+      "peg_in_hole": 30
+    },
+    "episodes_total": 1000,
+    "frequency_hz": {
+      "compliant_prelift": 100.0,
+      "peg_in_hole": 100.0
+    },
+    "hctt_256_compatible": true,
+    "peg_in_hole_episodes": 500,
+    "split_manifest": {
+      "counts": {
+        "calib": 100,
+        "test": 100,
+        "train": 700,
+        "val": 100
+      },
+      "disjointness_verified": true,
+      "path": "Research-002/experiments/stage3_production/stage34_episode_split_manifest.json",
+      "sha256": "6b34cd67029bb1fae6692b82a74571801797f7b84a89130955f6e8f3c7633c2d"
+    },
+    "state_dim": {
+      "compliant_prelift": 23,
+      "peg_in_hole": 15
+    },
+    "target_loader_join_missing_count": 0,
+    "training_authorized": false,
+    "windows_allow_left_padding": {
+      "compliant_prelift": 10000,
+      "peg_in_hole": 15000
+    },
+    "windows_strict_unpadded_h10_f20": {
+      "compliant_prelift": 5500,
+      "peg_in_hole": 10500
+    }
+  }
+}

@@ -190,20 +190,122 @@ def test_7_missing_or_inconsistent_provenance_metadata_rejected() -> None:
         HCTTReadOnlyEvaluator.build_episode_records_from_target_loader(buffers, loader)  # type: ignore[arg-type]
 
 
-def test_8_to_12_unequal_lengths_rare_absent_strata_repro_quantiles() -> None:
-    """8-12: Unequal lengths, absent mode 4, malformed strata rejection, deterministic LCB95."""
-    ep_short = EpisodeClassificationRecord("s", "stratum_a", np.array([0, 1, 2, 3], dtype=np.int64), np.array([0, 1, 2, 3], dtype=np.int64), "c1")
-    ep_long = EpisodeClassificationRecord("l", "stratum_a", np.tile(np.array([0, 1, 2, 3], dtype=np.int64), 10), np.tile(np.array([0, 1, 2, 3], dtype=np.int64), 10), "c2")
+def _make_unequal_heterogeneous_records() -> List[EpisodeClassificationRecord]:
+    """Three unequal-length episodes in one stratum with distinct confusion matrices (mode 4 absent)."""
+    ep_short = EpisodeClassificationRecord(
+        "s",
+        "stratum_a",
+        np.array([0, 1, 2, 3], dtype=np.int64),
+        np.array([0, 1, 2, 3], dtype=np.int64),
+        "c1",
+    )
+    ep_mid = EpisodeClassificationRecord(
+        "m",
+        "stratum_a",
+        np.array([0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], dtype=np.int64),
+        np.array([0, 0, 1, 1, 1, 0, 2, 2, 3, 3, 3, 2], dtype=np.int64),
+        "c2",
+    )
+    ep_long = EpisodeClassificationRecord(
+        "l",
+        "stratum_a",
+        np.array([0] * 6 + [1] * 6 + [2] * 6 + [3] * 6, dtype=np.int64),
+        np.array([0] * 6 + [0] * 3 + [1] * 3 + [2] * 6 + [2] * 2 + [3] * 4, dtype=np.int64),
+        "c3",
+    )
+    return [ep_short, ep_mid, ep_long]
 
-    r1 = evaluate_episode_stratified_bootstrap([ep_short, ep_long], n_bootstrap=200, seed=17, return_replicates=True)
-    r2 = evaluate_episode_stratified_bootstrap([ep_short, ep_long], n_bootstrap=200, seed=17, return_replicates=True)
+
+def _assert_bootstrap_invariants(
+    records: List[EpisodeClassificationRecord],
+    eval_fn: Any,
+    expected_point_estimate: float,
+) -> None:
+    """Shared statistical invariants that any valid episode-cluster bootstrap must satisfy."""
+    r1 = eval_fn(records, n_bootstrap=500, seed=17, return_replicates=True)
+    r2 = eval_fn(records, n_bootstrap=500, seed=17, return_replicates=True)
     assert np.array_equal(r1["replicates"], r2["replicates"])
-    assert r1["zero_support_classes_in_sample"] == [4]
+    assert r1["point_estimate"] == pytest.approx(expected_point_estimate, abs=1e-5)
+
+    # Nonconstant replicate distribution: must have > 1 distinct value and non-zero spread
+    unique_scores = np.unique(np.round(r1["replicates"], 8))
+    assert len(unique_scores) >= 4
+    assert float(np.std(r1["replicates"])) > 0.01
+    assert r1["ci95_lower"] < r1["ci95_upper"]
     assert r1["lcb95"] == pytest.approx(float(np.percentile(r1["replicates"], 5.0, method="linear")), abs=1e-6)
-    assert r1["n_timesteps"] == 44
+
+
+def test_8_to_12_unequal_lengths_rare_absent_strata_repro_quantiles() -> None:
+    """8-12: Heterogeneous unequal-length episodes, absent mode 4, nonconstant replicates, LCB95."""
+    records = _make_unequal_heterogeneous_records()
+    # Independent hand-calculated pooled point estimate across 40 timesteps:
+    # Mode 0: TP=9, FP=4, FN=1 -> 18/23; Mode 1: TP=6, FP=1, FN=4 -> 12/17;
+    # Mode 2: TP=9, FP=3, FN=1 -> 9/11;  Mode 3: TP=7, FP=1, FN=3 -> 7/9; Mode 4: 0.0
+    expected_point = ((18.0 / 23.0) + (12.0 / 17.0) + (9.0 / 11.0) + (7.0 / 9.0)) / 5.0
+
+    _assert_bootstrap_invariants(records, evaluate_episode_stratified_bootstrap, expected_point)
+
+    res = evaluate_episode_stratified_bootstrap(records, n_bootstrap=500, seed=17, return_replicates=True)
+    assert res["n_timesteps"] == 40
+    assert res["zero_support_classes_in_sample"] == [4]
+    assert res["ci95_lower"] <= res["lcb95"] <= res["bootstrap_median"] <= res["ci95_upper"]
 
     with pytest.raises(ContractViolationError):
         EpisodeClassificationRecord("bad_stratum", "", np.array([0], dtype=np.int64), np.array([0], dtype=np.int64))
+
+
+def test_adversarial_detection_of_broken_bootstrap_implementations() -> None:
+    """Negative validation: proves invariants reject constant, unweighted, or timestep-level bugs."""
+    records = _make_unequal_heterogeneous_records()
+    expected_point = ((18.0 / 23.0) + (12.0 / 17.0) + (9.0 / 11.0) + (7.0 / 9.0)) / 5.0
+
+    # 1. Broken implementation returning constant point estimate for all replicates
+    def _broken_constant(recs: List[EpisodeClassificationRecord], n_bootstrap: int, seed: int, return_replicates: bool) -> Dict[str, Any]:
+        out = evaluate_episode_stratified_bootstrap(recs, n_bootstrap=n_bootstrap, seed=seed, return_replicates=True)
+        out["replicates"] = np.full(n_bootstrap, out["point_estimate"], dtype=np.float64)
+        out["lcb95"] = out["point_estimate"]
+        out["ci95_lower"] = out["point_estimate"]
+        out["ci95_upper"] = out["point_estimate"]
+        return out
+
+    with pytest.raises(AssertionError):
+        _assert_bootstrap_invariants(records, _broken_constant, expected_point)
+
+    # 2. Broken implementation averaging episode F1s instead of aggregate CM
+    def _broken_unweighted_episode_mean(recs: List[EpisodeClassificationRecord], n_bootstrap: int, seed: int, return_replicates: bool) -> Dict[str, Any]:
+        from world_model_vnext.statistical_bootstrap import compute_macro_f1_from_confusion_matrix
+
+        ep_f1s = [compute_macro_f1_from_confusion_matrix(r.confusion_matrix) for r in recs]
+        rng = np.random.default_rng(seed)
+        reps = np.array([float(np.mean(rng.choice(ep_f1s, size=len(ep_f1s), replace=True))) for _ in range(n_bootstrap)])
+        return {
+            "point_estimate": round(float(np.mean(ep_f1s)), 6),
+            "replicates": reps,
+            "lcb95": round(float(np.percentile(reps, 5.0, method="linear")), 6),
+            "ci95_lower": round(float(np.percentile(reps, 2.5, method="linear")), 6),
+            "ci95_upper": round(float(np.percentile(reps, 97.5, method="linear")), 6),
+        }
+
+    with pytest.raises(AssertionError):
+        _assert_bootstrap_invariants(records, _broken_unweighted_episode_mean, expected_point)
+
+    # 3. Broken timestep-level resampling (scrambles timesteps across episodes instead of keeping clusters intact)
+    yt_all = np.concatenate([r.y_true for r in records])
+    yp_all = np.concatenate([r.y_pred for r in records])
+    rng = np.random.default_rng(17)
+    from world_model_vnext.statistical_bootstrap import compute_macro_f1_from_confusion_matrix
+
+    ts_reps = np.empty(500, dtype=np.float64)
+    for b in range(500):
+        idx = rng.integers(0, len(yt_all), size=len(yt_all))
+        cm = np.bincount(yt_all[idx] * 5 + yp_all[idx], minlength=25).reshape(5, 5)
+        ts_reps[b] = compute_macro_f1_from_confusion_matrix(cm)
+    ep_res = evaluate_episode_stratified_bootstrap(records, n_bootstrap=500, seed=17, return_replicates=True)
+    # Episode-level resampling of 3 episodes has at most C(3+3-1, 3) = 10 distinct multiset scores and hits 0.8
+    assert len(np.unique(np.round(ep_res["replicates"], 8))) <= 10
+    assert np.any(np.isclose(ep_res["replicates"], 0.8))
+    # Timestep-level resampling breaks cluster structure, producing > 50 scrambled scores
+    assert len(np.unique(np.round(ts_reps, 8))) > 50
 
 
 def test_13_to_15_schema_leakage_and_governance_locks() -> None:

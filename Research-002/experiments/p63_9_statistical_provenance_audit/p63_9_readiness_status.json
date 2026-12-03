@@ -1,0 +1,35 @@
+{
+  "milestone": "P63.9",
+  "title": "Independent Statistical Evaluator & Provenance Audit",
+  "base_commit": "6aef6cdb322a22ea1fac21746385f6a8169ee292",
+  "branch": "research/probe1-p639-statistical-provenance-audit",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "HCTT_N_ACTION_CONTRACT": "NOT_FROZEN",
+    "HCTT_N_STATUS": "BLOCKED",
+    "GROOT_G1_STATUS": "BLOCKED",
+    "final_holdout_accessed": false,
+    "real_datasets_evaluated": false,
+    "checkpoints_loaded_or_modified": false
+  },
+  "audit_findings": {
+    "episode_identity_bijection": "HARDENED_IN_P63_9",
+    "seed_only_independence_claim": "CONDITIONAL_NECESSARY_NOT_SUFFICIENT",
+    "overlapping_window_timestep_multiplicity": "DOCUMENTED_CAVEAT",
+    "bootstrap_methodology": "VERIFIED",
+    "redacted_report_schema": "VERIFIED",
+    "threshold_pass_claimed": false
+  },
+  "decisions": {
+    "D-01": "PENDING_HUMAN_SIGN_OFF",
+    "D-02": "PENDING_HUMAN_SIGN_OFF",
+    "D-03": "PENDING_HUMAN_SIGN_OFF",
+    "D-04": "PENDING_HUMAN_SIGN_OFF",
+    "D-05": "PENDING_HUMAN_SIGN_OFF",
+    "D-06": "PENDING_HUMAN_SIGN_OFF",
+    "D-07": "PENDING_HUMAN_SIGN_OFF"
+  }
+}

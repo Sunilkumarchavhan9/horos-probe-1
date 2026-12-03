@@ -975,23 +975,48 @@ class HCTTReadOnlyEvaluator:
             raise ContractViolationError("target_loader must expose targets_by_sample_id dict.")
 
         records: List[EpisodeClassificationRecord] = []
+        seen_canon_ids: Dict[str, str] = {}
+        seen_prov_hashes: Dict[str, str] = {}
         for sid, (yt_chunks, yp_chunks) in episode_mode_buffers.items():
             ep_meta = targets_map.get(sid)
             if ep_meta is None:
                 raise ContractViolationError(f"Missing AuditEpisodeTargets metadata for sample_id '{sid}'.")
 
+            canon_id = getattr(ep_meta, "canonical_episode_id", None)
+            prov_hash = getattr(ep_meta, "provenance_hash", None)
             task = getattr(ep_meta, "task", None)
             stratum = getattr(ep_meta, "stratum", None)
             regime = getattr(ep_meta, "regime", None)
             seed = getattr(ep_meta, "seed", None)
 
-            for field_name, field_val in (("task", task), ("stratum", stratum), ("regime", regime)):
+            for field_name, field_val in (
+                ("canonical_episode_id", canon_id),
+                ("provenance_hash", prov_hash),
+                ("task", task),
+                ("stratum", stratum),
+                ("regime", regime),
+            ):
                 if not isinstance(field_val, str) or not field_val.strip():
                     raise ContractViolationError(
                         f"Missing or invalid '{field_name}' metadata for sample_id '{sid}'."
                     )
             if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
                 raise ContractViolationError(f"Missing or invalid integer 'seed' metadata for sample_id '{sid}'.")
+
+            canon_clean = canon_id.strip()
+            prov_clean = prov_hash.strip()
+            if canon_clean in seen_canon_ids:
+                raise ContractViolationError(
+                    f"Duplicate canonical_episode_id '{canon_clean}' shared by sample_ids "
+                    f"'{seen_canon_ids[canon_clean]}' and '{sid}'."
+                )
+            if prov_clean in seen_prov_hashes:
+                raise ContractViolationError(
+                    f"Duplicate provenance_hash '{prov_clean}' shared by sample_ids "
+                    f"'{seen_prov_hashes[prov_clean]}' and '{sid}'."
+                )
+            seen_canon_ids[canon_clean] = sid
+            seen_prov_hashes[prov_clean] = sid
 
             predeclared_stratum = f"{task.strip()}:{stratum.strip()}:{regime.strip()}"
             records.append(

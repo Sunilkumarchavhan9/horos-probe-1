@@ -1,0 +1,34 @@
+{
+  "milestone": "P63.8",
+  "title": "Statistical Evaluator Integration & Benchmark Report Implementation",
+  "base_commit": "21d0f71e25e020886bca2c82f05c252f72326f9e",
+  "branch": "research/probe1-p638-benchmark-report-integration",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "HCTT_N_ACTION_CONTRACT": "NOT_FROZEN",
+    "HCTT_N_STATUS": "BLOCKED",
+    "GROOT_G1_STATUS": "BLOCKED",
+    "final_holdout_accessed": false,
+    "real_datasets_evaluated": false,
+    "checkpoints_loaded_or_modified": false
+  },
+  "integration_status": {
+    "evaluate_hctt_bootstrap_wiring": "IMPLEMENTED_AND_SYNTHETICALLY_TESTED",
+    "redacted_report_schema_validation": "IMPLEMENTED_AND_SYNTHETICALLY_TESTED",
+    "stage4_experiment_manifest_spec": "TEMPLATE_SPECIFICATION_ONLY",
+    "evaluate_final_holdout_bootstrap_wiring": "BLOCKED_BY_HOLDOUT_LOCK",
+    "threshold_pass_claimed": false
+  },
+  "decisions": {
+    "D-01": "PENDING_HUMAN_SIGN_OFF",
+    "D-02": "PENDING_HUMAN_SIGN_OFF",
+    "D-03": "PENDING_HUMAN_SIGN_OFF",
+    "D-04": "PENDING_HUMAN_SIGN_OFF",
+    "D-05": "PENDING_HUMAN_SIGN_OFF",
+    "D-06": "PENDING_HUMAN_SIGN_OFF",
+    "D-07": "PENDING_HUMAN_SIGN_OFF"
+  }
+}

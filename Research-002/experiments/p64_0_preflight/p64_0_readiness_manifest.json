@@ -1,0 +1,64 @@
+{
+  "milestone": "P64.0",
+  "title": "World Model Research & Experimental Qualification Preflight",
+  "base_commit": "88023e60f36e84a31650c33b8fac44e1a5bcd64c",
+  "branch": "research/probe1-p640-preflight",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "HCTT_N_STATUS": "BLOCKED",
+    "HCTT_N_ACTION_CONTRACT": "NOT_FROZEN",
+    "GROOT_G1_STATUS": "BLOCKED",
+    "final_holdout_accessed": false,
+    "real_datasets_evaluated": false,
+    "checkpoints_modified": false
+  },
+  "tracks": {
+    "HCTT_256": {
+      "schema_and_evaluator_status": "IMPLEMENTED",
+      "compatible_non_holdout_episodes": 1500,
+      "stage3_peg_in_hole_full_h20_windows": 1000,
+      "stage3_prelift_full_h20_windows": 0,
+      "stage35_prelift_long_full_h20_windows": 6000,
+      "frozen_b1_to_b4_checkpoints_present": true,
+      "active_probe_two_phase_data_present": false,
+      "training_authorization": "BLOCKED"
+    },
+    "HCTT_N": {
+      "status": "BLOCKED",
+      "action_contract": "NOT_FROZEN",
+      "compatible_episodes": 0
+    },
+    "GROOT_G1": {
+      "status": "BLOCKED",
+      "local_h5_files": 0,
+      "tactile_sensor_arrays": false,
+      "wrist_force_torque": false
+    }
+  },
+  "recommended_sequence": {
+    "primary_direction": "Safe Active Probe Qualification (Novelty Gate Direction 1) on HCTT-256 23D/5D & 15D/6D interface",
+    "baseline_progression": [
+      "Static Physical Heuristic",
+      "Analytical RLS/Kalman Estimator",
+      "Supervised Linear Baseline (L)",
+      "Supervised MLP",
+      "Temporal TCN/GRU",
+      "Calibrated Uncertainty Model",
+      "HCTT-256 (only after simpler baselines establish a falsifiable gap)"
+    ],
+    "approval_status": "REQUIRES_HUMAN_APPROVAL"
+  },
+  "decisions": {
+    "D-01": "PENDING_HUMAN_SIGN_OFF",
+    "D-02": "PENDING_HUMAN_SIGN_OFF",
+    "D-03": "PENDING_HUMAN_SIGN_OFF",
+    "D-04": "PENDING_HUMAN_SIGN_OFF",
+    "D-05": "PENDING_HUMAN_SIGN_OFF",
+    "D-06": "PENDING_HUMAN_SIGN_OFF",
+    "D-07": "PENDING_HUMAN_SIGN_OFF",
+    "P64-DIR": "REQUIRES_HUMAN_APPROVAL"
+  }
+}

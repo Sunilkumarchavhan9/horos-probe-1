@@ -1,0 +1,35 @@
+{
+  "milestone": "P64.1",
+  "title": "Active Probe Simulator Implementation & Static Qualification",
+  "status": "IMPLEMENTED_STATICALLY_EXECUTION_BLOCKED",
+  "p64_0_1_registration_status": "PROPOSED_PENDING_HUMAN_APPROVAL",
+  "base_commit": "1b45c302c9be2735abbb621412346bc47fd60c03",
+  "branch": "research/probe1-p641-active-probe-simulator",
+  "implementation_module": "Research-002/src/world_model_vnext/active_probe_simulator.py",
+  "unit_test_module": "Research-002/tests/test_p64_1_active_probe_simulator.py",
+  "dataset_schema_version": "horos_active_probe_dataset_v1.0",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "HCTT_N_STATUS": "BLOCKED",
+    "GROOT_G1_STATUS": "BLOCKED",
+    "simulator_rollouts_executed": false,
+    "datasets_generated": false,
+    "models_trained": false,
+    "final_holdout_accessed": false
+  },
+  "decisions": {
+    "P64-DIR": "PENDING_HUMAN_SIGN_OFF",
+    "P64-REG": "PENDING_HUMAN_SIGN_OFF",
+    "P64-EXEC": "PENDING_HUMAN_SIGN_OFF",
+    "D-01": "PENDING_HUMAN_SIGN_OFF",
+    "D-02": "PENDING_HUMAN_SIGN_OFF",
+    "D-03": "PENDING_HUMAN_SIGN_OFF",
+    "D-04": "PENDING_HUMAN_SIGN_OFF",
+    "D-05": "PENDING_HUMAN_SIGN_OFF",
+    "D-06": "PENDING_HUMAN_SIGN_OFF",
+    "D-07": "PENDING_HUMAN_SIGN_OFF"
+  }
+}

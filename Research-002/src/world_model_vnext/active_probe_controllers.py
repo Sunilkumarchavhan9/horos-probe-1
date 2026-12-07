@@ -1,4 +1,4 @@
-"""P64.2 Simulator Adapter & Probe Controller Implementation for HOROS PROBE-1.
+"""P64.2 / P64.2.1 Simulator Adapter & Probe Controller Implementation for HOROS PROBE-1.
 
 Provides:
 1. Native friction-ramp adapter (`FrictionProfileAdapter`) evaluating
@@ -6,16 +6,21 @@ Provides:
    step `t`, logging effective friction per timestamp with reproducible
    provenance, and explicitly reporting that `CompliantPreLiftContactEnv`
    does not natively implement continuous friction ramps.
-2. Shared safety validation layer (`ProbeSafetyValidator`) enforcing verified
-   5D action bounds (`squeeze_mm in [-2.0, 2.0]`, `arm_dz_mm in [-2.0, 5.0]`),
-   normal force (`<= 20.0 N`), shear force (`<= 15.0 N`), observable slip
-   contamination (`max(|slip_vel|) >= 1e-4 m/s`), and controller stop-on-violation.
-3. Matched `P0PassiveHoldController` (`arm="P0"`) and
-   `P1SafeActiveProbeController` (`arm="P1"`) sharing a common contract,
-   observing only `0..t_dec`, emitting verified 5D actions, and producing
-   auditable action histories and deterministic config hashes.
-4. Provenance integration helper (`build_controller_event_record`) binding
-   controller arm, version, and config SHA-256 into `ActiveProbeEventRecord`.
+2. Unified typed observation interface (`ControllerObservation`,
+   `observation_from_env_dict`) mapping `CompliantPreLiftContactEnv._get_obs()`
+   dictionaries into validated `(23,)` state + `(4, 2)` `finger_ft` + timestamp
+   without inferring or zero-filling missing force measurements.
+3. Fail-closed safety validation layer (`ProbeSafetyValidator`,
+   `compute_finger_shear_magnitudes`) requiring mandatory `(4, 2)` tangential
+   force measurements, computing per-finger resultant shear magnitude
+   `sqrt(ft_x^2 + ft_z^2)`, enforcing `Fn <= 20.0 N`, `Ft <= 15.0 N`,
+   observable slip `< 1e-4 m/s`, verified 5D action bounds, and immediate
+   controller stop on any missing, invalid, or unsafe measurement.
+4. Matched `P0PassiveHoldController` (`arm="P0"`) and bounded, reversible
+   `P1SafeActiveProbeController` (`arm="P1"`) with paired loading/unloading
+   vertical perturbations that return to baseline without cumulative drift.
+5. Action-to-decision trace integrity verification in
+   `build_controller_event_record` preserving all P64.1.1 SHA-256 rules.
 
 This module is strictly non-executing: it performs no simulator `step()`
 rollouts, no dataset generation, and no model training.
@@ -27,7 +32,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import hashlib
 import json
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 
 from world_model_vnext.active_probe_simulator import (
@@ -44,15 +49,15 @@ from world_model_vnext.active_probe_simulator import (
     ContractViolationError,
     FrictionProfileSpec,
     FrozenDecisionRecord,
-    PhysicalConditionConfig,
     compute_active_probe_provenance_hash,
 )
 
-# Verified CompliantPreLiftContactEnv 5D action bounds (lines 382-399 of compliant_prelift_env.py)
+# Verified CompliantPreLiftContactEnv 5D action bounds (lines 415-416 of compliant_prelift_env.py)
 ACTION_SQUEEZE_MIN_MM = -2.0
 ACTION_SQUEEZE_MAX_MM = 2.0
 ACTION_ARM_DZ_MIN_MM = -2.0
 ACTION_ARM_DZ_MAX_MM = 5.0
+FINGER_FT_SHAPE = (4, 2)
 
 
 def _require_non_bool_int(value: Any, name: str, minimum: int = 0) -> int:
@@ -84,12 +89,7 @@ def _canonical_sha256(payload: Dict[str, Any]) -> str:
 
 
 def evaluate_friction_at_step(profile: FrictionProfileSpec, step_timestamp: int) -> float:
-    """Evaluates deterministic effective friction mu(t) for constant, step, or ramp profiles.
-
-    For `ramp` profiles:
-        alpha = clip((t - ramp_start) / (ramp_end - ramp_start), 0.0, 1.0)
-        mu(t) = mu_start + alpha * (mu_target - mu_start)
-    """
+    """Evaluates deterministic effective friction mu(t) for constant, step, or ramp profiles."""
     if not isinstance(profile, FrictionProfileSpec):
         raise ContractViolationError("profile must be a FrictionProfileSpec")
     t = _require_non_bool_int(step_timestamp, "step_timestamp", minimum=0)
@@ -97,7 +97,7 @@ def evaluate_friction_at_step(profile: FrictionProfileSpec, step_timestamp: int)
     if profile.profile_type == "constant":
         return float(profile.initial_mu)
     if profile.profile_type == "step":
-        transition = int(profile.transition_step)  # validated in FrictionProfileSpec.__post_init__
+        transition = int(profile.transition_step)
         return float(profile.initial_mu if t < transition else profile.target_mu)
     if profile.profile_type == "ramp":
         r_start = int(profile.ramp_start_step)
@@ -109,11 +109,7 @@ def evaluate_friction_at_step(profile: FrictionProfileSpec, step_timestamp: int)
 
 
 class FrictionProfileAdapter:
-    """Deterministic friction-ramp adapter with step-wise provenance logging.
-
-    Explicitly tracks whether `CompliantPreLiftContactEnv` natively supports the
-    configured profile (`requires_env_extension = not profile.env_native_supported`).
-    """
+    """Deterministic friction-ramp adapter with step-wise provenance logging."""
 
     ADAPTER_VERSION = "friction_profile_adapter_v1.0"
 
@@ -185,8 +181,133 @@ class FrictionProfileAdapter:
 
 
 # ---------------------------------------------------------------------------
-# 2. Safety Constraint Enforcement
+# 2. Unified Controller Observation Interface
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ControllerObservation:
+    """Typed observation carrying 23D state, 4x2 finger_ft, timestamp, and optional metadata."""
+
+    state: np.ndarray
+    finger_ft: np.ndarray
+    timestamp: int
+    metadata: Optional[Dict[str, Any]] = None
+
+    def __post_init__(self) -> None:
+        st = np.asarray(self.state, dtype=np.float32)
+        if st.shape != (COMPLIANT_PRELIFT_STATE_DIM,):
+            raise ContractViolationError(
+                f"ControllerObservation.state must have shape ({COMPLIANT_PRELIFT_STATE_DIM},), got {st.shape}"
+            )
+        if not np.all(np.isfinite(st)):
+            raise ContractViolationError("ControllerObservation.state contains NaN or Inf")
+
+        if self.finger_ft is None:
+            raise ContractViolationError("ControllerObservation.finger_ft is mandatory and cannot be None")
+        ft = np.asarray(self.finger_ft, dtype=np.float32)
+        if ft.shape != FINGER_FT_SHAPE:
+            raise ContractViolationError(
+                f"ControllerObservation.finger_ft must have shape {FINGER_FT_SHAPE}, got {ft.shape}"
+            )
+        if not np.all(np.isfinite(ft)):
+            raise ContractViolationError("ControllerObservation.finger_ft contains NaN or Inf")
+
+        ts = _require_non_bool_int(self.timestamp, "timestamp", minimum=0)
+        object.__setattr__(self, "state", st.copy())
+        object.__setattr__(self, "finger_ft", ft.copy())
+        object.__setattr__(self, "timestamp", ts)
+        if self.metadata is not None:
+            object.__setattr__(self, "metadata", dict(self.metadata))
+
+
+def _extract_required_array(
+    obs_dict: Mapping[str, Any],
+    key: str,
+    expected_shape: Tuple[int, ...],
+) -> np.ndarray:
+    if key not in obs_dict or obs_dict[key] is None:
+        raise ContractViolationError(f"Missing required observation key {key!r} (fail-closed)")
+    arr = np.asarray(obs_dict[key], dtype=np.float32)
+    if arr.shape != expected_shape:
+        raise ContractViolationError(
+            f"Observation key {key!r} must have shape {expected_shape}, got {arr.shape}"
+        )
+    if not np.all(np.isfinite(arr)):
+        raise ContractViolationError(f"Observation key {key!r} contains NaN or Inf")
+    return arr
+
+
+def observation_from_env_dict(
+    obs_dict: Mapping[str, Any],
+    timestamp: int,
+    *,
+    source: str = "CompliantPreLiftContactEnv",
+) -> ControllerObservation:
+    """Converts a CompliantPreLiftContactEnv._get_obs() dictionary into ControllerObservation.
+
+    Never infers or zero-fills unavailable force measurements.
+    """
+    if not isinstance(obs_dict, Mapping):
+        raise ContractViolationError(f"obs_dict must be a mapping, got {type(obs_dict).__name__}")
+
+    ts = _require_non_bool_int(timestamp, "timestamp", minimum=0)
+    finger_pos = _extract_required_array(obs_dict, "finger_pos", (4, 3))
+    finger_fn = _extract_required_array(obs_dict, "finger_fn", (4,))
+    finger_ft = _extract_required_array(obs_dict, "finger_ft", FINGER_FT_SHAPE)
+    delta_dot_t = _extract_required_array(obs_dict, "delta_dot_t", (4,))
+    obj_pos = _extract_required_array(obs_dict, "obj_pos", (3,))
+
+    state_23 = np.concatenate(
+        [
+            finger_pos.reshape(12),
+            finger_fn.reshape(4),
+            delta_dot_t.reshape(4),
+            obj_pos.reshape(3),
+        ],
+        axis=0,
+    ).astype(np.float32)
+
+    metadata: Dict[str, Any] = {"source": str(source)}
+    for opt_key in ("obj_vel", "a_z", "dt_ms", "gamma"):
+        if opt_key in obs_dict and obs_dict[opt_key] is not None:
+            val = obs_dict[opt_key]
+            if isinstance(val, np.ndarray):
+                if not np.all(np.isfinite(val)):
+                    raise ContractViolationError(f"Optional observation key {opt_key!r} contains NaN or Inf")
+                metadata[opt_key] = val.copy()
+            elif isinstance(val, (int, float, np.number)) and not isinstance(val, bool):
+                if not np.isfinite(float(val)):
+                    raise ContractViolationError(f"Optional observation key {opt_key!r} is non-finite")
+                metadata[opt_key] = float(val)
+            else:
+                metadata[opt_key] = val
+
+    return ControllerObservation(
+        state=state_23,
+        finger_ft=finger_ft,
+        timestamp=ts,
+        metadata=metadata,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. Fail-Closed Safety Constraint Enforcement
+# ---------------------------------------------------------------------------
+
+
+def compute_finger_shear_magnitudes(finger_ft: Any) -> np.ndarray:
+    """Computes per-finger resultant tangential force magnitude ||[ft_x, ft_z]||_2 from (4, 2) array."""
+    if finger_ft is None:
+        raise ContractViolationError("Shear-force measurement finger_ft is mandatory and cannot be None")
+    ft_arr = np.asarray(finger_ft, dtype=np.float64)
+    if ft_arr.shape != FINGER_FT_SHAPE:
+        raise ContractViolationError(
+            f"finger_ft must have shape {FINGER_FT_SHAPE}, got {ft_arr.shape}"
+        )
+    if not np.all(np.isfinite(ft_arr)):
+        raise ContractViolationError("finger_ft contains NaN or Inf")
+    return np.linalg.norm(ft_arr, axis=1)
 
 
 @dataclass(frozen=True)
@@ -195,12 +316,13 @@ class SafetyCheckResult:
     probe_contaminated: bool
     max_normal_force_n: float
     max_shear_force_n: float
+    per_finger_shear_n: Tuple[float, float, float, float]
     max_slip_vel_mps: float
     violation_reason: Optional[str]
 
 
 class ProbeSafetyValidator:
-    """Enforces P64.2 force, slip-contamination, and 5D action-contract limits."""
+    """Enforces P64.2.1 fail-closed force, slip-contamination, and 5D action-contract limits."""
 
     def __init__(
         self,
@@ -239,9 +361,9 @@ class ProbeSafetyValidator:
     def check_state_safety(
         self,
         state: np.ndarray,
-        finger_shear_forces_n: Optional[Sequence[float]] = None,
+        finger_ft: Any,
     ) -> SafetyCheckResult:
-        """Evaluates normal force, shear force, and slip contamination on a 23D state."""
+        """Evaluates normal force, mandatory 4x2 shear force magnitude, and slip contamination."""
         st = np.asarray(state, dtype=np.float64)
         if st.shape != (COMPLIANT_PRELIFT_STATE_DIM,):
             raise ContractViolationError(
@@ -253,13 +375,10 @@ class ProbeSafetyValidator:
         fn_vals = st[NORMAL_FORCE_STATE_SLICE]
         max_fn = float(np.max(np.abs(fn_vals)))
 
-        if finger_shear_forces_n is not None:
-            ft_arr = np.asarray(finger_shear_forces_n, dtype=np.float64)
-            if ft_arr.ndim != 1 or ft_arr.size == 0 or not np.all(np.isfinite(ft_arr)):
-                raise ContractViolationError("finger_shear_forces_n must be a finite non-empty 1D sequence")
-            max_ft = float(np.max(np.abs(ft_arr)))
-        else:
-            max_ft = 0.0
+        # Fail-closed: finger_ft must be present, shape (4, 2), and finite.
+        shear_mags = compute_finger_shear_magnitudes(finger_ft)
+        max_ft = float(np.max(shear_mags))
+        per_finger_shear = tuple(float(x) for x in shear_mags.tolist())
 
         max_slip = float(np.max(np.abs(st[SLIP_STATE_SLICE])))
         contaminated = max_slip >= self.slip_threshold_mps
@@ -280,13 +399,14 @@ class ProbeSafetyValidator:
             probe_contaminated=contaminated,
             max_normal_force_n=max_fn,
             max_shear_force_n=max_ft,
+            per_finger_shear_n=per_finger_shear,  # type: ignore[arg-type]
             max_slip_vel_mps=max_slip,
             violation_reason=reason,
         )
 
 
 # ---------------------------------------------------------------------------
-# 3. Shared Controller Contract & P0 / P1 Controllers
+# 4. Shared Controller Contract & P0 / P1 Controllers
 # ---------------------------------------------------------------------------
 
 
@@ -330,7 +450,7 @@ class P0PassiveHoldConfig:
 @dataclass(frozen=True)
 class P1SafeActiveProbeConfig:
     arm_id: str = "P1"
-    controller_version: str = "p1_safe_active_probe_v1.0"
+    controller_version: str = "p1_safe_active_probe_v2.0"
     squeeze_amplitude_mm: float = 0.25
     vertical_micro_lift_mm: float = 0.10
     probe_period_steps: int = 8
@@ -344,7 +464,11 @@ class P1SafeActiveProbeConfig:
             raise ContractViolationError(f"P1SafeActiveProbeConfig requires arm_id='P1', got {self.arm_id!r}")
         sq = _require_finite_float(self.squeeze_amplitude_mm, "squeeze_amplitude_mm")
         dz = _require_finite_float(self.vertical_micro_lift_mm, "vertical_micro_lift_mm")
-        _require_non_bool_int(self.probe_period_steps, "probe_period_steps", minimum=2)
+        period = _require_non_bool_int(self.probe_period_steps, "probe_period_steps", minimum=2)
+        if period % 2 != 0:
+            raise ContractViolationError(
+                f"probe_period_steps must be an even integer >= 2 for paired load/unload symmetry, got {period}"
+            )
         sn = _require_finite_float(self.soft_normal_margin_n, "soft_normal_margin_n")
         ss = _require_finite_float(self.soft_shear_margin_n, "soft_shear_margin_n")
         mn = _require_finite_float(self.max_normal_force_n, "max_normal_force_n")
@@ -413,26 +537,102 @@ class BaseProbeController(ABC):
     ) -> np.ndarray:
         """Deterministically computes a candidate 5D action from current pre-decision state."""
 
-    def select_action(
+    def _halt(self, reason: str) -> None:
+        self.stopped = True
+        self.halt_reason = reason
+
+    def select_action_from_observation(
         self,
-        observation_history: np.ndarray,
-        observation_timestamps: Sequence[int],
+        observations: Union[ControllerObservation, Sequence[ControllerObservation]],
         decision_timestamp: int,
-        finger_shear_forces_n: Optional[Sequence[float]] = None,
     ) -> np.ndarray:
-        """Selects and validates a 5D action using strictly `0..t_dec` observations."""
+        """Selects and validates a 5D action from typed ControllerObservation(s) in `0..t_dec`."""
         if self.stopped:
             raise ContractViolationError(
                 f"Controller {self.arm_id} is stopped and cannot emit further actions: {self.halt_reason}"
             )
 
         t_dec = _require_non_bool_int(decision_timestamp, "decision_timestamp", minimum=0)
+        obs_seq = [observations] if isinstance(observations, ControllerObservation) else list(observations)
+        if not obs_seq:
+            self._halt("Empty observation sequence")
+            raise ContractViolationError("observations cannot be empty")
+
+        parsed_ts: List[int] = []
+        for idx, item in enumerate(obs_seq):
+            if not isinstance(item, ControllerObservation):
+                self._halt(f"Invalid observation object at index {idx}")
+                raise ContractViolationError(
+                    f"observations[{idx}] must be a ControllerObservation, got {type(item).__name__}"
+                )
+            ts = item.timestamp
+            if parsed_ts and ts <= parsed_ts[-1]:
+                self._halt(f"Non-monotonic observation timestamp {ts} <= {parsed_ts[-1]}")
+                raise ContractViolationError(
+                    f"observation timestamps must be strictly increasing, got {ts} after {parsed_ts[-1]}"
+                )
+            if ts > t_dec:
+                self._halt(f"Future observation leakage: timestamp {ts} > decision_timestamp {t_dec}")
+                raise ContractViolationError(
+                    f"Future observation leakage: observation timestamp {ts} > decision_timestamp {t_dec}"
+                )
+            parsed_ts.append(ts)
+
+        latest = obs_seq[-1]
+        return self._validate_and_emit(
+            latest_state=latest.state,
+            current_ts=latest.timestamp,
+            finger_ft=latest.finger_ft,
+        )
+
+    def select_action(
+        self,
+        observation_history: Any,
+        observation_timestamps: Optional[Sequence[int]] = None,
+        decision_timestamp: Optional[int] = None,
+        finger_ft: Any = None,
+    ) -> np.ndarray:
+        """Unified action selection supporting ControllerObservation(s) or raw arrays + mandatory finger_ft.
+
+        Fail-closed: missing or invalid shear-force measurements immediately stop the controller
+        and raise ContractViolationError.
+        """
+        if isinstance(observation_history, ControllerObservation) or (
+            isinstance(observation_history, Sequence)
+            and not isinstance(observation_history, np.ndarray)
+            and len(observation_history) > 0
+            and isinstance(observation_history[0], ControllerObservation)
+        ):
+            t_dec_arg = (
+                observation_timestamps
+                if isinstance(observation_timestamps, (int, np.integer)) and not isinstance(observation_timestamps, bool)
+                else decision_timestamp
+            )
+            if t_dec_arg is None:
+                self._halt("decision_timestamp is required")
+                raise ContractViolationError("decision_timestamp is required")
+            return self.select_action_from_observation(observation_history, int(t_dec_arg))
+
+        if self.stopped:
+            raise ContractViolationError(
+                f"Controller {self.arm_id} is stopped and cannot emit further actions: {self.halt_reason}"
+            )
+        if decision_timestamp is None:
+            self._halt("decision_timestamp is required")
+            raise ContractViolationError("decision_timestamp is required")
+        if observation_timestamps is None:
+            self._halt("observation_timestamps is required")
+            raise ContractViolationError("observation_timestamps is required")
+
+        t_dec = _require_non_bool_int(decision_timestamp, "decision_timestamp", minimum=0)
         obs = np.asarray(observation_history, dtype=np.float32)
         if obs.ndim != 2 or obs.shape[0] == 0 or obs.shape[1] != COMPLIANT_PRELIFT_STATE_DIM:
+            self._halt(f"Invalid observation_history shape {obs.shape}")
             raise ContractViolationError(
                 f"observation_history must have shape (T, {COMPLIANT_PRELIFT_STATE_DIM}) with T >= 1, got {obs.shape}"
             )
         if len(observation_timestamps) != obs.shape[0]:
+            self._halt("observation_timestamps length mismatch")
             raise ContractViolationError(
                 f"observation_timestamps length ({len(observation_timestamps)}) != obs steps ({obs.shape[0]})"
             )
@@ -441,30 +641,47 @@ class BaseProbeController(ABC):
         for idx, raw_ts in enumerate(observation_timestamps):
             ts = _require_non_bool_int(raw_ts, f"observation_timestamps[{idx}]", minimum=0)
             if parsed_ts and ts <= parsed_ts[-1]:
+                self._halt(f"Non-monotonic observation timestamp {ts} <= {parsed_ts[-1]}")
                 raise ContractViolationError(
                     f"observation_timestamps must be strictly increasing, got {ts} after {parsed_ts[-1]}"
                 )
             if ts > t_dec:
+                self._halt(f"Future observation leakage: {ts} > {t_dec}")
                 raise ContractViolationError(
                     f"Future observation leakage: observation timestamp {ts} > decision_timestamp {t_dec}"
                 )
             parsed_ts.append(ts)
 
-        current_ts = parsed_ts[-1]
-        if self._action_history and current_ts <= self._action_history[-1].step_timestamp:
-            raise ContractViolationError(
-                f"Non-monotonic controller step {current_ts} <= previous {self._action_history[-1].step_timestamp}"
-            )
+        return self._validate_and_emit(
+            latest_state=obs[-1],
+            current_ts=parsed_ts[-1],
+            finger_ft=finger_ft,
+        )
 
-        latest_state = obs[-1]
-        safety = self.safety_validator.check_state_safety(latest_state, finger_shear_forces_n)
+    def _validate_and_emit(
+        self,
+        *,
+        latest_state: np.ndarray,
+        current_ts: int,
+        finger_ft: Any,
+    ) -> np.ndarray:
+        if self._action_history and current_ts <= self._action_history[-1].step_timestamp:
+            reason = f"Non-monotonic controller step {current_ts} <= previous {self._action_history[-1].step_timestamp}"
+            self._halt(reason)
+            raise ContractViolationError(reason)
+
+        try:
+            safety = self.safety_validator.check_state_safety(latest_state, finger_ft)
+        except ContractViolationError as exc:
+            self._halt(str(exc))
+            raise
+
         if safety.probe_contaminated:
             self.probe_contaminated = True
             if self.first_slip_timestamp is None:
                 self.first_slip_timestamp = current_ts
         if not safety.safe:
-            self.stopped = True
-            self.halt_reason = safety.violation_reason
+            self._halt(str(safety.violation_reason))
             raise ContractViolationError(f"Controller {self.arm_id} halted: {safety.violation_reason}")
 
         raw_action = self._compute_raw_action(latest_state, current_ts, safety)
@@ -504,16 +721,15 @@ class P0PassiveHoldController(BaseProbeController):
         current_timestamp: int,
         safety: SafetyCheckResult,
     ) -> np.ndarray:
-        # Verified 5D semantics in CompliantPreLiftContactEnv.step():
-        # action[:4] = 0.0 holds radial finger indentation; action[4] = 0.0 commands zero vertical lift.
         return np.zeros(COMPLIANT_PRELIFT_ACTION_DIM, dtype=np.float32)
 
 
 class P1SafeActiveProbeController(BaseProbeController):
-    """P1 active controller: deterministic sub-threshold squeeze & micro-shear probing."""
+    """P1 active controller: deterministic, bounded, reversible squeeze & paired vertical probing."""
 
     def __init__(self, config: Optional[P1SafeActiveProbeConfig] = None) -> None:
         self.config = config or P1SafeActiveProbeConfig()
+        self._cumulative_vertical_cmd_mm: float = 0.0
         super().__init__(
             arm_id=self.config.arm_id,
             controller_version=self.config.controller_version,
@@ -524,13 +740,20 @@ class P1SafeActiveProbeController(BaseProbeController):
             ),
         )
 
+    @property
+    def cumulative_vertical_command_mm(self) -> float:
+        return float(self._cumulative_vertical_cmd_mm)
+
     def _compute_raw_action(
         self,
         latest_state: np.ndarray,
         current_timestamp: int,
         safety: SafetyCheckResult,
     ) -> np.ndarray:
-        phase = float(current_timestamp % self.config.probe_period_steps) / float(self.config.probe_period_steps)
+        period = self.config.probe_period_steps
+        half_period = period // 2
+        phase_idx = current_timestamp % period
+        phase = float(phase_idx) / float(period)
         sq_wave = float(np.sin(2.0 * np.pi * phase))
 
         # Attenuate squeeze when approaching soft normal-force margin so Fn stays safely <= 20 N.
@@ -539,25 +762,92 @@ class P1SafeActiveProbeController(BaseProbeController):
         else:
             squeeze_delta = float(self.config.squeeze_amplitude_mm * sq_wave)
 
-        # Apply small sub-threshold vertical micro-perturbation only while shear force is well below limit.
-        half_period = self.config.probe_period_steps // 2
-        if safety.max_shear_force_n < self.config.soft_shear_margin_n and (
-            current_timestamp % self.config.probe_period_steps
-        ) < half_period:
-            arm_dz = float(self.config.vertical_micro_lift_mm)
+        # Paired loading and unloading vertical perturbations bounded by vertical_micro_lift_mm.
+        step_dz = float(self.config.vertical_micro_lift_mm) / float(half_period)
+        if phase_idx < half_period:
+            if safety.max_shear_force_n < self.config.soft_shear_margin_n:
+                remaining_headroom = max(0.0, float(self.config.vertical_micro_lift_mm) - self._cumulative_vertical_cmd_mm)
+                arm_dz = float(min(step_dz, remaining_headroom))
+            else:
+                arm_dz = 0.0
         else:
-            arm_dz = 0.0
+            arm_dz = -float(min(step_dz, max(0.0, self._cumulative_vertical_cmd_mm)))
 
-        action = np.array(
+        self._cumulative_vertical_cmd_mm = float(self._cumulative_vertical_cmd_mm + arm_dz)
+        return np.array(
             [squeeze_delta, squeeze_delta, squeeze_delta, squeeze_delta, arm_dz],
             dtype=np.float32,
         )
-        return action
 
 
 # ---------------------------------------------------------------------------
-# 4. Provenance Integration
+# 5. Action Trace & Provenance Integrity
 # ---------------------------------------------------------------------------
+
+
+def compute_action_trace_sha256(action_history: Sequence[ControllerActionRecord]) -> str:
+    """Computes canonical SHA-256 digest over a controller's action history."""
+    rows = [
+        {
+            "step_timestamp": int(rec.step_timestamp),
+            "arm_id": str(rec.arm_id),
+            "action": [round(float(x), 7) for x in rec.action],
+            "probe_contaminated": bool(rec.probe_contaminated),
+        }
+        for rec in action_history
+    ]
+    return _canonical_sha256({"action_history": rows})
+
+
+def verify_controller_decision_trace(
+    *,
+    controller: BaseProbeController,
+    decision_record: FrozenDecisionRecord,
+) -> None:
+    """Verifies controller action_history and FrozenDecisionRecord describe the exact same trace."""
+    if not isinstance(controller, BaseProbeController):
+        raise ContractViolationError("controller must be a BaseProbeController")
+    if not isinstance(decision_record, FrozenDecisionRecord):
+        raise ContractViolationError("decision_record must be a FrozenDecisionRecord")
+    if not decision_record.verify_integrity():
+        raise ContractViolationError("FrozenDecisionRecord integrity verification failed")
+
+    if decision_record.arm_id != controller.arm_id:
+        raise ContractViolationError(
+            f"Arm mismatch: decision_record.arm_id={decision_record.arm_id!r} != controller.arm_id={controller.arm_id!r}"
+        )
+    if decision_record.config_hash != controller.config_sha256:
+        raise ContractViolationError(
+            "Config hash mismatch between decision_record.config_hash and controller.config_sha256"
+        )
+
+    history = controller.action_history
+    if len(history) == 0:
+        raise ContractViolationError("Controller action_history cannot be empty when building event record")
+
+    ctrl_ts = tuple(int(rec.step_timestamp) for rec in history)
+    if ctrl_ts != decision_record.action_timestamps:
+        raise ContractViolationError(
+            f"Action timestamp mismatch: controller={ctrl_ts} != decision_record={decision_record.action_timestamps}"
+        )
+    if max(ctrl_ts) > decision_record.decision_timestamp:
+        raise ContractViolationError(
+            f"Post-decision action detected: max action timestamp {max(ctrl_ts)} > decision_timestamp {decision_record.decision_timestamp}"
+        )
+    if max(decision_record.observation_timestamps) > decision_record.decision_timestamp:
+        raise ContractViolationError(
+            "Future observation detected in decision_record.observation_timestamps"
+        )
+
+    ctrl_actions = np.asarray([rec.action for rec in history], dtype=np.float32)
+    if ctrl_actions.shape != decision_record.action_history.shape:
+        raise ContractViolationError(
+            f"Action dimension mismatch: controller={ctrl_actions.shape} != decision_record={decision_record.action_history.shape}"
+        )
+    if not np.allclose(ctrl_actions, decision_record.action_history, atol=1e-6, rtol=0.0):
+        raise ContractViolationError(
+            "Action value mismatch between controller.action_history and decision_record.action_history"
+        )
 
 
 def build_controller_event_record(
@@ -571,21 +861,12 @@ def build_controller_event_record(
     simulator_version: str,
     split: str,
 ) -> ActiveProbeEventRecord:
-    """Builds a provenance-verified ActiveProbeEventRecord bound to controller metadata."""
-    if not isinstance(decision_record, FrozenDecisionRecord):
-        raise ContractViolationError("decision_record must be a FrozenDecisionRecord")
+    """Builds a provenance-verified ActiveProbeEventRecord with full action-trace verification."""
     if not isinstance(challenge_outcome_record, ChallengeOutcomeRecord):
         raise ContractViolationError("challenge_outcome_record must be a ChallengeOutcomeRecord")
-    if not isinstance(controller, BaseProbeController):
-        raise ContractViolationError("controller must be a BaseProbeController")
-    if decision_record.arm_id != controller.arm_id:
-        raise ContractViolationError(
-            f"Arm mismatch: decision_record.arm_id={decision_record.arm_id!r} != controller.arm_id={controller.arm_id!r}"
-        )
-    if decision_record.config_hash != controller.config_sha256:
-        raise ContractViolationError(
-            "Config hash mismatch between decision_record.config_hash and controller.config_sha256"
-        )
+
+    verify_controller_decision_trace(controller=controller, decision_record=decision_record)
+
     if challenge_outcome_record.episode_id != decision_record.episode_id:
         raise ContractViolationError("challenge_outcome_record.episode_id != decision_record.episode_id")
 

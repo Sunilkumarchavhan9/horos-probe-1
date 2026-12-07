@@ -235,6 +235,35 @@ class HCTTTemporalDataset:
 
     def _load_episodes(self) -> None:
         seen_ids: Set[str] = set()
+        if self.allowed_sample_ids is not None:
+            # Strict allowlisted loading: resolve only {sample_id}.npz without scanning/opening
+            # calibration or test archives.
+            for sid in sorted(self.allowed_sample_ids):
+                matched_paths = [t_dir / f"{sid}.npz" for t_dir in self.training_dirs if (t_dir / f"{sid}.npz").is_file()]
+                if not matched_paths:
+                    raise ContractViolationError(
+                        f"Allowlisted sample_id '{sid}' could not be mapped to '{sid}.npz' in {self.training_dirs}"
+                    )
+                if len(matched_paths) > 1:
+                    raise ContractViolationError(
+                        f"Duplicate sample_id '{sid}' across {self.training_dirs}"
+                    )
+                rec = load_clean_training_episode(matched_paths[0])
+                if rec.sample_id != sid:
+                    raise ContractViolationError(
+                        f"Archive {matched_paths[0].name} sample_id '{rec.sample_id}' != expected '{sid}'"
+                    )
+                if rec.sample_id in seen_ids:
+                    raise ContractViolationError(f"Duplicate sample_id '{rec.sample_id}' across {self.training_dirs}")
+                seen_ids.add(rec.sample_id)
+
+                if self.task_filter is not None and rec.task != self.task_filter:
+                    continue
+                ep_idx = len(self.episodes)
+                self.episodes.append(rec)
+                self.sample_id_to_episode_idx[rec.sample_id] = ep_idx
+            return
+
         for t_dir in self.training_dirs:
             npz_paths = sorted(t_dir.glob("*.npz"))
             for path in npz_paths:
@@ -245,19 +274,10 @@ class HCTTTemporalDataset:
 
                 if self.task_filter is not None and rec.task != self.task_filter:
                     continue
-                if self.allowed_sample_ids is not None and rec.sample_id not in self.allowed_sample_ids:
-                    continue
 
                 ep_idx = len(self.episodes)
                 self.episodes.append(rec)
                 self.sample_id_to_episode_idx[rec.sample_id] = ep_idx
-
-        if self.allowed_sample_ids is not None:
-            missing = self.allowed_sample_ids - set(self.sample_id_to_episode_idx.keys())
-            if missing and self.task_filter is None:
-                raise ContractViolationError(
-                    f"Split requested {len(missing)} sample_ids absent from {self.training_dirs}: {sorted(missing)[:5]}"
-                )
 
     def _build_window_index(self) -> None:
         self.windows = []

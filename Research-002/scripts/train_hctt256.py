@@ -1,0 +1,70 @@
+"""Reproducible CLI launcher for HCTT-256 first world model training.
+
+Supports `--preflight-only` for read-only verification under `TRAINING_PERMITTED=0`.
+Actual training refuses to run unless human authorization has unlocked
+`TRAINING_PERMITTED=1` and `EXECUTION_AUTHORIZED=1`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SRC_DIR = REPO_ROOT / "Research-002" / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from world_model_vnext.trainer import HCTTExperimentTrainer, HCTTTrainingConfig  # noqa: E402
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="HOROS PROBE-1 HCTT-256 Training Launcher")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=REPO_ROOT / "Research-002" / "experiments" / "hctt256_first_training" / "hctt256_training_config.json",
+        help="Path to pinned HCTTTrainingConfig JSON.",
+    )
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        default=None,
+        help="Optional checkpoint path to resume training from.",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default=None,
+        choices=("auto", "cpu", "cuda"),
+        help="Override compute device.",
+    )
+    parser.add_argument(
+        "--preflight-only",
+        action="store_true",
+        help="Run read-only dataset, fingerprint, and no-grad forward verification without gradient updates.",
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    cfg = HCTTTrainingConfig.from_json(args.config)
+    if args.device is not None:
+        cfg = HCTTTrainingConfig(**{**cfg.to_dict(), "device": args.device})
+
+    trainer = HCTTExperimentTrainer(train_config=cfg, repo_root=REPO_ROOT)
+    if args.preflight_only:
+        summary = trainer.preflight_verify()
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    report = trainer.train(resume_from=args.resume)
+    print(json.dumps({"experiment_id": report["experiment_id"], "best_val_loss": report["best_val_loss"]}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

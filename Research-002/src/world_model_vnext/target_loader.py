@@ -14,7 +14,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import torch
@@ -61,6 +61,7 @@ class AuditTargetLoader:
         self,
         production_root: Path | str | Sequence[Path | str],
         audit_salt: Optional[bytes] = None,
+        allowed_sample_ids: Optional[Iterable[str]] = None,
     ):
         if isinstance(production_root, (str, Path)):
             roots = [Path(production_root)]
@@ -72,6 +73,16 @@ class AuditTargetLoader:
         self.production_roots: List[Path] = roots
         self.production_root: Path = roots[0]
         self.audit_salt = audit_salt
+        self.allowed_sample_ids: Optional[Set[str]] = (
+            set(str(s) for s in allowed_sample_ids) if allowed_sample_ids is not None else None
+        )
+        if self.allowed_sample_ids is not None:
+            for sid in self.allowed_sample_ids:
+                if is_compromised_holdout_sample_id(sid):
+                    raise CompromisedHoldoutError(
+                        f"allowed_sample_ids contains quarantined sample ID '{sid}' from "
+                        f"dataset '{COMPROMISED_HOLDOUT_ID}' (status: {COMPROMISED_HOLDOUT_STATUS})."
+                    )
         self.audit_manifests: List[Dict[str, Any]] = []
         self.targets_by_sample_id: Dict[str, AuditEpisodeTargets] = {}
         self.mode_histogram: Dict[int, int] = {m: 0 for m in SUPPORTED_OPERATIONAL_MODE_IDS}
@@ -84,6 +95,13 @@ class AuditTargetLoader:
 
         for root in self.production_roots:
             self._load_and_verify_root(root, seen_sample_ids, seen_seeds, seen_canon_ids)
+
+        if self.allowed_sample_ids is not None:
+            missing = self.allowed_sample_ids - set(self.targets_by_sample_id.keys())
+            if missing:
+                raise ContractViolationError(
+                    f"Allowlisted sample_ids missing from audit manifest: {sorted(missing)[:5]}"
+                )
 
     def assert_evaluation_eligible(self) -> None:
         """Asserts that targets are eligible for evaluation (not quarantined/compromised)."""
@@ -171,6 +189,10 @@ class AuditTargetLoader:
                     raise ContractViolationError(
                         f"HMAC verification failed for {cid}: expected {recomputed_sid}, found {sid}"
                     )
+
+            # Strict holdout isolation: never open or parse privileged files outside allowlist.
+            if self.allowed_sample_ids is not None and sid not in self.allowed_sample_ids:
+                continue
 
             priv_path = audit_dir / f"{cid}.privileged.json"
             if not priv_path.is_file():

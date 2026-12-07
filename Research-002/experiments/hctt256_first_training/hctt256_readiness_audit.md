@@ -32,8 +32,12 @@
 
 ## 3. Blockers Found & Fixes Implemented
 
-- **Blocker 1 (Missing reproducible training orchestrator):** Added `Research-002/src/world_model_vnext/trainer.py` (`HCTTTrainingConfig`, `HCTTExperimentTrainer`, deterministic multi-task batch interleaving, AdamW + LinearLR warmup + CosineAnnealingLR, grad clipping `1.0`, full checkpoint save/resume, split SHA-256 verification, and fail-closed governance gate) and `Research-002/scripts/train_hctt256.py`.
-- **Compute Note:** Local Python is `torch 2.13.0+cpu` (`cuda_available=False`). `HCTTExperimentTrainer` supports `--device auto|cpu|cuda`.
+- **Blocker 1 (Missing reproducible training orchestrator):** Added `Research-002/src/world_model_vnext/trainer.py` (`HCTTTrainingConfig`, `HCTTExperimentTrainer`, deterministic multi-task batch interleaving, AdamW + LinearLR warmup + CosineAnnealingLR, grad clipping `1.0`, full checkpoint save/resume with split/config SHA-256 + RNG verification, best-checkpoint restoration prior to final validation eval, validation-only B1–B4 baseline comparison, and fail-closed governance gate) and `Research-002/scripts/train_hctt256.py`.
+- **Blocker 2 (Holdout data isolation in dataset & target loaders):** Hardened `HCTTTemporalDataset._load_episodes()` and `AuditTargetLoader` with strict `allowed_sample_ids` allowlisting so calibration and test `.npz` and `.privileged.json` files are never opened during train/val runs.
+- **Compute Estimates (Unmeasured / Analytical):**
+  - At `batch_size=32`, `7,000` `compliant_prelift` windows yield `ceil(7000 / 32) = 219` batches and `10,500` `peg_in_hole` windows yield `ceil(10500 / 32) = 329` batches = **`548` batches/epoch** (validation: `ceil(1000/32) + ceil(1500/32) = 32 + 47 = 79` batches/epoch). *(Note: `1,095` in the earlier note corresponded to `batch_size=16`: `438 + 657`.)*
+  - Local Python is `torch 2.13.0+cpu` (`cuda_available=False`). Peak GPU VRAM at `batch_size=32` is estimated (unmeasured) at `< 1.5 GB`; exact GPU wall-clock has not been benchmarked on CUDA hardware.
+- **Governance Scoping:** `runner.py` and `trainer.py` gate gradient updates on both `TRAINING_PERMITTED == 1` and `EXECUTION_AUTHORIZED == 1`. Separate human sign-off is required to authorize offline Stage 3 HCTT-256 training while keeping `NEW_HOLDOUT_GENERATION = NOT_AUTHORIZED`, `FINAL_HOLDOUT_EVALUATION = BLOCKED`, and active probing disabled.
 
 ## 4. Launch Command (After Human Authorization)
 

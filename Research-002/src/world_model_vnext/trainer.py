@@ -7,12 +7,15 @@ Preserves the authoritative Stage 3.4 / P64 governance barrier:
 Provides:
 - Pinned training configuration (`HCTTTrainingConfig`) with deterministic seeds,
   AdamW + warmup + CosineAnnealingLR hyperparameters, and dataset split fingerprints.
+- Strict allowlisted data and privileged-target loading (train + val ONLY;
+  calibration and test files are never opened).
 - Deterministic multi-task interleaved batching across `compliant_prelift` and
-  `peg_in_hole` without leaking privileged audit targets into model inputs.
-- Full checkpoint save/resume (model, optimizer, scheduler, epoch, step, RNG,
-  and split fingerprints).
-- Read-only `preflight_verify()` mode (zero gradient updates) and fail-closed
-  `train()` gated on explicit human authorization.
+  `peg_in_hole`.
+- Full checkpoint save/resume with split + config SHA-256 verification and
+  Python/NumPy/Torch CPU/CUDA RNG state restoration.
+- Best-checkpoint restoration prior to final validation evaluation (`best.pt`
+  evaluated while `last.pt` is preserved for recovery).
+- Validation-only B1-B4 baseline comparison with explicit compatibility reporting.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import hashlib
 import json
 from pathlib import Path
 import random
+import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -52,6 +56,18 @@ EXPECTED_STAGE3_SPLIT_SHA256: Dict[str, str] = {
 def compute_split_sha256(sample_ids: Sequence[str]) -> str:
     payload = json.dumps(sorted(str(s) for s in sample_ids)).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+def compute_config_sha256(
+    train_config: "HCTTTrainingConfig",
+    arch_config: HCTTArchitectureConfig,
+) -> str:
+    payload = {
+        "train_config": train_config.to_dict(),
+        "arch_config": asdict(arch_config),
+    }
+    serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(serialized).hexdigest()
 
 
 def set_deterministic_seed(seed: int) -> None:
@@ -112,7 +128,6 @@ class HCTTTrainingConfig:
     @classmethod
     def from_json(cls, path: Path | str) -> "HCTTTrainingConfig":
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        # Ignore governance/metadata keys if present in wrapper manifest
         valid_fields = set(cls.__dataclass_fields__.keys())
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
         return cls(**filtered)
@@ -148,6 +163,61 @@ def _move_dict_tensors(payload: Dict[str, Any], device: torch.device) -> Dict[st
     }
 
 
+def evaluate_b1_b4_validation(
+    *,
+    val_ds: HCTTTemporalDataset,
+    audit_loader: AuditTargetLoader,
+    checkpoint_root: Path | str,
+    condition: str = "M0_passive",
+    batch_size: int = 64,
+) -> Dict[str, Any]:
+    """Evaluates frozen Phase 3.4 B1-B3 baselines on Stage 3 validation split ONLY.
+
+    Explicitly documents B1-B4 compatibility limitations without fabricating unsupported metrics.
+    """
+    ckpt_root = Path(checkpoint_root)
+    research_root = ckpt_root.parents[1] if ckpt_root.name == "phase3_4" else None
+    if research_root is not None and str(research_root) not in sys.path:
+        sys.path.insert(0, str(research_root))
+
+    from integrated.model_training_runner import load_hybrid_checkpoint  # noqa: WPS433
+
+    evaluator = HCTTReadOnlyEvaluator(audit_loader)
+    results: Dict[str, Any] = {}
+    for task in ("compliant_prelift", "peg_in_hole"):
+        task_res: Dict[str, Any] = {}
+        for arch_name, fname in (
+            ("B1", "b1_deterministic.pt"),
+            ("B2", "b2_probabilistic.pt"),
+            ("B3", "b3_ensemble.pt"),
+        ):
+            ckpt_path = ckpt_root / task / condition / fname
+            model, _ = load_hybrid_checkpoint(str(ckpt_path))
+            metrics = evaluator.evaluate_frozen_baseline_on_dataset(
+                model, val_ds, task=task, batch_size=batch_size
+            )
+            metrics["unsupported_metrics"] = {
+                "wrench_mse": "B1-B3 HybridContactStateModel has no wrench prediction head.",
+                "friction_r2": "B1-B3 HybridContactStateModel has no latent friction head.",
+                "mass_r2": "B1-B3 HybridContactStateModel has no latent mass head.",
+            }
+            task_res[arch_name] = metrics
+
+        b4_path = ckpt_root / task / condition / "b4_conformal_calibration.json"
+        b4_meta = json.loads(b4_path.read_text(encoding="utf-8")) if b4_path.is_file() else {}
+        task_res["B4"] = {
+            "status": "CONFORMAL_CALIBRATION_ARTIFACT_ONLY",
+            "compatibility_note": (
+                "B4 wraps B3 with split-conformal quantile calibration rather than an independent "
+                "dynamics predictor; trajectory error and mode F1 equal B3, while conformal coverage "
+                "on Stage 3 validation requires running B4 calibration wrapper."
+            ),
+            "artifact_keys": sorted(b4_meta.keys()),
+        }
+        results[task] = task_res
+    return results
+
+
 class HCTTExperimentTrainer:
     """Governance-gated training and checkpoint orchestrator for HCTT-256."""
 
@@ -161,6 +231,7 @@ class HCTTExperimentTrainer:
         self.arch_config = arch_config or LOCKED_HCTT_CONFIG
         self.repo_root = Path(repo_root) if repo_root is not None else Path.cwd()
         self.device = resolve_device(self.train_config.device)
+        self.config_sha256 = compute_config_sha256(self.train_config, self.arch_config)
 
         set_deterministic_seed(self.train_config.seed)
         self.model = HCTTWorldModel(self.arch_config).to(self.device)
@@ -190,6 +261,7 @@ class HCTTExperimentTrainer:
         self.start_epoch: int = 0
         self.global_step: int = 0
         self.best_val_loss: float = float("inf")
+        self.best_epoch: Optional[int] = None
 
     def _resolve_path(self, rel_or_abs: str) -> Path:
         p = Path(rel_or_abs)
@@ -228,9 +300,11 @@ class HCTTExperimentTrainer:
         if set(train_ids) & set(val_ids):
             raise ContractViolationError("Train/val sample_id overlap detected!")
 
+        # Strict holdout isolation: only allowlisted train & val IDs are opened in NPZ or audit loaders.
         train_ds = HCTTTemporalDataset(prod_root / "training", allowed_sample_ids=train_ids)
         val_ds = HCTTTemporalDataset(prod_root / "training", allowed_sample_ids=val_ids)
-        audit_loader = AuditTargetLoader(prod_root)
+        allowed_tv_ids = sorted(set(train_ids) | set(val_ids))
+        audit_loader = AuditTargetLoader(prod_root, allowed_sample_ids=allowed_tv_ids)
 
         fingerprints = {
             "train_split_sha256": train_sha,
@@ -246,18 +320,26 @@ class HCTTExperimentTrainer:
         train_ds, val_ds, audit_loader, fingerprints = self.load_verified_datasets()
         self.model.eval()
 
+        train_batches = interleave_task_batches(
+            train_ds, batch_size=self.train_config.batch_size, seed=self.train_config.seed, shuffle=False
+        )
+        val_batches = interleave_task_batches(
+            val_ds, batch_size=self.train_config.batch_size, seed=self.train_config.seed, shuffle=False
+        )
+
         batch_summaries: Dict[str, Dict[str, Any]] = {}
         with torch.no_grad():
             for task in ("compliant_prelift", "peg_in_hole"):
-                batches = train_ds.iter_homogeneous_batches(batch_size=min(16, self.train_config.batch_size), task=task, shuffle=False)
+                batches = train_ds.iter_homogeneous_batches(
+                    batch_size=min(16, self.train_config.batch_size), task=task, shuffle=False
+                )
                 b = batches[0]
                 mi, st = split_batch_inputs_and_targets(b)
-                at = audit_loader.get_batch_targets(b["sample_ids"], b["anchor_steps"], st["future_mask"], horizon=self.arch_config.max_future_horizon)
-                mi_dev = _move_dict_tensors(mi, self.device)
-                st_dev = _move_dict_tensors(st, self.device)
-                at_dev = _move_dict_tensors(at, self.device)
-                out = self.model(**mi_dev)
-                losses = self.loss_fn(out, st_dev, at_dev)
+                at = audit_loader.get_batch_targets(
+                    b["sample_ids"], b["anchor_steps"], st["future_mask"], horizon=self.arch_config.max_future_horizon
+                )
+                out = self.model(**_move_dict_tensors(mi, self.device))
+                losses = self.loss_fn(out, _move_dict_tensors(st, self.device), _move_dict_tensors(at, self.device))
                 batch_summaries[task] = {
                     "loss_total": float(losses["loss_total"].item()),
                     "l_sim_dynamics": float(losses["l_sim_dynamics"].item()),
@@ -271,11 +353,14 @@ class HCTTExperimentTrainer:
             "training_permitted": TRAINING_PERMITTED,
             "execution_authorized": EXECUTION_AUTHORIZED,
             "device": str(self.device),
+            "config_sha256": self.config_sha256,
             "parameter_summary": self.model.parameter_summary(),
             "train_episodes": len(train_ds.episodes),
             "train_windows": len(train_ds.windows),
+            "train_batches_per_epoch": len(train_batches),
             "val_episodes": len(val_ds.episodes),
             "val_windows": len(val_ds.windows),
+            "val_batches_per_epoch": len(val_batches),
             "fingerprints": fingerprints,
             "sample_no_grad_losses": batch_summaries,
         }
@@ -283,46 +368,104 @@ class HCTTExperimentTrainer:
     def save_checkpoint(self, path: Path | str, *, epoch: int, fingerprints: Dict[str, str], val_loss: float) -> Path:
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        rng_state: Dict[str, Any] = {
+            "python": random.getstate(),
+            "numpy": np.random.get_state(),
+            "torch_cpu": torch.get_rng_state(),
+            "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+        }
         payload = {
             "arch_config": asdict(self.arch_config),
             "train_config": self.train_config.to_dict(),
+            "config_sha256": self.config_sha256,
             "epoch": int(epoch),
             "global_step": int(self.global_step),
             "best_val_loss": float(self.best_val_loss),
+            "best_epoch": self.best_epoch,
             "val_loss": float(val_loss),
             "fingerprints": dict(fingerprints),
             "model_state_dict": self.model.state_dict(),
             "optimizer_state_dict": self.optimizer.state_dict(),
             "scheduler_state_dict": self.scheduler.state_dict(),
-            "rng_state": {
-                "python": random.getstate(),
-                "numpy": np.random.get_state(),
-                "torch_cpu": torch.get_rng_state(),
-            },
+            "rng_state": rng_state,
         }
         torch.save(payload, out_path)
         return out_path
 
-    def load_checkpoint(self, path: Path | str) -> Dict[str, Any]:
+    def load_checkpoint(
+        self,
+        path: Path | str,
+        *,
+        expected_fingerprints: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
         payload = torch.load(Path(path), map_location=self.device, weights_only=False)
+
+        ckpt_cfg_sha = payload.get("config_sha256")
+        if ckpt_cfg_sha != self.config_sha256:
+            raise ContractViolationError(
+                f"Checkpoint config_sha256 mismatch: {ckpt_cfg_sha} != {self.config_sha256}"
+            )
+
+        ckpt_fp = payload.get("fingerprints", {})
+        if ckpt_fp.get("train_split_sha256") != self.train_config.expected_train_split_sha256:
+            raise ContractViolationError(
+                f"Checkpoint train_split_sha256 mismatch: {ckpt_fp.get('train_split_sha256')} != "
+                f"{self.train_config.expected_train_split_sha256}"
+            )
+        if ckpt_fp.get("val_split_sha256") != self.train_config.expected_val_split_sha256:
+            raise ContractViolationError(
+                f"Checkpoint val_split_sha256 mismatch: {ckpt_fp.get('val_split_sha256')} != "
+                f"{self.train_config.expected_val_split_sha256}"
+            )
+        if expected_fingerprints is not None:
+            for k, expected_v in expected_fingerprints.items():
+                if ckpt_fp.get(k) != expected_v:
+                    raise ContractViolationError(
+                        f"Checkpoint fingerprint '{k}' mismatch: {ckpt_fp.get(k)} != {expected_v}"
+                    )
+
         self.model.load_state_dict(payload["model_state_dict"])
         self.optimizer.load_state_dict(payload["optimizer_state_dict"])
         self.scheduler.load_state_dict(payload["scheduler_state_dict"])
         self.start_epoch = int(payload["epoch"])
         self.global_step = int(payload["global_step"])
         self.best_val_loss = float(payload["best_val_loss"])
-        if "rng_state" in payload:
-            random.setstate(payload["rng_state"]["python"])
-            np.random.set_state(payload["rng_state"]["numpy"])
-            torch.set_rng_state(payload["rng_state"]["torch_cpu"])
+        self.best_epoch = payload.get("best_epoch")
+
+        rng_state = payload.get("rng_state")
+        if rng_state is not None:
+            random.setstate(rng_state["python"])
+            np.random.set_state(rng_state["numpy"])
+            torch.set_rng_state(rng_state["torch_cpu"])
+            if rng_state.get("torch_cuda") is not None and torch.cuda.is_available():
+                torch.cuda.set_rng_state_all(rng_state["torch_cuda"])
         return payload
+
+    def _evaluate_best_checkpoint_on_val(
+        self,
+        *,
+        best_ckpt_path: Path,
+        val_ds: HCTTTemporalDataset,
+        audit_loader: AuditTargetLoader,
+        fingerprints: Dict[str, str],
+    ) -> Dict[str, Any]:
+        """Restores best.pt prior to final validation evaluation."""
+        best_payload = self.load_checkpoint(best_ckpt_path, expected_fingerprints=fingerprints)
+        evaluator = HCTTReadOnlyEvaluator(audit_loader)
+        val_eval = evaluator.evaluate_hctt(self.model, val_ds, batch_size=self.train_config.batch_size)
+        return {
+            "selected_checkpoint_path": str(best_ckpt_path),
+            "selected_checkpoint_epoch": int(best_payload["epoch"]),
+            "best_val_loss": float(best_payload["val_loss"]),
+            "val_evaluation": val_eval,
+        }
 
     def train(self, resume_from: Optional[Path | str] = None) -> Dict[str, Any]:
         """Executes HCTT-256 training ONLY when human authorization is granted."""
         self.assert_training_authorized()
         train_ds, val_ds, audit_loader, fingerprints = self.load_verified_datasets()
         if resume_from is not None:
-            self.load_checkpoint(resume_from)
+            self.load_checkpoint(resume_from, expected_fingerprints=fingerprints)
 
         ckpt_dir = self._resolve_path(self.train_config.checkpoint_dir)
         out_dir = self._resolve_path(self.train_config.output_dir)
@@ -331,6 +474,8 @@ class HCTTExperimentTrainer:
 
         history: List[Dict[str, Any]] = []
         epochs_no_improve = 0
+        best_ckpt_path = ckpt_dir / "best.pt"
+        last_ckpt_path = ckpt_dir / "last.pt"
 
         for epoch in range(self.start_epoch, self.train_config.epochs):
             self.model.train()
@@ -358,7 +503,6 @@ class HCTTExperimentTrainer:
             self.scheduler.step()
             train_loss_avg = train_loss_sum / max(1, len(train_batches))
 
-            # Validation pass
             self.model.eval()
             val_batches = interleave_task_batches(
                 val_ds, batch_size=self.train_config.batch_size, seed=self.train_config.seed, shuffle=False
@@ -383,25 +527,31 @@ class HCTTExperimentTrainer:
                     "val_loss": val_loss_avg,
                 }
             )
-            self.save_checkpoint(ckpt_dir / "last.pt", epoch=epoch + 1, fingerprints=fingerprints, val_loss=val_loss_avg)
             if val_loss_avg < self.best_val_loss:
                 self.best_val_loss = val_loss_avg
+                self.best_epoch = epoch + 1
                 epochs_no_improve = 0
-                self.save_checkpoint(ckpt_dir / "best.pt", epoch=epoch + 1, fingerprints=fingerprints, val_loss=val_loss_avg)
+                self.save_checkpoint(best_ckpt_path, epoch=epoch + 1, fingerprints=fingerprints, val_loss=val_loss_avg)
             else:
                 epochs_no_improve += 1
-                if epochs_no_improve >= self.train_config.early_stopping_patience:
-                    break
 
-        # Post-training read-only validation evaluation
-        evaluator = HCTTReadOnlyEvaluator(audit_loader)
-        val_eval = evaluator.evaluate_hctt(self.model, val_ds, batch_size=self.train_config.batch_size)
+            self.save_checkpoint(last_ckpt_path, epoch=epoch + 1, fingerprints=fingerprints, val_loss=val_loss_avg)
+            if epochs_no_improve >= self.train_config.early_stopping_patience:
+                break
+
+        best_eval = self._evaluate_best_checkpoint_on_val(
+            best_ckpt_path=best_ckpt_path,
+            val_ds=val_ds,
+            audit_loader=audit_loader,
+            fingerprints=fingerprints,
+        )
         report = {
             "experiment_id": self.train_config.experiment_id,
+            "config_sha256": self.config_sha256,
             "fingerprints": fingerprints,
-            "best_val_loss": self.best_val_loss,
+            "last_checkpoint_path": str(last_ckpt_path),
             "history": history,
-            "val_evaluation": val_eval,
+            **best_eval,
         }
         (out_dir / "training_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         return report

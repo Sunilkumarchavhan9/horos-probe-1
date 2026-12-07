@@ -1,0 +1,66 @@
+{
+  "milestone": "P64.0.1",
+  "title": "Research Direction Decision, Active Physical Probing & Experiment Registration",
+  "status": "PROPOSED_PENDING_HUMAN_APPROVAL",
+  "base_commit": "77ff1f2150eafb80e056d2db5ce32119d3872b45",
+  "branch": "research/probe1-p6401-active-probe-registration",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "HCTT_N_STATUS": "BLOCKED",
+    "HCTT_N_ACTION_CONTRACT": "NOT_FROZEN",
+    "GROOT_G1_STATUS": "BLOCKED",
+    "final_holdout_accessed": false,
+    "datasets_generated": false,
+    "models_trained": false
+  },
+  "environment_scope": {
+    "env_class": "CompliantPreLiftContactEnv",
+    "task_id": "compliant_prelift",
+    "state_dim": 23,
+    "action_dim": 5,
+    "sampling_hz": 100,
+    "history_horizon": 10,
+    "peg_in_hole_kept_separate": true,
+    "verified_simulator_mu_values": [0.12, 0.18, 0.22, 0.24, 0.40, 0.50, 0.60],
+    "verified_simulator_mass_kg_values": [0.35, 0.475, 0.55, 0.6, 0.7]
+  },
+  "safety_and_slip_contract": {
+    "observable_slip_rule": "max(abs(next_states[t, 16:20])) >= 1.0e-4",
+    "forecast_invariant": "t_dec < t_slip",
+    "max_normal_force_n": 20.0,
+    "max_shear_force_n": 15.0,
+    "max_probe_contamination_rate": 0.10
+  },
+  "hypotheses": {
+    "H1": "AUROC(P1) - AUROC(P0) >= 0.10 and AUROC(P0) <= 0.60",
+    "H2": "P1 exceeds linear temporal baseline L on identical probe traces",
+    "H3": "Friction R^2 at t_dec >= 0.60",
+    "H4": "Mass R^2 at t_dec >= 0.60 (separate from mu)",
+    "H5": "Pre-slip forecast ECE <= 0.10",
+    "H6": "All scored decisions satisfy t_dec < t_slip",
+    "H7": "Probe contamination <= 0.10",
+    "H8": "False-alarm rate <= 0.50"
+  },
+  "dataset_schema_version": "horos_active_probe_dataset_v1.0",
+  "statistical_bootstrap": {
+    "module": "Research-002/src/world_model_vnext/statistical_bootstrap.py",
+    "resampling_unit": "generator_cluster_id / episode",
+    "n_bootstrap": 10000,
+    "lcb95_percentile": 5.0
+  },
+  "decisions": {
+    "P64-DIR": "PENDING_HUMAN_SIGN_OFF",
+    "P64-REG": "PENDING_HUMAN_SIGN_OFF",
+    "P64-EXEC": "PENDING_HUMAN_SIGN_OFF",
+    "D-01": "PENDING_HUMAN_SIGN_OFF",
+    "D-02": "PENDING_HUMAN_SIGN_OFF",
+    "D-03": "PENDING_HUMAN_SIGN_OFF",
+    "D-04": "PENDING_HUMAN_SIGN_OFF",
+    "D-05": "PENDING_HUMAN_SIGN_OFF",
+    "D-06": "PENDING_HUMAN_SIGN_OFF",
+    "D-07": "PENDING_HUMAN_SIGN_OFF"
+  }
+}

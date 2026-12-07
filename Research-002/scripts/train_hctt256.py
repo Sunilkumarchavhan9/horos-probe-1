@@ -42,6 +42,12 @@ def parse_args() -> argparse.Namespace:
         help="Override compute device.",
     )
     parser.add_argument(
+        "--auth-artifact",
+        type=Path,
+        default=None,
+        help="Path to human-approved scoped offline training authorization JSON.",
+    )
+    parser.add_argument(
         "--preflight-only",
         action="store_true",
         help="Run read-only dataset, fingerprint, and no-grad forward verification without gradient updates.",
@@ -61,7 +67,11 @@ def main() -> int:
         print(json.dumps(summary, indent=2))
         return 0
 
-    report = trainer.train(resume_from=args.resume)
+    report = trainer.train(
+        resume_from=args.resume,
+        auth_artifact_path=args.auth_artifact,
+        entry_point="Research-002/scripts/train_hctt256.py",
+    )
     print(json.dumps({"experiment_id": report["experiment_id"], "best_val_loss": report["best_val_loss"]}, indent=2))
     return 0
 

@@ -43,6 +43,11 @@ from .evaluator import HCTTReadOnlyEvaluator
 from .hctt import HCTTWorldModel
 from .losses import HCTTMultiObjectiveLoss
 from .runner import EXECUTION_AUTHORIZED, TRAINING_PERMITTED, TrainingAuthorizationError
+from .scoped_training_auth import (
+    SCOPED_ENTRY_POINT,
+    mark_authorization_consumed,
+    verify_scoped_training_authorization,
+)
 from .target_loader import AuditTargetLoader
 
 
@@ -267,14 +272,25 @@ class HCTTExperimentTrainer:
         p = Path(rel_or_abs)
         return p if p.is_absolute() else (self.repo_root / p)
 
-    @staticmethod
-    def assert_training_authorized() -> None:
-        if TRAINING_PERMITTED != 1 or EXECUTION_AUTHORIZED != 1:
-            raise TrainingAuthorizationError(
-                f"Training blocked by governance barrier: TRAINING_PERMITTED={TRAINING_PERMITTED}, "
-                f"EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED}. "
-                "Human authorization is required before executing gradient updates."
-            )
+    def assert_training_authorized(
+        self,
+        auth_artifact_path: Optional[Path | str] = None,
+        entry_point: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if TRAINING_PERMITTED == 1 and EXECUTION_AUTHORIZED == 1:
+            return None
+        return verify_scoped_training_authorization(
+            auth_artifact_path,
+            experiment_id=self.train_config.experiment_id,
+            model_identifier=self.arch_config.model_identifier,
+            config_sha256=self.config_sha256,
+            train_split_sha256=self.train_config.expected_train_split_sha256,
+            val_split_sha256=self.train_config.expected_val_split_sha256,
+            epochs=self.train_config.epochs,
+            batch_size=self.train_config.batch_size,
+            seed=self.train_config.seed,
+            entry_point=entry_point,
+        )
 
     def load_verified_datasets(self) -> Tuple[HCTTTemporalDataset, HCTTTemporalDataset, AuditTargetLoader, Dict[str, str]]:
         prod_root = self._resolve_path(self.train_config.production_root)
@@ -460,10 +476,20 @@ class HCTTExperimentTrainer:
             "val_evaluation": val_eval,
         }
 
-    def train(self, resume_from: Optional[Path | str] = None) -> Dict[str, Any]:
+    def train(
+        self,
+        resume_from: Optional[Path | str] = None,
+        auth_artifact_path: Optional[Path | str] = None,
+        entry_point: Optional[str] = SCOPED_ENTRY_POINT,
+    ) -> Dict[str, Any]:
         """Executes HCTT-256 training ONLY when human authorization is granted."""
-        self.assert_training_authorized()
+        auth_meta = self.assert_training_authorized(
+            auth_artifact_path=auth_artifact_path,
+            entry_point=entry_point,
+        )
         train_ds, val_ds, audit_loader, fingerprints = self.load_verified_datasets()
+        if auth_meta is not None and auth_artifact_path is not None:
+            mark_authorization_consumed(auth_artifact_path)
         if resume_from is not None:
             self.load_checkpoint(resume_from, expected_fingerprints=fingerprints)
 

@@ -1,0 +1,40 @@
+{
+  "authorization_id": "AUTH-HCTT256-STAGE3-FIRST-TRAINING-V1",
+  "experiment_id": "hctt256_stage3_first_training_v1",
+  "model_identifier": "HOROS-WM-vNext-alpha",
+  "config_sha256": "7dcf97249f3ffeaa9855588e9148e14162a6a5d0a7fdaa53debf3770f1f5e11f",
+  "train_split_sha256": "9c834469db58b35a00e7ecfbe1de47f01c2fb8208d3df4619ae110e735eb0a05",
+  "val_split_sha256": "abb61490948828b06120e23debe1eee6631770d349b597e9a0333360b6bc705e",
+  "train_episodes": 700,
+  "val_episodes": 100,
+  "max_epochs": 40,
+  "batch_size": 32,
+  "seed": 3402026,
+  "permitted_entry_point": "Research-002/scripts/train_hctt256.py",
+  "permitted_operations": [
+    "offline_hctt256_stage3_training",
+    "stage3_val_checkpoint_selection",
+    "stage3_val_evaluation"
+  ],
+  "prohibited_operations": [
+    "simulator_step",
+    "simulator_rollout",
+    "active_probing",
+    "controller_execution",
+    "dataset_generation",
+    "seed_allocation",
+    "calib_split_access",
+    "test_split_access",
+    "final_holdout_access",
+    "hardware_deployment"
+  ],
+  "approval_status": "PENDING_HUMAN_APPROVAL",
+  "approver_identity": null,
+  "created_at_utc": "2026-12-07T19:30:00Z",
+  "expires_at_utc": "2026-12-14T19:30:00Z",
+  "single_run_only": true,
+  "consumed": false,
+  "consumed_at_utc": null,
+  "spec_sha256": "eea270508217c99a17121130ae8ed79572c1d87224bf01985c7ad015aa9f9bc5",
+  "integrity_sha256": "89c5f890e24c92dc9aa9648c20877e122230db6decbdac9db2e15f059ae1b0a0"
+}

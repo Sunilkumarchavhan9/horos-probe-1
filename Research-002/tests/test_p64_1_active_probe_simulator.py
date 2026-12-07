@@ -22,6 +22,7 @@ from world_model_vnext.active_probe_simulator import (
     ProbePhase,
     REGISTERED_HYPOTHESIS_THRESHOLDS,
     SafeProbeSession,
+    compute_active_probe_provenance_hash,
     compute_first_observable_slip_timestamp,
     is_forecast_strictly_pre_slip,
 )
@@ -130,10 +131,12 @@ def test_decision_immutability_timestamp_ordering_and_challenge_isolation() -> N
     sess = SafeProbeSession("ep_ok", "scen_1", cfg, arm_id="P1", probe_start_timestamp=0)
     sess.start_probe()
     sess.record_probe_step(_safe_state(0.0), _safe_action(), _safe_state(0.0))
+    sess.record_probe_step(_safe_state(0.0), _safe_action(), _safe_state(0.0))
+    sess.record_probe_step(_safe_state(0.0), _safe_action(), _safe_state(0.0))
 
     # Invalid timestamp ordering: decision >= challenge_start
     with pytest.raises(ContractViolationError, match="Decision boundary"):
-        sess.commit_decision(5, 5, 0.3, 0.58, 0.35, 0.04, 0.5, "mhash", "chash")
+        sess.commit_decision(2, 2, 0.3, 0.58, 0.35, 0.04, 0.5, "mhash", "chash")
 
     frozen = sess.commit_decision(2, 3, 0.3, 0.58, 0.35, 0.04, 0.5, "mhash", "chash")
     assert sess.phase == ProbePhase.DECISION_COMMITTED
@@ -156,44 +159,44 @@ def test_decision_immutability_timestamp_ordering_and_challenge_isolation() -> N
         HeldOutChallengeRecorder.record_outcome(frozen, challenge_outcome=1, first_observable_slip_timestamp=2)
 
 
+def _make_valid_event(**overrides: object) -> ActiveProbeEventRecord:
+    base: dict[str, object] = {
+        "schema_version": ACTIVE_PROBE_DATASET_SCHEMA_VERSION,
+        "episode_id": "ep_1",
+        "canonical_episode_id": "canon_1",
+        "scenario_id": "scen_1",
+        "generator_cluster_id": "gen_1",
+        "seed": 100,
+        "simulator_version": "sim_v1",
+        "physics_config_sha256": "a" * 64,
+        "probe_start_timestamp": 0,
+        "decision_timestamp": 2,
+        "challenge_start_timestamp": 3,
+        "first_observable_slip_timestamp": 6,
+        "probe_contaminated": False,
+        "challenge_outcome": 1,
+        "split": "train",
+        "decision_record_sha256": "d" * 64,
+    }
+    base.update(overrides)
+    prov_hash = compute_active_probe_provenance_hash(**base)  # type: ignore[arg-type]
+    return ActiveProbeEventRecord(provenance_hash=prov_hash, **base)  # type: ignore[arg-type]
+
+
 def test_append_only_event_log_provenance_and_contamination_rate() -> None:
     log = ActiveProbeEventLog()
-    e1 = ActiveProbeEventRecord(
-        schema_version=ACTIVE_PROBE_DATASET_SCHEMA_VERSION,
-        episode_id="ep_1",
-        canonical_episode_id="canon_1",
-        scenario_id="scen_1",
-        generator_cluster_id="gen_1",
-        seed=100,
-        simulator_version="sim_v1",
-        physics_config_sha256="a" * 64,
-        probe_start_timestamp=0,
-        decision_timestamp=2,
-        challenge_start_timestamp=3,
-        first_observable_slip_timestamp=6,
-        probe_contaminated=False,
-        challenge_outcome=1,
-        split="train",
-        provenance_hash="p" * 64,
-        decision_record_sha256="d" * 64,
-    )
-    e2 = ActiveProbeEventRecord(
-        schema_version=ACTIVE_PROBE_DATASET_SCHEMA_VERSION,
+    e1 = _make_valid_event()
+    e2 = _make_valid_event(
         episode_id="ep_2",
         canonical_episode_id="canon_2",
         scenario_id="scen_2",
         generator_cluster_id="gen_2",
         seed=101,
-        simulator_version="sim_v1",
         physics_config_sha256="b" * 64,
-        probe_start_timestamp=0,
-        decision_timestamp=2,
-        challenge_start_timestamp=3,
         first_observable_slip_timestamp=None,
         probe_contaminated=True,
         challenge_outcome=0,
         split="val",
-        provenance_hash="q" * 64,
         decision_record_sha256="e" * 64,
     )
     log.append(e1)
@@ -201,19 +204,37 @@ def test_append_only_event_log_provenance_and_contamination_rate() -> None:
     assert len(log.events) == 2
     assert log.contamination_rate() == pytest.approx(0.5)
 
-    # Duplicate episode_id, canonical_episode_id, provenance_hash rejected
+    # Duplicate episode_id, canonical_episode_id, and reused provenance_hash rejected
     with pytest.raises(ContractViolationError, match="Duplicate episode_id"):
-        log.append(dataclasses.replace(e1, canonical_episode_id="canon_x", provenance_hash="x" * 64))
+        log.append(_make_valid_event(canonical_episode_id="canon_x"))
     with pytest.raises(ContractViolationError, match="Duplicate canonical_episode_id"):
-        log.append(dataclasses.replace(e1, episode_id="ep_x", provenance_hash="x" * 64))
-    with pytest.raises(ContractViolationError, match="Duplicate provenance_hash"):
-        log.append(dataclasses.replace(e1, episode_id="ep_x", canonical_episode_id="canon_x"))
+        log.append(_make_valid_event(episode_id="ep_x"))
+    with pytest.raises(ContractViolationError, match="Provenance hash mismatch"):
+        ActiveProbeEventRecord(
+            schema_version=ACTIVE_PROBE_DATASET_SCHEMA_VERSION,
+            episode_id="ep_x",
+            canonical_episode_id="canon_x",
+            scenario_id="scen_1",
+            generator_cluster_id="gen_1",
+            seed=100,
+            simulator_version="sim_v1",
+            physics_config_sha256="a" * 64,
+            probe_start_timestamp=0,
+            decision_timestamp=2,
+            challenge_start_timestamp=3,
+            first_observable_slip_timestamp=6,
+            probe_contaminated=False,
+            challenge_outcome=1,
+            split="train",
+            provenance_hash=e1.provenance_hash,
+            decision_record_sha256="d" * 64,
+        )
 
     # Missing provenance / invalid split rejected
     with pytest.raises(ContractViolationError):
-        dataclasses.replace(e1, split="final_holdout")
+        _make_valid_event(split="final_holdout")
     with pytest.raises(ContractViolationError):
-        dataclasses.replace(e1, generator_cluster_id="  ")
+        _make_valid_event(generator_cluster_id="  ")
 
 
 def test_governance_and_registered_hypotheses_preserved() -> None:

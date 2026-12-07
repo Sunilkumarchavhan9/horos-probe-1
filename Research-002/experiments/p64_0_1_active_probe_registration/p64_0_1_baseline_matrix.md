@@ -1,0 +1,13 @@
+# P64.0.1 — Baseline Progression & Evaluation Matrix
+
+**Status:** `PROPOSED_PENDING_HUMAN_APPROVAL` (No model training or B1–B4 checkpoint modification)
+
+| # | Baseline | Inputs (at `t_dec`) | Outputs | Required History | Training | Horizon | Physical Interpretation | Evaluation & Gate | Known Limitations |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | **Static Physical Heuristic** | `states[t_dec]`, `wrenches[t_dec]` | `mu_hat`, `mass_hat`, `P(Y=1)` | 1 step | None (analytical) | Single challenge outcome | Force-balance `Fz/g` & shear/normal ratios | Confirms `P0` passive AUROC `<= 0.60` | Conflates static preload with dynamic slip margin |
+| 2 | **Analytical RLS / Kalman Compliance** | `states[0..t_dec]`, `actions[0..t_dec]`, `wrenches[0..t_dec]` | `mu_hat`, `mass_hat`, `kc`, uncertainty | Streaming `0..t_dec` | Online recursive fit | `t_dec -> challenge` | Linear compliance & Coulomb margin identification (`active_probing.py`) | Tests if classical ID reaches `R^2 >= 0.60` on `mu` & `mass` | Sensitive to unmodeled nonlinearities |
+| 3 | **Supervised Linear Temporal (`L`)** | Last $L \in \{1,5,10\}$ frames `(s, a, w)` | `P(Y=1)`, `mu_hat`, `mass_hat` | `1, 5, 10` steps | Ridge / Logistic on `train` split | Challenge outcome | Linear temporal filter over probe response | **`H2` bar:** `P1` must beat `L` | Cannot represent nonlinear contact transitions |
+| 4 | **Supervised MLP** (+ Frozen `B1`–`B4`) | `states[t_dec]`, `actions[t_dec]` (or `L`-window) | Residual / `P(Y=1)` / `mu_hat`, `mass_hat` | `1` (frozen `B1`–`B4`) or `L` | Frozen `B1`–`B4` unchanged; new MLP on `train` | Challenge outcome | Nonlinear static/windowed mapping | Tests if nonlinearity beats `L` | Lacks explicit recurrence/attention |
+| 5 | **Temporal TCN / GRU** | Causal sequence `0..t_dec` | `P(Y=1)`, `mu_hat`, `mass_hat`, state | Full `0..t_dec` (`<= 10`+) | Trained on `train` split | Multi-step / challenge | Sequential contact-history encoding | Must beat MLP & `L` on AUROC & `R^2` | Higher overfitting risk on small factorial grids |
+| 6 | **Calibrated Uncertainty Model** | Predictions + ensemble/conformal score at `t_dec` | Calibrated `P(Y=1)`, `TRUST/ABSTAIN` | Causal `0..t_dec` | Calibrated on `calib` split | Challenge outcome | Risk-controlled pre-slip intervention | Must achieve `ECE <= 0.10`, `FAR <= 0.50` | Calibration degrades under severe OOD shift |
+| 7 | **HCTT-256** (`hctt.py`) | `10`-step causal history `(23D, 5D, 6D)` | 5-head + SysID + uncertainty | `10` steps (`strict_unpadded`) | **Deferred** until Stages 1–6 pass & `TRAINING_PERMITTED=1` | `H in {1,3,5,10,20}` | 6-layer Temporal Transformer | Authorized **only** if simpler baselines leave a clear gap | High capacity; unnecessary if `L`/TCN/GRU suffices |

@@ -57,6 +57,7 @@ VERIFIED_COMPLIANT_PRELIFT_MASS_KG_VALUES: Tuple[float, ...] = (
 
 ACTIVE_PROBE_DATASET_SCHEMA_VERSION: str = "horos_active_probe_dataset_v1.0"
 VALID_EXPERIMENT_SPLITS: Tuple[str, ...] = ("train", "val", "calib", "test")
+VALID_PROBE_ARMS: Tuple[str, ...] = ("P0", "P1")
 
 # Registered P64.0.1 hypotheses (preserved read-only reference)
 REGISTERED_HYPOTHESIS_THRESHOLDS: Dict[str, Any] = {
@@ -680,9 +681,12 @@ def compute_active_probe_provenance_hash(
     challenge_outcome: int,
     split: str,
     decision_record_sha256: str,
+    controller_arm: Optional[str] = None,
+    controller_version: Optional[str] = None,
+    controller_config_sha256: Optional[str] = None,
 ) -> str:
     """Computes canonical SHA-256 provenance digest over all deterministic event fields."""
-    payload = {
+    payload: Dict[str, Any] = {
         "schema_version": str(schema_version),
         "episode_id": str(episode_id).strip(),
         "canonical_episode_id": str(canonical_episode_id).strip(),
@@ -702,6 +706,12 @@ def compute_active_probe_provenance_hash(
         "split": str(split).strip(),
         "decision_record_sha256": str(decision_record_sha256).strip(),
     }
+    if controller_arm is not None:
+        payload["controller_arm"] = str(controller_arm).strip()
+    if controller_version is not None:
+        payload["controller_version"] = str(controller_version).strip()
+    if controller_config_sha256 is not None:
+        payload["controller_config_sha256"] = str(controller_config_sha256).strip()
     serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(serialized).hexdigest()
 
@@ -727,6 +737,9 @@ class ActiveProbeEventRecord:
     split: str
     provenance_hash: str
     decision_record_sha256: str
+    controller_arm: Optional[str] = None
+    controller_version: Optional[str] = None
+    controller_config_sha256: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.schema_version != ACTIVE_PROBE_DATASET_SCHEMA_VERSION:
@@ -780,6 +793,17 @@ class ActiveProbeEventRecord:
             raise ContractViolationError(
                 f"split must be one of {VALID_EXPERIMENT_SPLITS}, got {self.split!r}"
             )
+        ctrl_fields = (self.controller_arm, self.controller_version, self.controller_config_sha256)
+        if any(f is not None for f in ctrl_fields):
+            if not all(f is not None for f in ctrl_fields):
+                raise ContractViolationError(
+                    "controller_arm, controller_version, and controller_config_sha256 must all be provided together"
+                )
+            arm = _require_non_empty_str(self.controller_arm, "controller_arm")
+            if arm not in VALID_PROBE_ARMS:
+                raise ContractViolationError(f"controller_arm must be one of {VALID_PROBE_ARMS}, got {arm!r}")
+            _require_non_empty_str(self.controller_version, "controller_version")
+            _require_non_empty_str(self.controller_config_sha256, "controller_config_sha256")
         expected_hash = self.compute_provenance_hash()
         if self.provenance_hash != expected_hash:
             raise ContractViolationError(
@@ -804,6 +828,9 @@ class ActiveProbeEventRecord:
             challenge_outcome=self.challenge_outcome,
             split=self.split,
             decision_record_sha256=self.decision_record_sha256,
+            controller_arm=self.controller_arm,
+            controller_version=self.controller_version,
+            controller_config_sha256=self.controller_config_sha256,
         )
 
     def verify_integrity(self, decision_record: Optional[FrozenDecisionRecord] = None) -> bool:
@@ -817,6 +844,13 @@ class ActiveProbeEventRecord:
             if decision_record.episode_id != self.episode_id:
                 return False
             if decision_record.record_sha256 != self.decision_record_sha256:
+                return False
+            if self.controller_arm is not None and decision_record.arm_id != self.controller_arm:
+                return False
+            if (
+                self.controller_config_sha256 is not None
+                and decision_record.config_hash != self.controller_config_sha256
+            ):
                 return False
         return True
 

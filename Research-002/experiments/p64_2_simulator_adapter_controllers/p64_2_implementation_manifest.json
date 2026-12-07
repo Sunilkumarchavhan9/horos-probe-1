@@ -1,0 +1,33 @@
+{
+  "milestone": "P64.2",
+  "title": "Simulator Adapter & Probe Controller Implementation",
+  "status": "NON_EXECUTING_STATIC_IMPLEMENTATION",
+  "base_commit": "a359e6993480c79b007a0b884b213b12c2be5cee",
+  "branch": "research/probe1-p642-simulator-adapter-controllers",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "P64-DIR": "PENDING_HUMAN_SIGN_OFF",
+    "P64-REG": "PENDING_HUMAN_SIGN_OFF",
+    "P64-EXEC": "PENDING_HUMAN_SIGN_OFF",
+    "D-01": "PENDING_HUMAN_SIGN_OFF",
+    "D-02": "PENDING_HUMAN_SIGN_OFF",
+    "D-03": "PENDING_HUMAN_SIGN_OFF",
+    "D-04": "PENDING_HUMAN_SIGN_OFF",
+    "D-05": "PENDING_HUMAN_SIGN_OFF",
+    "D-06": "PENDING_HUMAN_SIGN_OFF",
+    "D-07": "PENDING_HUMAN_SIGN_OFF",
+    "final_holdout_accessed": false,
+    "datasets_generated": false,
+    "models_trained": false,
+    "simulator_rollouts_executed": false
+  },
+  "artifacts": {
+    "controller_module": "Research-002/src/world_model_vnext/active_probe_controllers.py",
+    "provenance_module": "Research-002/src/world_model_vnext/active_probe_simulator.py",
+    "unit_tests": "Research-002/tests/test_p64_2_simulator_adapter_controllers.py",
+    "dataset_schema_version": "horos_active_probe_dataset_v1.0"
+  }
+}

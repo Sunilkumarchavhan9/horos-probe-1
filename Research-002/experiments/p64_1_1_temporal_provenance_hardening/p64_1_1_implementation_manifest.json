@@ -1,0 +1,37 @@
+{
+  "milestone": "P64.1.1",
+  "title": "Temporal Boundary & Provenance Integrity Hardening",
+  "status": "HARDENED_STATICALLY_EXECUTION_BLOCKED",
+  "p64_0_1_registration_status": "PROPOSED_PENDING_HUMAN_APPROVAL",
+  "base_commit": "f1d90d7e17fda3eb80854b20c2e9dd0267faf64c",
+  "branch": "research/probe1-p6411-temporal-provenance-hardening",
+  "hardened_module": "Research-002/src/world_model_vnext/active_probe_simulator.py",
+  "regression_tests": [
+    "Research-002/tests/test_p64_1_1_temporal_provenance_hardening.py",
+    "Research-002/tests/test_p64_1_active_probe_simulator.py"
+  ],
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "HCTT_N_STATUS": "BLOCKED",
+    "GROOT_G1_STATUS": "BLOCKED",
+    "simulator_rollouts_executed": false,
+    "datasets_generated": false,
+    "models_trained": false,
+    "final_holdout_accessed": false
+  },
+  "decisions": {
+    "P64-DIR": "PENDING_HUMAN_SIGN_OFF",
+    "P64-REG": "PENDING_HUMAN_SIGN_OFF",
+    "P64-EXEC": "PENDING_HUMAN_SIGN_OFF",
+    "D-01": "PENDING_HUMAN_SIGN_OFF",
+    "D-02": "PENDING_HUMAN_SIGN_OFF",
+    "D-03": "PENDING_HUMAN_SIGN_OFF",
+    "D-04": "PENDING_HUMAN_SIGN_OFF",
+    "D-05": "PENDING_HUMAN_SIGN_OFF",
+    "D-06": "PENDING_HUMAN_SIGN_OFF",
+    "D-07": "PENDING_HUMAN_SIGN_OFF"
+  }
+}

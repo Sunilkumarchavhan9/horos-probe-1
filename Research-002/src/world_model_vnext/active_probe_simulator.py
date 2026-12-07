@@ -286,6 +286,8 @@ class FrozenDecisionRecord:
     probe_start_timestamp: int
     decision_timestamp: int
     challenge_start_timestamp: int
+    observation_timestamps: Tuple[int, ...]
+    action_timestamps: Tuple[int, ...]
     observation_history: np.ndarray
     action_history: np.ndarray
     prediction_probability: float
@@ -347,6 +349,30 @@ class FrozenDecisionRecord:
         object.__setattr__(self, "observation_history", obs_copy)
         object.__setattr__(self, "action_history", act_copy)
 
+        obs_ts = tuple(_require_int(ts, "observation_timestamp", minimum=t_start) for ts in self.observation_timestamps)
+        act_ts = tuple(_require_int(ts, "action_timestamp", minimum=t_start) for ts in self.action_timestamps)
+        if len(obs_ts) != obs_copy.shape[0] or len(act_ts) != act_copy.shape[0]:
+            raise ContractViolationError(
+                "observation_timestamps and action_timestamps must match observation_history/action_history lengths"
+            )
+        for seq_name, ts_seq in (("observation_timestamps", obs_ts), ("action_timestamps", act_ts)):
+            for idx in range(1, len(ts_seq)):
+                if ts_seq[idx] <= ts_seq[idx - 1]:
+                    raise ContractViolationError(
+                        f"{seq_name} must be strictly increasing without duplicates, got {ts_seq}"
+                    )
+            if ts_seq[-1] > t_dec:
+                raise ContractViolationError(
+                    f"Future data leakage: max({seq_name})={ts_seq[-1]} > decision_timestamp={t_dec}"
+                )
+        if obs_ts[-1] != t_dec or act_ts[-1] != t_dec:
+            raise ContractViolationError(
+                f"decision_timestamp ({t_dec}) must equal final available observation/action timestamp "
+                f"(obs_last={obs_ts[-1]}, act_last={act_ts[-1]})"
+            )
+        object.__setattr__(self, "observation_timestamps", obs_ts)
+        object.__setattr__(self, "action_timestamps", act_ts)
+
         digest = self._compute_digest()
         object.__setattr__(self, "record_sha256", digest)
 
@@ -359,6 +385,8 @@ class FrozenDecisionRecord:
             "probe_start_timestamp": self.probe_start_timestamp,
             "decision_timestamp": self.decision_timestamp,
             "challenge_start_timestamp": self.challenge_start_timestamp,
+            "observation_timestamps": list(self.observation_timestamps),
+            "action_timestamps": list(self.action_timestamps),
             "observation_history_sha256": hashlib.sha256(self.observation_history.tobytes()).hexdigest(),
             "action_history_sha256": hashlib.sha256(self.action_history.tobytes()).hexdigest(),
             "prediction_probability": self.prediction_probability,
@@ -392,9 +420,31 @@ class ChallengeOutcomeRecord:
     def __post_init__(self) -> None:
         _require_non_empty_str(self.episode_id, "episode_id")
         _require_non_empty_str(self.decision_record_sha256, "decision_record_sha256")
-        _require_int(self.challenge_start_timestamp, "challenge_start_timestamp", minimum=1)
+        t_chal = _require_int(self.challenge_start_timestamp, "challenge_start_timestamp", minimum=1)
         if self.challenge_outcome not in (0, 1):
             raise ContractViolationError(f"challenge_outcome must be 0 or 1, got {self.challenge_outcome}")
+        if self.challenge_outcome == 1:
+            if self.first_observable_slip_timestamp is None:
+                raise ContractViolationError(
+                    "Positive challenge_outcome=1 requires a valid first_observable_slip_timestamp"
+                )
+            t_slip = _require_int(
+                self.first_observable_slip_timestamp, "first_observable_slip_timestamp", minimum=0
+            )
+            if t_slip < t_chal:
+                raise ContractViolationError(
+                    f"Challenge slip timestamp ({t_slip}) cannot precede challenge_start_timestamp ({t_chal})"
+                )
+            if not self.forecast_preceded_slip:
+                raise ContractViolationError(
+                    "ChallengeOutcomeRecord cannot mark forecast_preceded_slip=False on a pre-slip forecast"
+                )
+        else:
+            if self.first_observable_slip_timestamp is not None:
+                raise ContractViolationError(
+                    f"No-slip challenge_outcome=0 must have first_observable_slip_timestamp=None, "
+                    f"got {self.first_observable_slip_timestamp}"
+                )
 
 
 class SafeProbeSession:
@@ -424,6 +474,7 @@ class SafeProbeSession:
         self._states: List[np.ndarray] = []
         self._actions: List[np.ndarray] = []
         self._next_states: List[np.ndarray] = []
+        self._step_timestamps: List[int] = []
         self.probe_contaminated: bool = False
         self.probe_slip_timestamp: Optional[int] = None
         self.frozen_decision: Optional[FrozenDecisionRecord] = None
@@ -471,6 +522,7 @@ class SafeProbeSession:
         next_state: Any,
         finger_normal_forces_n: Optional[Any] = None,
         finger_shear_forces_n: Any = (0.0, 0.0, 0.0, 0.0),
+        step_timestamp: Optional[int] = None,
     ) -> None:
         if self.phase != ProbePhase.PROBING:
             raise ContractViolationError(f"Cannot record probe step in phase {self.phase.value}")
@@ -485,10 +537,23 @@ class SafeProbeSession:
             raise ContractViolationError("state/next_state contains non-finite values")
         act = self.validate_probe_action(action)
 
+        step_idx = (
+            self.probe_start_timestamp + len(self._next_states)
+            if step_timestamp is None
+            else _require_int(step_timestamp, "step_timestamp", minimum=self.probe_start_timestamp)
+        )
+        if self._step_timestamps:
+            prev_ts = self._step_timestamps[-1]
+            if step_idx == prev_ts:
+                raise ContractViolationError(f"Duplicate probe step_timestamp {step_idx}")
+            if step_idx < prev_ts:
+                raise ContractViolationError(
+                    f"Out-of-order probe step_timestamp {step_idx} < previous {prev_ts}"
+                )
+
         fn_check = nst_f64[NORMAL_FORCE_STATE_SLICE] if finger_normal_forces_n is None else finger_normal_forces_n
         self.validate_force_limits(fn_check, finger_shear_forces_n)
 
-        step_idx = self.probe_start_timestamp + len(self._next_states)
         if float(np.max(np.abs(nst_f64[SLIP_STATE_SLICE]))) >= OBSERVABLE_SLIP_THRESHOLD_MPS:
             self.probe_contaminated = True
             if self.probe_slip_timestamp is None:
@@ -497,6 +562,7 @@ class SafeProbeSession:
         self._states.append(st.copy())
         self._actions.append(act.copy())
         self._next_states.append(nst_f64.astype(np.float32))
+        self._step_timestamps.append(step_idx)
 
     def commit_decision(
         self,
@@ -516,6 +582,15 @@ class SafeProbeSession:
             raise ContractViolationError("Cannot commit decision before recording at least one probe step")
 
         t_dec = _require_int(decision_timestamp, "decision_timestamp", minimum=0)
+        last_obs_t = self._step_timestamps[-1]
+        if t_dec < last_obs_t:
+            raise ContractViolationError(
+                f"Future observation/action leakage: recorded probe timestamp {last_obs_t} > decision_timestamp {t_dec}"
+            )
+        if t_dec > last_obs_t:
+            raise ContractViolationError(
+                f"decision_timestamp {t_dec} is beyond available observation history (last={last_obs_t})"
+            )
         if not is_forecast_strictly_pre_slip(t_dec, self.probe_slip_timestamp):
             raise ContractViolationError(
                 f"Decision timestamp {t_dec} is at/after probe observable slip {self.probe_slip_timestamp}; "
@@ -523,6 +598,7 @@ class SafeProbeSession:
             )
 
         pred_label = 1 if float(prediction_probability) >= float(threshold_used) else 0
+        obs_ts = tuple(self._step_timestamps)
         record = FrozenDecisionRecord(
             episode_id=self.episode_id,
             scenario_id=self.scenario_id,
@@ -531,6 +607,8 @@ class SafeProbeSession:
             probe_start_timestamp=self.probe_start_timestamp,
             decision_timestamp=t_dec,
             challenge_start_timestamp=challenge_start_timestamp,
+            observation_timestamps=obs_ts,
+            action_timestamps=obs_ts,
             observation_history=np.stack(self._states, axis=0),
             action_history=np.stack(self._actions, axis=0),
             prediction_probability=prediction_probability,
@@ -582,6 +660,50 @@ class HeldOutChallengeRecorder:
             first_observable_slip_timestamp=first_observable_slip_timestamp,
             forecast_preceded_slip=preceded,
         )
+
+
+def compute_active_probe_provenance_hash(
+    *,
+    schema_version: str,
+    episode_id: str,
+    canonical_episode_id: str,
+    scenario_id: str,
+    generator_cluster_id: str,
+    seed: int,
+    simulator_version: str,
+    physics_config_sha256: str,
+    probe_start_timestamp: int,
+    decision_timestamp: int,
+    challenge_start_timestamp: int,
+    first_observable_slip_timestamp: Optional[int],
+    probe_contaminated: bool,
+    challenge_outcome: int,
+    split: str,
+    decision_record_sha256: str,
+) -> str:
+    """Computes canonical SHA-256 provenance digest over all deterministic event fields."""
+    payload = {
+        "schema_version": str(schema_version),
+        "episode_id": str(episode_id).strip(),
+        "canonical_episode_id": str(canonical_episode_id).strip(),
+        "scenario_id": str(scenario_id).strip(),
+        "generator_cluster_id": str(generator_cluster_id).strip(),
+        "seed": int(seed),
+        "simulator_version": str(simulator_version).strip(),
+        "physics_config_sha256": str(physics_config_sha256).strip(),
+        "probe_start_timestamp": int(probe_start_timestamp),
+        "decision_timestamp": int(decision_timestamp),
+        "challenge_start_timestamp": int(challenge_start_timestamp),
+        "first_observable_slip_timestamp": (
+            None if first_observable_slip_timestamp is None else int(first_observable_slip_timestamp)
+        ),
+        "probe_contaminated": bool(probe_contaminated),
+        "challenge_outcome": int(challenge_outcome),
+        "split": str(split).strip(),
+        "decision_record_sha256": str(decision_record_sha256).strip(),
+    }
+    serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(serialized).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -640,10 +762,63 @@ class ActiveProbeEventRecord:
                 )
         if self.challenge_outcome not in (0, 1):
             raise ContractViolationError(f"challenge_outcome must be 0 or 1, got {self.challenge_outcome}")
+        if self.challenge_outcome == 1:
+            if self.first_observable_slip_timestamp is None:
+                raise ContractViolationError(
+                    "Positive challenge_outcome=1 requires a valid first_observable_slip_timestamp"
+                )
+            if int(self.first_observable_slip_timestamp) < t_chal:
+                raise ContractViolationError(
+                    f"Challenge slip timestamp ({self.first_observable_slip_timestamp}) precedes challenge_start ({t_chal})"
+                )
+        else:
+            if self.first_observable_slip_timestamp is not None:
+                raise ContractViolationError(
+                    "No-slip challenge_outcome=0 must have first_observable_slip_timestamp=None"
+                )
         if self.split not in VALID_EXPERIMENT_SPLITS:
             raise ContractViolationError(
                 f"split must be one of {VALID_EXPERIMENT_SPLITS}, got {self.split!r}"
             )
+        expected_hash = self.compute_provenance_hash()
+        if self.provenance_hash != expected_hash:
+            raise ContractViolationError(
+                f"Provenance hash mismatch: supplied '{self.provenance_hash}' != expected '{expected_hash}'"
+            )
+
+    def compute_provenance_hash(self) -> str:
+        return compute_active_probe_provenance_hash(
+            schema_version=self.schema_version,
+            episode_id=self.episode_id,
+            canonical_episode_id=self.canonical_episode_id,
+            scenario_id=self.scenario_id,
+            generator_cluster_id=self.generator_cluster_id,
+            seed=self.seed,
+            simulator_version=self.simulator_version,
+            physics_config_sha256=self.physics_config_sha256,
+            probe_start_timestamp=self.probe_start_timestamp,
+            decision_timestamp=self.decision_timestamp,
+            challenge_start_timestamp=self.challenge_start_timestamp,
+            first_observable_slip_timestamp=self.first_observable_slip_timestamp,
+            probe_contaminated=self.probe_contaminated,
+            challenge_outcome=self.challenge_outcome,
+            split=self.split,
+            decision_record_sha256=self.decision_record_sha256,
+        )
+
+    def verify_integrity(self, decision_record: Optional[FrozenDecisionRecord] = None) -> bool:
+        if self.provenance_hash != self.compute_provenance_hash():
+            return False
+        if decision_record is not None:
+            if not isinstance(decision_record, FrozenDecisionRecord):
+                return False
+            if not decision_record.verify_integrity():
+                return False
+            if decision_record.episode_id != self.episode_id:
+                return False
+            if decision_record.record_sha256 != self.decision_record_sha256:
+                return False
+        return True
 
 
 class ActiveProbeEventLog:
@@ -655,9 +830,17 @@ class ActiveProbeEventLog:
         self._seen_canonical_ids: set[str] = set()
         self._seen_provenance_hashes: set[str] = set()
 
-    def append(self, event: ActiveProbeEventRecord) -> None:
+    def append(
+        self,
+        event: ActiveProbeEventRecord,
+        decision_record: Optional[FrozenDecisionRecord] = None,
+    ) -> None:
         if not isinstance(event, ActiveProbeEventRecord):
             raise ContractViolationError("event must be an ActiveProbeEventRecord")
+        if not event.verify_integrity(decision_record):
+            raise ContractViolationError(
+                f"Event integrity or decision_record verification failed for episode_id '{event.episode_id}'"
+            )
         if event.episode_id in self._seen_episode_ids:
             raise ContractViolationError(f"Duplicate episode_id '{event.episode_id}' in append-only log")
         if event.canonical_episode_id in self._seen_canonical_ids:

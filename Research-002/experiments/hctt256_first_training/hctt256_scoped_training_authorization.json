@@ -28,13 +28,13 @@
     "final_holdout_access",
     "hardware_deployment"
   ],
-  "approval_status": "PENDING_HUMAN_APPROVAL",
-  "approver_identity": null,
+  "approval_status": "APPROVED",
+  "approver_identity": "SUNIL KUMAR  CHAVHAN",
   "created_at_utc": "2026-12-07T19:30:00Z",
   "expires_at_utc": "2026-12-14T19:30:00Z",
   "single_run_only": true,
-  "consumed": false,
-  "consumed_at_utc": null,
+  "consumed": true,
+  "consumed_at_utc": "2026-12-07T20:07:38.715927Z",
   "spec_sha256": "eea270508217c99a17121130ae8ed79572c1d87224bf01985c7ad015aa9f9bc5",
-  "integrity_sha256": "89c5f890e24c92dc9aa9648c20877e122230db6decbdac9db2e15f059ae1b0a0"
+  "integrity_sha256": "5c385d00bc1ea1b17d4df5f75313d2b151abd2557d8eafc9cccb2467878592e9"
 }

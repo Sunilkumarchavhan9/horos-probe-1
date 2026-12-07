@@ -452,9 +452,9 @@ class HCTTExperimentTrainer:
         if rng_state is not None:
             random.setstate(rng_state["python"])
             np.random.set_state(rng_state["numpy"])
-            torch.set_rng_state(rng_state["torch_cpu"])
+            torch.set_rng_state(rng_state["torch_cpu"].detach().cpu())
             if rng_state.get("torch_cuda") is not None and torch.cuda.is_available():
-                torch.cuda.set_rng_state_all(rng_state["torch_cuda"])
+                torch.cuda.set_rng_state_all([s.detach().cpu() for s in rng_state["torch_cuda"]])
         return payload
 
     def _evaluate_best_checkpoint_on_val(
@@ -468,7 +468,11 @@ class HCTTExperimentTrainer:
         """Restores best.pt prior to final validation evaluation."""
         best_payload = self.load_checkpoint(best_ckpt_path, expected_fingerprints=fingerprints)
         evaluator = HCTTReadOnlyEvaluator(audit_loader)
-        val_eval = evaluator.evaluate_hctt(self.model, val_ds, batch_size=self.train_config.batch_size)
+        self.model.to("cpu")
+        try:
+            val_eval = evaluator.evaluate_hctt(self.model, val_ds, batch_size=self.train_config.batch_size)
+        finally:
+            self.model.to(self.device)
         return {
             "selected_checkpoint_path": str(best_ckpt_path),
             "selected_checkpoint_epoch": int(best_payload["epoch"]),

@@ -1,0 +1,32 @@
+{
+  "milestone": "P64.2.1",
+  "title": "Controller Safety & Observation Integration",
+  "status": "NON_EXECUTING_HARDENING_COMPLETE",
+  "base_commit": "d2eec84bf952ec5b66494e96396a2b9b107506be",
+  "branch": "research/probe1-p6421-controller-safety-integration",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "P64-DIR": "PENDING_HUMAN_SIGN_OFF",
+    "P64-REG": "PENDING_HUMAN_SIGN_OFF",
+    "P64-EXEC": "PENDING_HUMAN_SIGN_OFF",
+    "D-01": "PENDING_HUMAN_SIGN_OFF",
+    "D-02": "PENDING_HUMAN_SIGN_OFF",
+    "D-03": "PENDING_HUMAN_SIGN_OFF",
+    "D-04": "PENDING_HUMAN_SIGN_OFF",
+    "D-05": "PENDING_HUMAN_SIGN_OFF",
+    "D-06": "PENDING_HUMAN_SIGN_OFF",
+    "D-07": "PENDING_HUMAN_SIGN_OFF",
+    "final_holdout_accessed": false,
+    "datasets_generated": false,
+    "models_trained": false,
+    "simulator_rollouts_executed": false
+  },
+  "artifacts": {
+    "controller_module": "Research-002/src/world_model_vnext/active_probe_controllers.py",
+    "p64_2_tests": "Research-002/tests/test_p64_2_simulator_adapter_controllers.py",
+    "p64_2_1_tests": "Research-002/tests/test_p64_2_1_controller_safety_integration.py"
+  }
+}

@@ -137,13 +137,15 @@ def test_safety_validator_action_and_force_checks() -> None:
     with pytest.raises(ContractViolationError):
         validator.validate_action(np.array([0.0, 0.0, 0.0, 0.0, 5.5], dtype=np.float32))
 
-    res_fn = validator.check_state_safety(_make_safe_state(normal_force_n=20.5))
+    safe_ft = np.zeros((4, 2), dtype=np.float32)
+    res_fn = validator.check_state_safety(_make_safe_state(normal_force_n=20.5), safe_ft)
     assert not res_fn.safe and "Normal force" in str(res_fn.violation_reason)
 
-    res_ft = validator.check_state_safety(_make_safe_state(normal_force_n=10.0), finger_shear_forces_n=[15.5, 2.0])
+    high_ft = np.array([[15.5, 0.0], [2.0, 0.0], [0.0, 0.0], [0.0, 0.0]], dtype=np.float32)
+    res_ft = validator.check_state_safety(_make_safe_state(normal_force_n=10.0), high_ft)
     assert not res_ft.safe and "Shear force" in str(res_ft.violation_reason)
 
-    res_slip = validator.check_state_safety(_make_safe_state(normal_force_n=10.0, slip_vel_mps=1.5e-4))
+    res_slip = validator.check_state_safety(_make_safe_state(normal_force_n=10.0, slip_vel_mps=1.5e-4), safe_ft)
     assert not res_slip.safe and res_slip.probe_contaminated
 
 
@@ -162,15 +164,16 @@ def test_p0_and_p1_shared_contract_and_determinism() -> None:
     assert p1_a.config_sha256 == p1_b.config_sha256
     assert p0.config_sha256 != p1_a.config_sha256
 
+    safe_ft = np.zeros((4, 2), dtype=np.float32)
     obs_list = [_make_safe_state(normal_force_n=9.0)]
     ts_list = [0]
     for t in range(1, 6):
         obs_list.append(_make_safe_state(normal_force_n=9.0))
         ts_list.append(t)
         obs_arr = np.stack(obs_list, axis=0)
-        act_p0 = p0.select_action(obs_arr, ts_list, decision_timestamp=5)
-        act_p1_a = p1_a.select_action(obs_arr, ts_list, decision_timestamp=5)
-        act_p1_b = p1_b.select_action(obs_arr, ts_list, decision_timestamp=5)
+        act_p0 = p0.select_action(obs_arr, ts_list, decision_timestamp=5, finger_ft=safe_ft)
+        act_p1_a = p1_a.select_action(obs_arr, ts_list, decision_timestamp=5, finger_ft=safe_ft)
+        act_p1_b = p1_b.select_action(obs_arr, ts_list, decision_timestamp=5, finger_ft=safe_ft)
 
         np.testing.assert_allclose(act_p0, np.zeros(5, dtype=np.float32))
         np.testing.assert_allclose(act_p1_a, act_p1_b)
@@ -181,12 +184,14 @@ def test_p0_and_p1_shared_contract_and_determinism() -> None:
 
 
 def test_controller_stops_on_force_or_slip_and_rejects_future_leakage() -> None:
+    safe_ft = np.zeros((4, 2), dtype=np.float32)
     p1_fn = P1SafeActiveProbeController()
     with pytest.raises(ContractViolationError):
         p1_fn.select_action(
             np.stack([_make_safe_state(normal_force_n=21.0)], axis=0),
             [0],
             decision_timestamp=5,
+            finger_ft=safe_ft,
         )
     assert p1_fn.stopped is True
     with pytest.raises(ContractViolationError):
@@ -194,6 +199,7 @@ def test_controller_stops_on_force_or_slip_and_rejects_future_leakage() -> None:
             np.stack([_make_safe_state(normal_force_n=8.0)], axis=0),
             [1],
             decision_timestamp=5,
+            finger_ft=safe_ft,
         )
 
     p1_slip = P1SafeActiveProbeController()
@@ -202,6 +208,7 @@ def test_controller_stops_on_force_or_slip_and_rejects_future_leakage() -> None:
             np.stack([_make_safe_state(normal_force_n=8.0, slip_vel_mps=2.0e-4)], axis=0),
             [2],
             decision_timestamp=5,
+            finger_ft=safe_ft,
         )
     assert p1_slip.stopped is True
     assert p1_slip.probe_contaminated is True
@@ -213,6 +220,7 @@ def test_controller_stops_on_force_or_slip_and_rejects_future_leakage() -> None:
             np.stack([_make_safe_state(), _make_safe_state()], axis=0),
             [0, 6],
             decision_timestamp=5,
+            finger_ft=safe_ft,
         )
 
 
@@ -233,13 +241,14 @@ def test_provenance_integration_with_controller_metadata() -> None:
     )
     session.start_probe()
 
+    safe_ft = np.zeros((4, 2), dtype=np.float32)
     obs_list = []
     ts_list = []
     for t in range(4):
         st = _make_safe_state(normal_force_n=8.0)
         obs_list.append(st)
         ts_list.append(t)
-        act = p1.select_action(np.stack(obs_list, axis=0), ts_list, decision_timestamp=3)
+        act = p1.select_action(np.stack(obs_list, axis=0), ts_list, decision_timestamp=3, finger_ft=safe_ft)
         nst = _make_safe_state(normal_force_n=8.2)
         session.record_probe_step(st, act, nst, step_timestamp=t)
 

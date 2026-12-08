@@ -213,6 +213,7 @@ def test_parent_init_failure_does_not_consume_authorization(tmp_path: Path):
     train_sha = compute_split_sha256(train_sids)
     val_sha = compute_split_sha256(val_sids)
     cfg_dict["device"] = "cpu"
+    cfg_dict["candidate_config_sha256"] = base_cfg.candidate_config_sha256
     cfg_dict["expected_train_split_sha256"] = train_sha
     cfg_dict["expected_val_split_sha256"] = val_sha
     cfg_dict["output_dir"] = str(tmp_path / "runs")

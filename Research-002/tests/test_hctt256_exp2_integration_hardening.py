@@ -391,6 +391,7 @@ def test_14_v2_scoped_authorization_isolation_and_pending_status(tmp_path: Path)
         output_dir=cfg.output_dir,
         checkpoint_dir=cfg.checkpoint_dir,
         entry_point="Research-002/scripts/train_hctt256.py",
+        candidate_config_sha256=cfg.candidate_config_sha256,
         now_utc=now,
     )
 
@@ -410,5 +411,6 @@ def test_14_v2_scoped_authorization_isolation_and_pending_status(tmp_path: Path)
             output_dir=cfg.output_dir,
             checkpoint_dir=cfg.checkpoint_dir,
             entry_point="Research-002/scripts/train_hctt256.py",
+            candidate_config_sha256=cfg.candidate_config_sha256,
             now_utc=now,
         )

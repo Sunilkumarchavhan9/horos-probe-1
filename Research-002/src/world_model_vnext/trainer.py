@@ -561,9 +561,12 @@ class HCTTExperimentTrainer:
         auth_artifact_path: Optional[Path | str] = None,
         entry_point: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        if TRAINING_PERMITTED == 1 and EXECUTION_AUTHORIZED == 1:
-            return None
         if self.train_config.objective_version == "v2":
+            if TRAINING_PERMITTED != 0 or EXECUTION_AUTHORIZED != 0:
+                raise TrainingAuthorizationError(
+                    f"Experiment 2 (v2) cannot bypass scoped authorization via global flags "
+                    f"(TRAINING_PERMITTED={TRAINING_PERMITTED}, EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED})."
+                )
             return verify_scoped_training_authorization_v2(
                 auth_artifact_path,
                 experiment_id=self.train_config.experiment_id,
@@ -588,6 +591,8 @@ class HCTTExperimentTrainer:
                 task_sampler_version=TASK_SAMPLER_VERSION,
                 normalization_schema_version=SCOPED_V2_NORM_SCHEMA_VERSION,
             )
+        if TRAINING_PERMITTED == 1 and EXECUTION_AUTHORIZED == 1:
+            return None
         return verify_scoped_training_authorization(
             auth_artifact_path,
             experiment_id=self.train_config.experiment_id,
@@ -1105,7 +1110,11 @@ class HCTTExperimentTrainer:
             self.load_checkpoint(resume_from, expected_fingerprints=fingerprints)
         if auth_meta is not None and auth_artifact_path is not None:
             if self.train_config.objective_version == "v2":
-                mark_authorization_v2_consumed(auth_artifact_path)
+                mark_authorization_v2_consumed(
+                    auth_artifact_path,
+                    expected_spec_sha256=auth_meta.get("spec_sha256"),
+                    expected_integrity_sha256=auth_meta.get("integrity_sha256"),
+                )
             else:
                 mark_authorization_consumed(auth_artifact_path)
 

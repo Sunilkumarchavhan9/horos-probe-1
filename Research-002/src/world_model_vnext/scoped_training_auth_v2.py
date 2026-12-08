@@ -217,15 +217,27 @@ def verify_scoped_training_authorization_v2(
 def mark_authorization_v2_consumed(
     auth_artifact_path: Path | str,
     *,
-    expected_spec_sha256: Optional[str] = None,
-    expected_integrity_sha256: Optional[str] = None,
+    expected_spec_sha256: str,
+    expected_integrity_sha256: str,
     now_utc: Optional[datetime] = None,
 ) -> Path:
     """Atomically marks a single-run v2 authorization artifact as consumed with TOCTOU checks.
 
+    Requires `expected_spec_sha256` and `expected_integrity_sha256` captured from initial
+    verification before acquiring the exclusive lock; no fallback is permitted.
+
     A pre-existing `*.consume.lock` file is never automatically deleted because it may belong
     to an active competing consumer; stale locks after process crashes require manual cleanup.
     """
+    if not _is_valid_sha256_hex(expected_spec_sha256):
+        raise TrainingAuthorizationError(
+            f"Consumption requires a valid 64-hex expected_spec_sha256, got {expected_spec_sha256!r}."
+        )
+    if not _is_valid_sha256_hex(expected_integrity_sha256):
+        raise TrainingAuthorizationError(
+            f"Consumption requires a valid 64-hex expected_integrity_sha256, got {expected_integrity_sha256!r}."
+        )
+
     path = Path(auth_artifact_path)
     lock_path = path.with_name(f"{path.name}.consume.lock")
     try:
@@ -240,11 +252,11 @@ def mark_authorization_v2_consumed(
     try:
         artifact = json.loads(path.read_text(encoding="utf-8"))
         _validate_v2_artifact_envelope(artifact, now_utc=now_utc)
-        if expected_spec_sha256 is not None and artifact.get("spec_sha256") != expected_spec_sha256:
+        if artifact.get("spec_sha256") != expected_spec_sha256:
             raise TrainingAuthorizationError(
                 "TOCTOU violation: authorization spec_sha256 changed between verification and consumption."
             )
-        if expected_integrity_sha256 is not None and artifact.get("integrity_sha256") != expected_integrity_sha256:
+        if artifact.get("integrity_sha256") != expected_integrity_sha256:
             raise TrainingAuthorizationError(
                 "TOCTOU violation: authorization integrity_sha256 changed between verification and consumption."
             )

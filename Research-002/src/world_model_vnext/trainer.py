@@ -1112,8 +1112,8 @@ class HCTTExperimentTrainer:
             if self.train_config.objective_version == "v2":
                 mark_authorization_v2_consumed(
                     auth_artifact_path,
-                    expected_spec_sha256=auth_meta.get("spec_sha256"),
-                    expected_integrity_sha256=auth_meta.get("integrity_sha256"),
+                    expected_spec_sha256=auth_meta["spec_sha256"],
+                    expected_integrity_sha256=auth_meta["integrity_sha256"],
                 )
             else:
                 mark_authorization_consumed(auth_artifact_path)

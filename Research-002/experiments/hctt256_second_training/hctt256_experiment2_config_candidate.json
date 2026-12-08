@@ -1,0 +1,70 @@
+{
+  "experiment_id": "hctt256_stage3_exp2_objective_v2",
+  "parent_experiment_id": "hctt256_stage3_first_training_v1",
+  "parent_checkpoint_sha256": "66abf7558a2f48039696393ba58aa302bcde1f35fa1dcdce016f723d71c91221",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "approval_status": "UNAPPROVED_CANDIDATE"
+  },
+  "architecture": {
+    "model_identifier": "HOROS-WM-vNext-alpha",
+    "d_model": 256,
+    "num_layers": 6,
+    "num_heads": 8,
+    "d_head": 32,
+    "total_parameters": 5440353
+  },
+  "objective_v2": {
+    "objective_version": "hctt256_objective_v2.0",
+    "objective_authorized_for_training": false,
+    "num_operational_modes": 5,
+    "focal_gamma": 2.0,
+    "weight_state_dynamics": 0.5,
+    "weight_wrench_dynamics": 0.5,
+    "weight_mode_focal": 1.0,
+    "weight_sys_id": 1.0,
+    "weight_uncertainty": 0.25,
+    "weight_distill": 0.0,
+    "min_state_logvar": -4.0,
+    "max_state_logvar": 4.0,
+    "min_wrench_logvar": -4.0,
+    "max_wrench_logvar": 4.0,
+    "logvar_prior_mean": 0.0,
+    "logvar_prior_weight": 0.05,
+    "nll_weight": 0.5,
+    "mse_weight": 1.0,
+    "deterministic_mode": false,
+    "class_weight_strategy": "effective_number",
+    "class_weight_beta": 0.999,
+    "class_weight_cap": 10.0,
+    "min_target_std_for_supervision": 0.0001,
+    "trust_error_scale": 1.0
+  },
+  "objective_v2_sha256": "f20ec5982bd440ec3688f35cdd060a916420a7ce47fd948a946af1b01abcc2d7",
+  "normalization": {
+    "source_split": "train",
+    "per_task": true,
+    "per_channel": true,
+    "min_channel_std": 0.001,
+    "sys_id_variance_gate": true
+  },
+  "training_schedule": {
+    "seed": 3402026,
+    "epochs": 40,
+    "batch_size": 32,
+    "learning_rate": 0.0003,
+    "min_learning_rate": 1e-05,
+    "weight_decay": 0.01,
+    "warmup_epochs": 3,
+    "grad_clip_norm": 1.0,
+    "early_stopping_patience": 8
+  },
+  "splits": {
+    "train_split_sha256": "9c834469db58b35a00e7ecfbe1de47f01c2fb8208d3df4619ae110e735eb0a05",
+    "val_split_sha256": "abb61490948828b06120e23debe1eee6631770d349b597e9a0333360b6bc705e"
+  },
+  "candidate_config_sha256": "c4db70298c5d1f9c14d367087a8e36f4aac20c27611a628f41c5419a8d291879"
+}

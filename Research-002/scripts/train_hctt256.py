@@ -32,7 +32,13 @@ def parse_args() -> argparse.Namespace:
         "--resume",
         type=Path,
         default=None,
-        help="Optional checkpoint path to resume training from.",
+        help="Optional checkpoint path to resume training from (same experiment).",
+    )
+    parser.add_argument(
+        "--initialize-from",
+        type=Path,
+        default=None,
+        help="Optional SHA-256 verified parent checkpoint path for weights-only initialization.",
     )
     parser.add_argument(
         "--device",
@@ -69,6 +75,7 @@ def main() -> int:
 
     report = trainer.train(
         resume_from=args.resume,
+        initialize_from=args.initialize_from,
         auth_artifact_path=args.auth_artifact,
         entry_point="Research-002/scripts/train_hctt256.py",
     )

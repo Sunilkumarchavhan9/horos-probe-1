@@ -55,6 +55,7 @@ from .scoped_training_auth import (
     mark_authorization_consumed,
     verify_scoped_training_authorization,
 )
+from .scoped_training_auth_v2 import verify_scoped_training_authorization_v2
 from .target_loader import AuditTargetLoader
 
 
@@ -126,6 +127,8 @@ class HCTTTrainingConfig:
     objective_version: str = "v1"
     task_sampling_strategy: str = "interleaved"
     objective_v2_config: Optional[Dict[str, Any]] = None
+    parent_checkpoint_sha256: Optional[str] = None
+    normalization_config: Optional[Dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         if self.epochs < 1 or self.batch_size < 1:
@@ -140,6 +143,13 @@ class HCTTTrainingConfig:
             raise ContractViolationError(f"Unsupported objective_version: {self.objective_version!r}")
         if self.task_sampling_strategy not in ("interleaved", "oversample_smaller", "undersample_larger"):
             raise ContractViolationError(f"Unsupported task_sampling_strategy: {self.task_sampling_strategy!r}")
+        if self.objective_version == "v2" or self.experiment_id != "hctt256_stage3_first_training_v1":
+            for dir_name, dir_val in (("output_dir", self.output_dir), ("checkpoint_dir", self.checkpoint_dir)):
+                norm_p = str(dir_val).replace("\\", "/").lower()
+                if "hctt256_first_training" in norm_p:
+                    raise ContractViolationError(
+                        f"Experiment 2 {dir_name} ({dir_val!r}) must be isolated from hctt256_first_training"
+                    )
 
     def to_dict(self) -> Dict[str, Any]:
         base = asdict(self)
@@ -148,18 +158,90 @@ class HCTTTrainingConfig:
             self.objective_version == "v1"
             and self.task_sampling_strategy == "interleaved"
             and self.objective_v2_config is None
+            and self.parent_checkpoint_sha256 is None
+            and self.normalization_config is None
         ):
             base.pop("objective_version", None)
             base.pop("task_sampling_strategy", None)
             base.pop("objective_v2_config", None)
+            base.pop("parent_checkpoint_sha256", None)
+            base.pop("normalization_config", None)
         return base
 
     @classmethod
     def from_json(cls, path: Path | str) -> "HCTTTrainingConfig":
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        valid_fields = set(cls.__dataclass_fields__.keys())
-        filtered = {k: v for k, v in raw.items() if k in valid_fields}
-        return cls(**filtered)
+        if not isinstance(raw, dict):
+            raise ContractViolationError("Config JSON must be an object")
+
+        # Nested Experiment 2 candidate schema detection & strict parsing
+        is_nested_v2 = (
+            raw.get("objective_version") == "v2"
+            or "objective_v2" in raw
+            or "training_schedule" in raw
+            or "task_sampler" in raw
+        )
+        if not is_nested_v2:
+            valid_fields = set(cls.__dataclass_fields__.keys())
+            filtered = {k: v for k, v in raw.items() if k in valid_fields}
+            return cls(**filtered)
+
+        for req_sec in ("experiment_id", "objective_v2", "task_sampler", "training_schedule", "splits", "normalization"):
+            if req_sec not in raw:
+                raise ContractViolationError(f"Experiment 2 config missing required section '{req_sec}'")
+        for req_dir in ("output_dir", "checkpoint_dir"):
+            if req_dir not in raw or not str(raw[req_dir]).strip():
+                raise ContractViolationError(f"Experiment 2 config missing required directory '{req_dir}'")
+
+        # Validate nested objective_v2 config strictly
+        obj_v2 = HCTTObjectiveV2Config(**raw["objective_v2"])
+        if "objective_v2_sha256" in raw and raw["objective_v2_sha256"] != obj_v2.config_sha256:
+            raise ContractViolationError("Experiment 2 objective_v2_sha256 mismatch against objective_v2 fields")
+
+        ts_sec = raw["task_sampler"]
+        if "task_sampling_strategy" not in ts_sec:
+            raise ContractViolationError("Experiment 2 task_sampler missing 'task_sampling_strategy'")
+
+        sched = raw["training_schedule"]
+        for req_k in ("seed", "epochs", "batch_size", "learning_rate", "min_learning_rate", "weight_decay", "warmup_epochs", "grad_clip_norm", "early_stopping_patience"):
+            if req_k not in sched:
+                raise ContractViolationError(f"Experiment 2 training_schedule missing '{req_k}'")
+
+        splits = raw["splits"]
+        if "train_split_sha256" not in splits or "val_split_sha256" not in splits:
+            raise ContractViolationError("Experiment 2 splits missing train_split_sha256 or val_split_sha256")
+
+        norm_sec = raw["normalization"]
+        if norm_sec.get("source_split") != "train":
+            raise ContractViolationError("Experiment 2 normalization.source_split must be 'train'")
+
+        return cls(
+            experiment_id=str(raw["experiment_id"]),
+            production_root=str(raw.get("production_root", "Research-002/experiments/stage3_production")),
+            split_manifest_path=str(
+                raw.get("split_manifest_path", "Research-002/experiments/stage3_production/stage34_episode_split_manifest.json")
+            ),
+            output_dir=str(raw["output_dir"]),
+            checkpoint_dir=str(raw["checkpoint_dir"]),
+            seed=int(sched["seed"]),
+            epochs=int(sched["epochs"]),
+            batch_size=int(sched["batch_size"]),
+            learning_rate=float(sched["learning_rate"]),
+            min_learning_rate=float(sched["min_learning_rate"]),
+            weight_decay=float(sched["weight_decay"]),
+            warmup_epochs=int(sched["warmup_epochs"]),
+            grad_clip_norm=float(sched["grad_clip_norm"]),
+            early_stopping_patience=int(sched["early_stopping_patience"]),
+            device=str(raw.get("device", "auto")),
+            expected_train_split_sha256=str(splits["train_split_sha256"]),
+            expected_val_split_sha256=str(splits["val_split_sha256"]),
+            expected_calib_split_sha256=str(splits.get("calib_split_sha256", EXPECTED_STAGE3_SPLIT_SHA256["calib"])),
+            objective_version="v2",
+            task_sampling_strategy=str(ts_sec["task_sampling_strategy"]),
+            objective_v2_config=obj_v2.to_dict(),
+            parent_checkpoint_sha256=raw.get("parent_checkpoint_sha256"),
+            normalization_config=dict(norm_sec),
+        )
 
 
 def interleave_task_batches(
@@ -465,6 +547,23 @@ class HCTTExperimentTrainer:
     ) -> Optional[Dict[str, Any]]:
         if TRAINING_PERMITTED == 1 and EXECUTION_AUTHORIZED == 1:
             return None
+        if self.train_config.objective_version == "v2":
+            return verify_scoped_training_authorization_v2(
+                auth_artifact_path,
+                experiment_id=self.train_config.experiment_id,
+                model_identifier=self.arch_config.model_identifier,
+                resolved_runtime_config_sha256=self.config_sha256,
+                parent_checkpoint_sha256=self.train_config.parent_checkpoint_sha256,
+                train_split_sha256=self.train_config.expected_train_split_sha256,
+                val_split_sha256=self.train_config.expected_val_split_sha256,
+                epochs=self.train_config.epochs,
+                batch_size=self.train_config.batch_size,
+                seed=self.train_config.seed,
+                objective_sha256=self.objective_sha256,
+                output_dir=self.train_config.output_dir,
+                checkpoint_dir=self.train_config.checkpoint_dir,
+                entry_point=entry_point,
+            )
         return verify_scoped_training_authorization(
             auth_artifact_path,
             experiment_id=self.train_config.experiment_id,
@@ -520,11 +619,27 @@ class HCTTExperimentTrainer:
     def preflight_verify(self) -> Dict[str, Any]:
         """Runs read-only dataset, fingerprint, and single-batch no-grad forward/loss verification."""
         train_ds, val_ds, audit_loader, fingerprints = self.load_verified_datasets()
+        if self.train_config.objective_version == "v2":
+            self.prepare_v2_statistics(
+                train_ds=train_ds,
+                audit_loader=audit_loader,
+                val_sample_ids=[ep.sample_id for ep in val_ds.episodes],
+            )
         self.model.eval()
 
-        train_batches = interleave_task_batches(
-            train_ds, batch_size=self.train_config.batch_size, seed=self.train_config.seed, shuffle=False
-        )
+        if self.train_config.task_sampling_strategy in ("oversample_smaller", "undersample_larger"):
+            train_batches, sampler_summary = build_task_balanced_batches(
+                train_ds,
+                batch_size=self.train_config.batch_size,
+                seed=self.train_config.seed,
+                strategy=self.train_config.task_sampling_strategy,
+                val_sample_ids=[ep.sample_id for ep in val_ds.episodes],
+            )
+        else:
+            train_batches = interleave_task_batches(
+                train_ds, batch_size=self.train_config.batch_size, seed=self.train_config.seed, shuffle=False
+            )
+            sampler_summary = None
         val_batches = interleave_task_batches(
             val_ds, batch_size=self.train_config.batch_size, seed=self.train_config.seed, shuffle=False
         )
@@ -541,17 +656,27 @@ class HCTTExperimentTrainer:
                     b["sample_ids"], b["anchor_steps"], st["future_mask"], horizon=self.arch_config.max_future_horizon
                 )
                 out = self.model(**_move_dict_tensors(mi, self.device))
-                losses = self.loss_fn(out, _move_dict_tensors(st, self.device), _move_dict_tensors(at, self.device))
-                batch_summaries[task] = {
-                    "loss_total": float(losses["loss_total"].item()),
-                    "l_sim_dynamics": float(losses["l_sim_dynamics"].item()),
-                    "l_mode_focal": float(losses["l_mode_focal"].item()),
-                    "l_sys_id": float(losses["l_sys_id"].item()),
-                    "l_distill": float(losses["l_distill"].item()),
-                }
+                for v in out.values():
+                    if isinstance(v, torch.Tensor) and not torch.isfinite(v).all():
+                        raise ContractViolationError(f"Non-finite model output during preflight for task '{task}'")
+                losses = self._compute_losses(task=task, outputs=out, sim_targets=st, audit_targets=at)
+                if not torch.isfinite(losses["loss_total"]):
+                    raise ContractViolationError(f"Non-finite preflight loss for task '{task}'")
+                if self.train_config.objective_version == "v2":
+                    batch_summaries[task] = losses["component_breakdown"]
+                else:
+                    batch_summaries[task] = {
+                        "loss_total": float(losses["loss_total"].item()),
+                        "l_sim_dynamics": float(losses["l_sim_dynamics"].item()),
+                        "l_mode_focal": float(losses["l_mode_focal"].item()),
+                        "l_sys_id": float(losses["l_sys_id"].item()),
+                        "l_distill": float(losses["l_distill"].item()),
+                    }
 
         return {
             "preflight_ok": True,
+            "objective_version": self.train_config.objective_version,
+            "objective_sha256": self.objective_sha256,
             "training_permitted": TRAINING_PERMITTED,
             "execution_authorized": EXECUTION_AUTHORIZED,
             "device": str(self.device),
@@ -563,6 +688,7 @@ class HCTTExperimentTrainer:
             "val_episodes": len(val_ds.episodes),
             "val_windows": len(val_ds.windows),
             "val_batches_per_epoch": len(val_batches),
+            "sampler_summary": asdict(sampler_summary) if sampler_summary is not None else None,
             "fingerprints": fingerprints,
             "sample_no_grad_losses": batch_summaries,
         }
@@ -614,6 +740,60 @@ class HCTTExperimentTrainer:
             )
         return self.loss_fn(outputs, st_dev, at_dev)
 
+    def _arch_config_sha256(self) -> str:
+        return hashlib.sha256(
+            json.dumps(asdict(self.arch_config), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+    def _task_sampler_sha256(self) -> str:
+        return hashlib.sha256(
+            json.dumps(
+                {
+                    "task_sampler_version": TASK_SAMPLER_VERSION,
+                    "task_sampling_strategy": self.train_config.task_sampling_strategy,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+
+    def _class_weights_sha256(self) -> str:
+        if self.class_weights is None:
+            raise ContractViolationError("class_weights must be prepared before hashing")
+        vals = [round(float(x), 7) for x in self.class_weights.detach().cpu().tolist()]
+        return hashlib.sha256(json.dumps(vals, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    def initialize_from_parent_checkpoint(
+        self,
+        parent_ckpt_path: Path | str,
+        *,
+        expected_sha256: Optional[str] = None,
+    ) -> str:
+        """Weights-only parent initialization with SHA-256 & architecture verification.
+
+        Does NOT restore optimizer, scheduler, epoch, global_step, or RNG state.
+        """
+        path = Path(parent_ckpt_path)
+        if not path.is_file():
+            raise ContractViolationError(f"Parent checkpoint not found: {path}")
+        actual_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        pinned_sha = expected_sha256 or self.train_config.parent_checkpoint_sha256
+        if not pinned_sha:
+            raise ContractViolationError("expected_sha256 or parent_checkpoint_sha256 is required for parent initialization")
+        if actual_sha != pinned_sha:
+            raise ContractViolationError(f"Parent checkpoint SHA-256 mismatch: {actual_sha} != {pinned_sha}")
+
+        payload = torch.load(path, map_location=self.device, weights_only=False)
+        if "model_state_dict" not in payload or "arch_config" not in payload:
+            raise ContractViolationError("Parent checkpoint missing model_state_dict or arch_config")
+
+        parent_arch = HCTTArchitectureConfig(**payload["arch_config"])
+        if parent_arch != self.arch_config:
+            raise ContractViolationError("Parent checkpoint architecture incompatible with current HCTTArchitectureConfig")
+
+        self.model.load_state_dict(payload["model_state_dict"])
+        return actual_sha
+
     def save_checkpoint(self, path: Path | str, *, epoch: int, fingerprints: Dict[str, str], val_loss: float) -> Path:
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -639,11 +819,20 @@ class HCTTExperimentTrainer:
             "rng_state": rng_state,
         }
         if self.train_config.objective_version == "v2":
+            if self.normalization_stats is None or self.class_weights is None:
+                raise ContractViolationError(
+                    "Cannot save v2 checkpoint before normalization_stats and class_weights are prepared"
+                )
             payload["objective_version"] = "v2"
             payload["objective_sha256"] = self.objective_sha256
-            payload["normalization_stats_sha256"] = (
-                self.normalization_stats.stats_sha256 if self.normalization_stats is not None else None
-            )
+            payload["arch_config_sha256"] = self._arch_config_sha256()
+            payload["task_sampler_version"] = TASK_SAMPLER_VERSION
+            payload["task_sampling_strategy"] = self.train_config.task_sampling_strategy
+            payload["task_sampler_sha256"] = self._task_sampler_sha256()
+            payload["parent_checkpoint_sha256"] = self.train_config.parent_checkpoint_sha256
+            payload["normalization_stats_sha256"] = self.normalization_stats.stats_sha256
+            payload["class_weights_sha256"] = self._class_weights_sha256()
+            payload["seed"] = self.train_config.seed
         torch.save(payload, out_path)
         return out_path
 
@@ -679,12 +868,24 @@ class HCTTExperimentTrainer:
                         f"Checkpoint fingerprint '{k}' mismatch: {ckpt_fp.get(k)} != {expected_v}"
                     )
         if self.train_config.objective_version == "v2":
+            if self.normalization_stats is None or self.class_weights is None:
+                raise ContractViolationError(
+                    "Cannot restore v2 checkpoint before normalization_stats and class_weights are prepared"
+                )
             if payload.get("objective_sha256") != self.objective_sha256:
                 raise ContractViolationError(
                     f"Checkpoint objective_sha256 mismatch: {payload.get('objective_sha256')} != {self.objective_sha256}"
                 )
-            if self.normalization_stats is not None and payload.get("normalization_stats_sha256") != self.normalization_stats.stats_sha256:
+            if payload.get("arch_config_sha256") != self._arch_config_sha256():
+                raise ContractViolationError("Checkpoint arch_config_sha256 mismatch")
+            if payload.get("task_sampler_sha256") != self._task_sampler_sha256():
+                raise ContractViolationError("Checkpoint task_sampler_sha256 mismatch")
+            if payload.get("parent_checkpoint_sha256") != self.train_config.parent_checkpoint_sha256:
+                raise ContractViolationError("Checkpoint parent_checkpoint_sha256 mismatch")
+            if payload.get("normalization_stats_sha256") != self.normalization_stats.stats_sha256:
                 raise ContractViolationError("Checkpoint normalization_stats_sha256 mismatch")
+            if payload.get("class_weights_sha256") != self._class_weights_sha256():
+                raise ContractViolationError("Checkpoint class_weights_sha256 mismatch")
 
         self.model.load_state_dict(payload["model_state_dict"])
         self.optimizer.load_state_dict(payload["optimizer_state_dict"])
@@ -729,10 +930,13 @@ class HCTTExperimentTrainer:
     def train(
         self,
         resume_from: Optional[Path | str] = None,
+        initialize_from: Optional[Path | str] = None,
         auth_artifact_path: Optional[Path | str] = None,
         entry_point: Optional[str] = SCOPED_ENTRY_POINT,
     ) -> Dict[str, Any]:
         """Executes HCTT-256 training ONLY when human authorization is granted."""
+        if resume_from is not None and initialize_from is not None:
+            raise ContractViolationError("Cannot specify both resume_from and initialize_from")
         auth_meta = self.assert_training_authorized(
             auth_artifact_path=auth_artifact_path,
             entry_point=entry_point,
@@ -746,7 +950,9 @@ class HCTTExperimentTrainer:
             )
         if auth_meta is not None and auth_artifact_path is not None:
             mark_authorization_consumed(auth_artifact_path)
-        if resume_from is not None:
+        if initialize_from is not None:
+            self.initialize_from_parent_checkpoint(initialize_from)
+        elif resume_from is not None:
             self.load_checkpoint(resume_from, expected_fingerprints=fingerprints)
 
         ckpt_dir = self._resolve_path(self.train_config.checkpoint_dir)

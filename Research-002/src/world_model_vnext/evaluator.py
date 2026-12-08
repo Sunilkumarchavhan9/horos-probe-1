@@ -546,6 +546,7 @@ class HCTTReadOnlyEvaluator:
         nominal_alpha: float = 0.10,
         bootstrap_replicates: int = DEFAULT_BOOTSTRAP_REPLICATES,
         bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
+        normalization_stats: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Executes full strictly read-only evaluation (torch.no_grad(), zero weight updates)."""
         self.verify_dataset_eligibility(dataset, self.target_loader)
@@ -564,6 +565,13 @@ class HCTTReadOnlyEvaluator:
         all_pred_mass: List[np.ndarray] = []
         all_unc_step1: List[np.ndarray] = []
         all_err_step1: List[np.ndarray] = []
+        all_state_unc_phys: List[np.ndarray] = []
+        all_wrench_unc_phys: List[np.ndarray] = []
+        all_wrench_err_step1: List[np.ndarray] = []
+        all_state_unc_norm: List[np.ndarray] = []
+        all_wrench_unc_norm: List[np.ndarray] = []
+        all_state_err_norm: List[np.ndarray] = []
+        all_wrench_err_norm: List[np.ndarray] = []
         all_ood_labels: List[np.ndarray] = []
         all_finite = True
 
@@ -636,9 +644,29 @@ class HCTTReadOnlyEvaluator:
 
                 # Step-1 L2 error & uncertainty for OOD / AURC / conformal
                 step1_l2 = np.linalg.norm(pred_s[:, 0, :] - true_s[:, 0, :], axis=-1)
+                step1_w_l2 = np.linalg.norm(pred_w[:, 0, :] - true_w[:, 0, :], axis=-1)
                 step1_unc = out["pred_uncertainty_total"][:, 0].cpu().numpy()
+                state_unc_phys_b = np.mean(np.exp(0.5 * out["pred_state_logvar"][:, 0, :].cpu().numpy()), axis=-1)
+                wrench_unc_phys_b = np.mean(np.exp(0.5 * out["pred_wrench_logvar"][:, 0, :].cpu().numpy()), axis=-1)
                 all_err_step1.append(step1_l2)
                 all_unc_step1.append(step1_unc)
+                all_state_unc_phys.append(state_unc_phys_b)
+                all_wrench_unc_phys.append(wrench_unc_phys_b)
+                all_wrench_err_step1.append(step1_w_l2)
+
+                if normalization_stats is not None and batch["task"] in getattr(normalization_stats, "by_task", {}):
+                    t_stats = normalization_stats.by_task[batch["task"]]
+                    st_std = np.maximum(np.asarray(t_stats.state_std, dtype=np.float64), 1e-6)
+                    wr_std = np.maximum(np.asarray(t_stats.wrench_std, dtype=np.float64), 1e-6)
+                    raw_s_lv = out.get("raw_state_logvar", out["pred_state_logvar"])[:, 0, :].cpu().numpy()
+                    raw_w_lv = out.get("raw_wrench_logvar", out["pred_wrench_logvar"])[:, 0, :].cpu().numpy()
+                    s_lv_n = np.clip(raw_s_lv - 2.0 * np.log(st_std), -4.0, 4.0)
+                    w_lv_n = np.clip(raw_w_lv - 2.0 * np.log(wr_std), -4.0, 4.0)
+                    all_state_unc_norm.append(np.mean(np.exp(0.5 * s_lv_n), axis=-1))
+                    all_wrench_unc_norm.append(np.mean(np.exp(0.5 * w_lv_n), axis=-1))
+                    all_state_err_norm.append(np.sqrt(np.mean(((pred_s[:, 0, :] - true_s[:, 0, :]) / st_std) ** 2, axis=-1)))
+                    all_wrench_err_norm.append(np.sqrt(np.mean(((pred_w[:, 0, :] - true_w[:, 0, :]) / wr_std) ** 2, axis=-1)))
+
                 ood_bin = np.array([0 if st == "nominal" else 1 for st in audit_targets["strata"]], dtype=np.int64)
                 all_ood_labels.append(ood_bin)
 
@@ -686,7 +714,47 @@ class HCTTReadOnlyEvaluator:
 
         err1 = np.concatenate(all_err_step1) if all_err_step1 else np.zeros(0)
         unc1 = np.concatenate(all_unc_step1) if all_unc_step1 else np.zeros(0)
+        s_unc_p = np.concatenate(all_state_unc_phys) if all_state_unc_phys else np.zeros(0)
+        w_unc_p = np.concatenate(all_wrench_unc_phys) if all_wrench_unc_phys else np.zeros(0)
+        w_err1 = np.concatenate(all_wrench_err_step1) if all_wrench_err_step1 else np.zeros(0)
         ood_y = np.concatenate(all_ood_labels) if all_ood_labels else np.zeros(0, dtype=np.int64)
+
+        v2_uncertainty_metrics: Dict[str, Any] = {
+            "epistemic_calibration_status": "UNCALIBRATED_PREDICTIVE_VARIANCE_ONLY",
+            "state_uncertainty_physical": {
+                "metric": "mean(exp(0.5 * pred_state_logvar[:, 0, :]))",
+                "units": "physical_state_units",
+                "mean": round(float(np.mean(s_unc_p)), 6) if s_unc_p.size else None,
+                "ood_auroc": _compute_auroc(s_unc_p, ood_y),
+                "error_corr": _safe_corr(s_unc_p, err1),
+            },
+            "wrench_uncertainty_physical": {
+                "metric": "mean(exp(0.5 * pred_wrench_logvar[:, 0, :]))",
+                "units": "physical_wrench_units",
+                "mean": round(float(np.mean(w_unc_p)), 6) if w_unc_p.size else None,
+                "ood_auroc": _compute_auroc(w_unc_p, ood_y),
+                "error_corr": _safe_corr(w_unc_p, w_err1),
+            },
+        }
+        if all_state_unc_norm:
+            s_unc_n = np.concatenate(all_state_unc_norm)
+            w_unc_n = np.concatenate(all_wrench_unc_norm)
+            s_err_n = np.concatenate(all_state_err_norm)
+            w_err_n = np.concatenate(all_wrench_err_norm)
+            v2_uncertainty_metrics["state_uncertainty_normalized"] = {
+                "metric": "mean(exp(0.5 * clip(raw_state_logvar - 2*log(state_std), -4, 4)))",
+                "units": "train_standardized_dimensionless",
+                "mean": round(float(np.mean(s_unc_n)), 6),
+                "ood_auroc": _compute_auroc(s_unc_n, ood_y),
+                "error_corr": _safe_corr(s_unc_n, s_err_n),
+            }
+            v2_uncertainty_metrics["wrench_uncertainty_normalized"] = {
+                "metric": "mean(exp(0.5 * clip(raw_wrench_logvar - 2*log(wrench_std), -4, 4)))",
+                "units": "train_standardized_dimensionless",
+                "mean": round(float(np.mean(w_unc_n)), 6),
+                "ood_auroc": _compute_auroc(w_unc_n, ood_y),
+                "error_corr": _safe_corr(w_unc_n, w_err_n),
+            }
 
         conformal_by_mode: Dict[str, Any] = {}
         if q_attached:
@@ -718,6 +786,8 @@ class HCTTReadOnlyEvaluator:
             "sysid_mass": {"r2": _compute_r2(mass_t, mass_p), **_safe_corr(mass_t, mass_p)},
             "ood_auroc": _compute_auroc(unc1, ood_y),
             "uncertainty_error_corr": _safe_corr(unc1, err1),
+            "ood_metric_used": "legacy_v1_pred_uncertainty_total_step1",
+            "v2_uncertainty_metrics": v2_uncertainty_metrics,
             "conformal_nominal_target": round(1.0 - nominal_alpha, 4),
             "conformal_coverage": conformal_by_mode if q_attached else "UNCALIBRATED_PRETRAINING",
             "benchmark_acceptance_targets": BENCHMARK_ACCEPTANCE_TARGETS,

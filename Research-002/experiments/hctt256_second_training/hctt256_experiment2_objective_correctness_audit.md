@@ -17,7 +17,7 @@
    - For standardized residual $\tilde{e}^2$ and standardized log-variance $v$, the variance-dependent objective is:
      $$\mathcal{L}(v) = \frac{w_{\text{nll}}}{2}\left(\tilde{e}^2 e^{-v} + v\right) + w_{\text{prior}}(v - m_{\text{prior}})^2$$
    - Setting $\partial \mathcal{L} / \partial v = \frac{w_{\text{nll}}}{2}(1 - \tilde{e}^2 e^{-v}) + 2 w_{\text{prior}}(v - m_{\text{prior}}) = 0$:
-     - **Zero residual ($\tilde{e}^2 = 0$):** $v^* = m_{\text{prior}} - \frac{w_{\text{nll}}}{4 w_{\text{prior}}}$. With $m_{\text{prior}} = 0.0, w_{\text{nll}} = 0.50, w_{\text{prior}} = 0.05$, the exact zero-residual optimum is **$v^* = -2.5$** (not `0.0`!), corresponding to standardized std $e^{-1.25} \approx 0.287$, safely inside $[-4, 4]$.
+     - **Zero residual ($\tilde{e}^2 = 0$), dynamics uncertainty term only:** $v^* = m_{\text{prior}} - \frac{w_{\text{nll}}}{4 w_{\text{prior}}}$. With $m_{\text{prior}} = 0.0, w_{\text{nll}} = 0.50, w_{\text{prior}} = 0.05$, the zero-residual optimum **for the dynamics NLL + prior term** is **$v^* = -2.5$** (not `0.0`!), corresponding to standardized std $e^{-1.25} \approx 0.287$, safely inside $[-4, 4]$. Note that the complete Experiment 2 objective also includes separate uncertainty-alignment terms (`state_uncertainty`, `wrench_uncertainty`), which can shift the combined optimum when active.
      - **Unit standardized residual ($\tilde{e}^2 = 1$):** Both terms vanish at **$v^* = 0.0$** ($\sigma_{\text{norm}} = 1.0$).
      - **Large residual ($\tilde{e}^2 \gg 1$):** $\tilde{e}^2 e^{-v}$ dominates and pushes $v$ upward toward $\log(\tilde{e}^2)$ until bounded by $v_{\max} = 4.0$.
 

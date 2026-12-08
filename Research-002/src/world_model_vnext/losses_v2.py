@@ -285,22 +285,28 @@ def compute_train_only_class_weights(
     # Water-filling projection onto [0, cap] with mean == 1.0 across present classes
     w = raw / np.mean(raw)
     n_present = float(w.size)
-    for _ in range(w.size + 1):
-        over = w > cap + 1e-12
-        if not np.any(over):
+    if cap * n_present < n_present - 1e-9:
+        raise ContractViolationError(f"Infeasible class-weight cap {cap} for {int(n_present)} present classes")
+    capped = np.zeros(w.shape, dtype=bool)
+    for _ in range(w.size + 2):
+        new_over = (~capped) & (w > cap)
+        if not np.any(new_over):
             break
-        w[over] = cap
-        free = ~over
+        capped |= new_over
+        w[capped] = cap
+        free = ~capped
         if not np.any(free):
             break
-        rem = n_present - float(np.sum(w[over]))
+        rem = n_present - float(np.sum(w[capped]))
         free_sum = float(np.sum(w[free]))
-        if free_sum > 0.0 and rem > 0.0:
-            w[free] *= rem / free_sum
+        if free_sum <= 0.0 or rem < -1e-9:
+            raise ContractViolationError("Class-weight water-filling redistribution became infeasible")
+        w[free] *= max(0.0, rem) / free_sum
 
-    w = np.clip(w, 0.0, cap)
-    weights[present] = w
-    return torch.from_numpy(weights.astype(np.float32))
+    w_f32 = np.minimum(np.clip(w, 0.0, cap).astype(np.float32), np.float32(cap))
+    out = np.zeros(counts.size, dtype=np.float32)
+    out[present] = w_f32
+    return torch.from_numpy(out)
 
 
 class HCTTMultiObjectiveLossV2(nn.Module):

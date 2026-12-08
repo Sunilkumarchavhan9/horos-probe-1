@@ -349,6 +349,8 @@ def test_20_21_22_23_24_padding_v1_compat_and_trainer_v2_auth_disabled(tmp_path:
         objective_version="v2",
         task_sampling_strategy="oversample_smaller",
         objective_v2_config=cand["objective_v2"],
+        output_dir=str(tmp_path / "runs_v2"),
+        checkpoint_dir=str(tmp_path / "ckpts_v2"),
     )
     v2_trainer = HCTTExperimentTrainer(train_config=v2_cfg, repo_root=REPO_ROOT)
     with pytest.raises(TrainingAuthorizationError):
@@ -360,6 +362,8 @@ def test_20_21_22_23_24_padding_v1_compat_and_trainer_v2_auth_disabled(tmp_path:
         objective_version="v2",
         task_sampling_strategy="oversample_smaller",
         objective_v2_config=cand["objective_v2"],
+        output_dir=str(tmp_path / "runs_v2_mock"),
+        checkpoint_dir=str(tmp_path / "ckpts_v2_mock"),
         expected_train_split_sha256=train_sha,
     )
     v2_trainer_mock = HCTTExperimentTrainer(train_config=v2_cfg_mock, repo_root=REPO_ROOT)

@@ -47,13 +47,14 @@ V2_AUTH_PATH = EXP2_DIR / "hctt256_experiment2_scoped_training_authorization.jso
 def _make_approved_v2_artifact(
     tmp_path: Path,
     *,
+    now: datetime | None = None,
     overrides: dict | None = None,
     name: str = "auth_v2.json",
 ) -> tuple[Path, dict]:
     base = json.loads(V2_AUTH_PATH.read_text(encoding="utf-8"))
-    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
-    base["created_at_utc"] = (now - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
-    base["expires_at_utc"] = (now + timedelta(days=7)).isoformat().replace("+00:00", "Z")
+    ref_now = now or datetime.now(timezone.utc)
+    base["created_at_utc"] = (ref_now - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+    base["expires_at_utc"] = (ref_now + timedelta(days=7)).isoformat().replace("+00:00", "Z")
     base["approval_status"] = APPROVED_STATUS
     base["approver_identity"] = "synthetic_reviewer"
     base["consumed"] = False
@@ -89,7 +90,7 @@ def _verify_with_defaults(auth_path: Path | None, *, overrides: dict | None = No
         "objective_version": SCOPED_V2_OBJECTIVE_VERSION,
         "task_sampler_version": SCOPED_V2_SAMPLER_VERSION,
         "normalization_schema_version": SCOPED_V2_NORM_SCHEMA_VERSION,
-        "now_utc": datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc),
+        "now_utc": datetime.now(timezone.utc),
     }
     if overrides:
         kwargs.update(overrides)
@@ -113,37 +114,51 @@ def test_global_governance_and_repo_artifacts_remain_locked():
 
 
 def test_rejects_missing_pending_expired_early_and_consumed(tmp_path: Path):
+    now = datetime.now(timezone.utc)
     with pytest.raises(TrainingAuthorizationError, match="no v2 authorization artifact"):
-        _verify_with_defaults(None)
+        _verify_with_defaults(None, overrides={"now_utc": now})
 
     with pytest.raises(TrainingAuthorizationError, match="not approved"):
-        _verify_with_defaults(V2_AUTH_PATH)
+        _verify_with_defaults(V2_AUTH_PATH, overrides={"now_utc": now})
 
-    expired_path, _ = _verify_and_make_expired(tmp_path)
+    expired_path, _ = _verify_and_make_expired(tmp_path, now=now)
     with pytest.raises(TrainingAuthorizationError, match="expired"):
-        _verify_with_defaults(expired_path)
+        _verify_with_defaults(expired_path, overrides={"now_utc": now})
 
     future_created, _ = _make_approved_v2_artifact(
         tmp_path,
-        overrides={"created_at_utc": "2026-12-09T00:00:00Z", "expires_at_utc": "2026-12-15T00:00:00Z"},
+        now=now,
+        overrides={
+            "created_at_utc": (now + timedelta(days=1)).isoformat().replace("+00:00", "Z"),
+            "expires_at_utc": (now + timedelta(days=7)).isoformat().replace("+00:00", "Z"),
+        },
         name="future_auth.json",
     )
     with pytest.raises(TrainingAuthorizationError, match="before created_at_utc"):
-        _verify_with_defaults(future_created)
+        _verify_with_defaults(future_created, overrides={"now_utc": now})
 
     consumed_path, _ = _make_approved_v2_artifact(
         tmp_path,
-        overrides={"consumed": True, "consumed_at_utc": "2026-12-08T11:30:00Z"},
+        now=now,
+        overrides={
+            "consumed": True,
+            "consumed_at_utc": (now - timedelta(minutes=30)).isoformat().replace("+00:00", "Z"),
+        },
         name="consumed_auth.json",
     )
     with pytest.raises(TrainingAuthorizationError, match="already been consumed"):
-        _verify_with_defaults(consumed_path)
+        _verify_with_defaults(consumed_path, overrides={"now_utc": now})
 
 
-def _verify_and_make_expired(tmp_path: Path):
+def _verify_and_make_expired(tmp_path: Path, *, now: datetime | None = None):
+    ref_now = now or datetime.now(timezone.utc)
     return _make_approved_v2_artifact(
         tmp_path,
-        overrides={"created_at_utc": "2026-12-01T00:00:00Z", "expires_at_utc": "2026-12-07T00:00:00Z"},
+        now=ref_now,
+        overrides={
+            "created_at_utc": (ref_now - timedelta(days=7)).isoformat().replace("+00:00", "Z"),
+            "expires_at_utc": (ref_now - timedelta(days=1)).isoformat().replace("+00:00", "Z"),
+        },
         name="expired_auth.json",
     )
 
@@ -176,25 +191,43 @@ def test_rejects_every_runtime_binding_mismatch(tmp_path: Path, override_key: st
 
 
 def test_atomic_single_use_consumption_and_lock_protection(tmp_path: Path):
-    auth_path, _ = _make_approved_v2_artifact(tmp_path)
-    mark_authorization_v2_consumed(auth_path)
+    now = datetime.now(timezone.utc)
+    auth_path, _ = _make_approved_v2_artifact(tmp_path, now=now)
+    verified = _verify_with_defaults(auth_path, overrides={"now_utc": now})
+    mark_authorization_v2_consumed(
+        auth_path,
+        expected_spec_sha256=verified["spec_sha256"],
+        expected_integrity_sha256=verified["integrity_sha256"],
+        now_utc=now,
+    )
     data = json.loads(auth_path.read_text(encoding="utf-8"))
     assert data["consumed"] is True
     assert data["consumed_at_utc"] is not None
 
     with pytest.raises(TrainingAuthorizationError, match="already been consumed"):
-        mark_authorization_v2_consumed(auth_path)
+        mark_authorization_v2_consumed(
+            auth_path,
+            expected_spec_sha256=verified["spec_sha256"],
+            expected_integrity_sha256=verified["integrity_sha256"],
+            now_utc=now,
+        )
 
     with pytest.raises(TrainingAuthorizationError, match="already been consumed"):
-        _verify_with_defaults(auth_path)
+        _verify_with_defaults(auth_path, overrides={"now_utc": now})
 
     # Simulate concurrent lock file present
-    auth2_path, _ = _make_approved_v2_artifact(tmp_path, name="auth2.json")
+    auth2_path, _ = _make_approved_v2_artifact(tmp_path, now=now, name="auth2.json")
+    verified2 = _verify_with_defaults(auth2_path, overrides={"now_utc": now})
     lock_path = auth2_path.with_name(f"{auth2_path.name}.consume.lock")
     lock_path.write_text("", encoding="utf-8")
     try:
         with pytest.raises(TrainingAuthorizationError, match="Concurrent or duplicate consumption"):
-            mark_authorization_v2_consumed(auth2_path)
+            mark_authorization_v2_consumed(
+                auth2_path,
+                expected_spec_sha256=verified2["spec_sha256"],
+                expected_integrity_sha256=verified2["integrity_sha256"],
+                now_utc=now,
+            )
     finally:
         lock_path.unlink(missing_ok=True)
 

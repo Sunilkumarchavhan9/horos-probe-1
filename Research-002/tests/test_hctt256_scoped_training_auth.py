@@ -49,6 +49,8 @@ def _make_approved_copy(tmp_path: Path, **overrides) -> Path:
     data = json.loads(COMMITTED_AUTH_PATH.read_text(encoding="utf-8"))
     data["approval_status"] = APPROVED_STATUS
     data["approver_identity"] = "human_reviewer_test"
+    data["consumed"] = False
+    data["consumed_at_utc"] = None
     data.update(overrides)
     data["integrity_sha256"] = compute_integrity_sha256(data)
     out = tmp_path / "approved_auth.json"
@@ -73,15 +75,22 @@ def _verify(auth_path: Path, **kwargs):
     return verify_scoped_training_authorization(auth_path, **params)
 
 
-def test_committed_artifact_is_pending_and_blocks_training() -> None:
-    committed = json.loads(COMMITTED_AUTH_PATH.read_text(encoding="utf-8"))
-    assert committed["approval_status"] == PENDING_STATUS
-    assert committed["approver_identity"] is None
-    assert committed["consumed"] is False
+def test_committed_and_pending_artifacts_block_training(tmp_path: Path) -> None:
+    pending_data = json.loads(COMMITTED_AUTH_PATH.read_text(encoding="utf-8"))
+    pending_data["approval_status"] = PENDING_STATUS
+    pending_data["approver_identity"] = None
+    pending_data["consumed"] = False
+    pending_data["consumed_at_utc"] = None
+    pending_data["integrity_sha256"] = compute_integrity_sha256(pending_data)
+    pending_path = tmp_path / "pending_auth.json"
+    pending_path.write_text(json.dumps(pending_data, indent=2), encoding="utf-8")
 
     trainer = HCTTExperimentTrainer(repo_root=REPO_ROOT)
     with pytest.raises(TrainingAuthorizationError):
         trainer.train(auth_artifact_path=None)
+    with pytest.raises(TrainingAuthorizationError, match="PENDING_HUMAN_APPROVAL"):
+        trainer.train(auth_artifact_path=pending_path)
+    # Committed artifact must also block re-execution (either pending or already consumed)
     with pytest.raises(TrainingAuthorizationError):
         trainer.train(auth_artifact_path=COMMITTED_AUTH_PATH)
 

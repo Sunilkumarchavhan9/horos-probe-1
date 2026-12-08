@@ -1,5 +1,5 @@
 {
-  "experiment_id": "hctt256_stage3_exp2_objective_v2",
+  "experiment_id": "hctt256_stage3_exp2_objective_v2_1",
   "parent_experiment_id": "hctt256_stage3_first_training_v1",
   "parent_checkpoint_sha256": "66abf7558a2f48039696393ba58aa302bcde1f35fa1dcdce016f723d71c91221",
   "governance": {
@@ -17,23 +17,26 @@
     "d_head": 32,
     "total_parameters": 5440353
   },
+  "objective_version": "v2",
   "objective_v2": {
-    "objective_version": "hctt256_objective_v2.0",
+    "objective_version": "hctt256_objective_v2.1",
     "objective_authorized_for_training": false,
     "num_operational_modes": 5,
     "focal_gamma": 2.0,
     "weight_state_dynamics": 0.5,
     "weight_wrench_dynamics": 0.5,
     "weight_mode_focal": 1.0,
-    "weight_sys_id": 1.0,
-    "weight_uncertainty": 0.25,
+    "weight_sys_id_friction": 0.5,
+    "weight_sys_id_mass": 0.5,
+    "weight_state_uncertainty": 0.1,
+    "weight_wrench_uncertainty": 0.1,
+    "weight_prediction_reliability": 0.1,
     "weight_distill": 0.0,
-    "min_state_logvar": -4.0,
-    "max_state_logvar": 4.0,
-    "min_wrench_logvar": -4.0,
-    "max_wrench_logvar": 4.0,
+    "min_norm_logvar": -4.0,
+    "max_norm_logvar": 4.0,
     "logvar_prior_mean": 0.0,
     "logvar_prior_weight": 0.05,
+    "logvar_oob_penalty_weight": 0.25,
     "nll_weight": 0.5,
     "mse_weight": 1.0,
     "deterministic_mode": false,
@@ -43,13 +46,20 @@
     "min_target_std_for_supervision": 0.0001,
     "trust_error_scale": 1.0
   },
-  "objective_v2_sha256": "f20ec5982bd440ec3688f35cdd060a916420a7ce47fd948a946af1b01abcc2d7",
+  "objective_v2_sha256": "ecde6ba912e83e5aae6fa4a49a50c4e4d0928994edb226c4e467c7ec1e8a5b95",
   "normalization": {
+    "normalization_schema_version": "hctt256_train_only_norm_v1.1",
     "source_split": "train",
     "per_task": true,
     "per_channel": true,
     "min_channel_std": 0.001,
-    "sys_id_variance_gate": true
+    "sys_id_variance_gate": true,
+    "require_train_split_sha256_binding": true
+  },
+  "task_sampler": {
+    "task_sampler_version": "hctt256_task_balanced_sampler_v1.0",
+    "task_sampling_strategy": "oversample_smaller",
+    "target_task_update_ratio": 1.0
   },
   "training_schedule": {
     "seed": 3402026,
@@ -66,5 +76,5 @@
     "train_split_sha256": "9c834469db58b35a00e7ecfbe1de47f01c2fb8208d3df4619ae110e735eb0a05",
     "val_split_sha256": "abb61490948828b06120e23debe1eee6631770d349b597e9a0333360b6bc705e"
   },
-  "candidate_config_sha256": "c4db70298c5d1f9c14d367087a8e36f4aac20c27611a628f41c5419a8d291879"
+  "candidate_config_sha256": "8a15bdee37b872f636d087f329c766ab51fe882c9f666a623b7032663cd83ecc"
 }

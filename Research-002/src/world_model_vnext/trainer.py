@@ -55,7 +55,13 @@ from .scoped_training_auth import (
     mark_authorization_consumed,
     verify_scoped_training_authorization,
 )
-from .scoped_training_auth_v2 import verify_scoped_training_authorization_v2
+from .scoped_training_auth_v2 import (
+    SCOPED_V2_NORM_SCHEMA_VERSION,
+    SCOPED_V2_OBJECTIVE_VERSION,
+    SCOPED_V2_SAMPLER_VERSION,
+    mark_authorization_v2_consumed,
+    verify_scoped_training_authorization_v2,
+)
 from .target_loader import AuditTargetLoader
 
 
@@ -129,6 +135,7 @@ class HCTTTrainingConfig:
     objective_v2_config: Optional[Dict[str, Any]] = None
     parent_checkpoint_sha256: Optional[str] = None
     normalization_config: Optional[Dict[str, Any]] = None
+    candidate_config_sha256: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.epochs < 1 or self.batch_size < 1:
@@ -166,6 +173,7 @@ class HCTTTrainingConfig:
             base.pop("objective_v2_config", None)
             base.pop("parent_checkpoint_sha256", None)
             base.pop("normalization_config", None)
+        base.pop("candidate_config_sha256", None)
         return base
 
     @classmethod
@@ -215,6 +223,13 @@ class HCTTTrainingConfig:
         if norm_sec.get("source_split") != "train":
             raise ContractViolationError("Experiment 2 normalization.source_split must be 'train'")
 
+        if "candidate_config_sha256" in raw:
+            actual_cand_sha = hashlib.sha256(
+                json.dumps({k: v for k, v in raw.items() if k != "candidate_config_sha256"}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            if raw["candidate_config_sha256"] != actual_cand_sha:
+                raise ContractViolationError("Experiment 2 candidate_config_sha256 mismatch against config JSON")
+
         return cls(
             experiment_id=str(raw["experiment_id"]),
             production_root=str(raw.get("production_root", "Research-002/experiments/stage3_production")),
@@ -241,6 +256,7 @@ class HCTTTrainingConfig:
             objective_v2_config=obj_v2.to_dict(),
             parent_checkpoint_sha256=raw.get("parent_checkpoint_sha256"),
             normalization_config=dict(norm_sec),
+            candidate_config_sha256=raw.get("candidate_config_sha256"),
         )
 
 
@@ -563,6 +579,14 @@ class HCTTExperimentTrainer:
                 output_dir=self.train_config.output_dir,
                 checkpoint_dir=self.train_config.checkpoint_dir,
                 entry_point=entry_point,
+                candidate_config_sha256=self.train_config.candidate_config_sha256,
+                objective_version=(
+                    self.objective_v2_config.objective_version
+                    if self.objective_v2_config is not None
+                    else SCOPED_V2_OBJECTIVE_VERSION
+                ),
+                task_sampler_version=TASK_SAMPLER_VERSION,
+                normalization_schema_version=SCOPED_V2_NORM_SCHEMA_VERSION,
             )
         return verify_scoped_training_authorization(
             auth_artifact_path,
@@ -1075,12 +1099,15 @@ class HCTTExperimentTrainer:
                 audit_loader=audit_loader,
                 val_sample_ids=[ep.sample_id for ep in val_ds.episodes],
             )
-        if auth_meta is not None and auth_artifact_path is not None:
-            mark_authorization_consumed(auth_artifact_path)
         if initialize_from is not None:
             self.initialize_from_parent_checkpoint(initialize_from)
         elif resume_from is not None:
             self.load_checkpoint(resume_from, expected_fingerprints=fingerprints)
+        if auth_meta is not None and auth_artifact_path is not None:
+            if self.train_config.objective_version == "v2":
+                mark_authorization_v2_consumed(auth_artifact_path)
+            else:
+                mark_authorization_consumed(auth_artifact_path)
 
         ckpt_dir = self._resolve_path(self.train_config.checkpoint_dir)
         out_dir = self._resolve_path(self.train_config.output_dir)

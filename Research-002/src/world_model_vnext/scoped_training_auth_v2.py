@@ -9,8 +9,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, Optional
+import uuid
 
 from .runner import EXECUTION_AUTHORIZED, TRAINING_PERMITTED, TrainingAuthorizationError
 
@@ -101,6 +103,10 @@ def verify_scoped_training_authorization_v2(
     output_dir: str,
     checkpoint_dir: str,
     entry_point: Optional[str],
+    candidate_config_sha256: Optional[str] = None,
+    objective_version: str = SCOPED_V2_OBJECTIVE_VERSION,
+    task_sampler_version: str = SCOPED_V2_SAMPLER_VERSION,
+    normalization_schema_version: str = SCOPED_V2_NORM_SCHEMA_VERSION,
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Verifies Experiment 2 scoped offline training authorization artifact (fail-closed)."""
@@ -135,10 +141,18 @@ def verify_scoped_training_authorization_v2(
         raise TrainingAuthorizationError("Experiment 2 authorization must enforce single_run_only=true.")
 
     now = now_utc or datetime.now(timezone.utc)
-    if now >= _parse_utc_iso(artifact.get("expires_at_utc"), "expires_at_utc"):
+    created_dt = _parse_utc_iso(artifact.get("created_at_utc"), "created_at_utc")
+    expires_dt = _parse_utc_iso(artifact.get("expires_at_utc"), "expires_at_utc")
+    if now < created_dt:
+        raise TrainingAuthorizationError("Experiment 2 authorization is not yet active (before created_at_utc).")
+    if now >= expires_dt:
         raise TrainingAuthorizationError("Experiment 2 authorization has expired.")
 
-    checks = (
+    cand_sha = artifact.get("candidate_config_sha256")
+    if not isinstance(cand_sha, str) or len(cand_sha) != 64:
+        raise TrainingAuthorizationError("Experiment 2 authorization missing valid candidate_config_sha256.")
+
+    checks = [
         ("authorization_id", artifact.get("authorization_id"), SCOPED_V2_AUTHORIZATION_ID),
         ("experiment_id", artifact.get("experiment_id"), experiment_id),
         ("model_identifier", artifact.get("model_identifier"), model_identifier),
@@ -146,11 +160,17 @@ def verify_scoped_training_authorization_v2(
         ("parent_checkpoint_sha256", artifact.get("parent_checkpoint_sha256"), parent_checkpoint_sha256),
         ("train_split_sha256", artifact.get("train_split_sha256"), train_split_sha256),
         ("val_split_sha256", artifact.get("val_split_sha256"), val_split_sha256),
+        ("objective_version", artifact.get("objective_version"), objective_version),
         ("objective_v2_sha256", artifact.get("objective_v2_sha256"), objective_sha256),
+        ("task_sampler_version", artifact.get("task_sampler_version"), task_sampler_version),
+        ("normalization_schema_version", artifact.get("normalization_schema_version"), normalization_schema_version),
         ("output_dir", artifact.get("output_dir"), output_dir.replace("\\", "/")),
         ("checkpoint_dir", artifact.get("checkpoint_dir"), checkpoint_dir.replace("\\", "/")),
         ("permitted_entry_point", artifact.get("permitted_entry_point"), (entry_point or "").replace("\\", "/")),
-    )
+    ]
+    if candidate_config_sha256 is not None:
+        checks.append(("candidate_config_sha256", cand_sha, candidate_config_sha256))
+
     for name, val, expected in checks:
         if val != expected:
             raise TrainingAuthorizationError(f"Experiment 2 authorization mismatch for '{name}': {val!r} != {expected!r}")
@@ -163,3 +183,37 @@ def verify_scoped_training_authorization_v2(
         raise TrainingAuthorizationError("Experiment 2 authorization seed mismatch.")
 
     return artifact
+
+
+def mark_authorization_v2_consumed(
+    auth_artifact_path: Path | str,
+    *,
+    now_utc: Optional[datetime] = None,
+) -> Path:
+    """Atomically marks a single-run v2 authorization artifact as consumed."""
+    path = Path(auth_artifact_path)
+    lock_path = path.with_name(f"{path.name}.consume.lock")
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(fd)
+    except FileExistsError as exc:
+        raise TrainingAuthorizationError(
+            f"Concurrent or duplicate consumption detected for authorization: {path}"
+        ) from exc
+
+    tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        artifact = json.loads(path.read_text(encoding="utf-8"))
+        if bool(artifact.get("consumed", True)):
+            raise TrainingAuthorizationError("Experiment 2 authorization has already been consumed.")
+        ts = (now_utc or datetime.now(timezone.utc)).isoformat().replace("+00:00", "Z")
+        artifact["consumed"] = True
+        artifact["consumed_at_utc"] = ts
+        artifact["integrity_sha256"] = compute_v2_integrity_sha256(artifact)
+        tmp_path.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        lock_path.unlink(missing_ok=True)
+    return path

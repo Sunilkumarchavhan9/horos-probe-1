@@ -1,0 +1,69 @@
+{
+  "experiment_id": "hctt256_stage3_first_training_v1",
+  "config_sha256": "7dcf97249f3ffeaa9855588e9148e14162a6a5d0a7fdaa53debf3770f1f5e11f",
+  "fingerprints": {
+    "train_split_sha256": "9c834469db58b35a00e7ecfbe1de47f01c2fb8208d3df4619ae110e735eb0a05",
+    "val_split_sha256": "abb61490948828b06120e23debe1eee6631770d349b597e9a0333360b6bc705e",
+    "calib_split_sha256": "5d4978fe3565dccb61aaccbe1f620af0f398c9658576fe32d939f50f0f3528ed",
+    "accepted_manifest_sha256": "45f961fce05b764968f699c9944c16c4f25c25a2a29e48a7c863c3997d51f2fd",
+    "audit_manifest_sha256": "37f8bbf432f4cd34081be01fcaad471a1337142666152ce89f5ad830363f791c"
+  },
+  "architecture": {
+    "model_family": "History-Conditioned Temporal Transformer (HCTT)",
+    "model_identifier": "HOROS-WM-vNext-alpha",
+    "parameter_summary": {
+      "total_parameters": 5440353,
+      "trainable_parameters": 5440353,
+      "d_model": 256,
+      "num_layers": 6,
+      "num_heads": 8,
+      "d_head": 32,
+      "module_breakdown": {
+        "task_embedding": 512,
+        "state_in_proj": 11264,
+        "prev_action_in_proj": 1664,
+        "future_action_in_proj": 4352,
+        "wrench_in_proj": 896,
+        "contact_signal_proj": 256,
+        "mode_prob_in_proj": 384,
+        "history_token_fusion": 230400,
+        "future_horizon_embedding": 5120,
+        "token_type_embedding": 512,
+        "rope": 0,
+        "layers": 4738560,
+        "final_norm": 512,
+        "history_pool_query": 257,
+        "kinematics_delta_head": 141350,
+        "kinematics_logvar_head": 70694,
+        "wrench_out_head": 67334,
+        "wrench_logvar_head": 33670,
+        "contact_mode_head": 33541,
+        "latent_friction_head": 33025,
+        "latent_mass_head": 33025,
+        "epistemic_trust_head": 33025
+      }
+    }
+  },
+  "checkpoints": {
+    "best": {
+      "local_path": "C:\\projects\\horos-probe-1\\Research-002\\experiments\\hctt256_first_training\\checkpoints\\v1\\best.pt",
+      "size_bytes": 65188361,
+      "sha256": "66abf7558a2f48039696393ba58aa302bcde1f35fa1dcdce016f723d71c91221",
+      "epoch": 39,
+      "global_step": 21372,
+      "val_loss": 2.0122834474225586,
+      "git_tracked": false,
+      "recommended_storage": "Durable object storage (e.g., S3/GCS bucket with SHA-256 checksum & version lock)"
+    },
+    "last": {
+      "local_path": "C:\\projects\\horos-probe-1\\Research-002\\experiments\\hctt256_first_training\\checkpoints\\v1\\last.pt",
+      "size_bytes": 65188361,
+      "sha256": "0d603020fe5e2e1e6bbb6c57a9bb81aea28c1b2345f49ec5444d083303ca17c2",
+      "epoch": 40,
+      "global_step": 21920,
+      "val_loss": 3.3757083736643008,
+      "git_tracked": false,
+      "recommended_storage": "Durable object storage (e.g., S3/GCS bucket with SHA-256 checksum & version lock)"
+    }
+  }
+}

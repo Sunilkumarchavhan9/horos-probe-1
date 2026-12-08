@@ -1,0 +1,774 @@
+{
+  "experiment_id": "hctt256_stage3_first_training_v1",
+  "config_sha256": "7dcf97249f3ffeaa9855588e9148e14162a6a5d0a7fdaa53debf3770f1f5e11f",
+  "fingerprints": {
+    "train_split_sha256": "9c834469db58b35a00e7ecfbe1de47f01c2fb8208d3df4619ae110e735eb0a05",
+    "val_split_sha256": "abb61490948828b06120e23debe1eee6631770d349b597e9a0333360b6bc705e",
+    "calib_split_sha256": "5d4978fe3565dccb61aaccbe1f620af0f398c9658576fe32d939f50f0f3528ed",
+    "accepted_manifest_sha256": "45f961fce05b764968f699c9944c16c4f25c25a2a29e48a7c863c3997d51f2fd",
+    "audit_manifest_sha256": "37f8bbf432f4cd34081be01fcaad471a1337142666152ce89f5ad830363f791c"
+  },
+  "last_checkpoint_epoch": 40,
+  "last_checkpoint_val_loss": 3.3757083736643008,
+  "selected_checkpoint_epoch": 39,
+  "best_val_loss": 2.0122834474225586,
+  "val_evaluation": {
+    "model_status": "EVALUATED_READ_ONLY",
+    "trust_calibrated": false,
+    "finite_outputs_verified": true,
+    "total_windows_evaluated": 2500,
+    "horizon_metrics": {
+      "H_1": {
+        "n_valid_windows": 2500,
+        "state_mse": 3.23602,
+        "state_rmse": 1.798894,
+        "wrench_mse": 0.056175,
+        "wrench_rmse": 0.237012
+      },
+      "H_3": {
+        "n_valid_windows": 2300,
+        "state_mse": 3.425286,
+        "state_rmse": 1.850753,
+        "wrench_mse": 0.052406,
+        "wrench_rmse": 0.228925
+      },
+      "H_5": {
+        "n_valid_windows": 2100,
+        "state_mse": 4.118926,
+        "state_rmse": 2.029514,
+        "wrench_mse": 0.065371,
+        "wrench_rmse": 0.255677
+      },
+      "H_10": {
+        "n_valid_windows": 1600,
+        "state_mse": 5.51081,
+        "state_rmse": 2.347511,
+        "wrench_mse": 0.090935,
+        "wrench_rmse": 0.301555
+      },
+      "H_20": {
+        "n_valid_windows": 600,
+        "state_mse": 8.800236,
+        "state_rmse": 2.966519,
+        "wrench_mse": 0.064019,
+        "wrench_rmse": 0.253019
+      }
+    },
+    "contact_mode_metrics": {
+      "macro_f1_all_5": 0.8331,
+      "macro_f1_present_modes": 0.8331,
+      "per_class": {
+        "Free": {
+          "mode_id": 0,
+          "support": 6948,
+          "precision": 0.9403,
+          "recall": 0.9777,
+          "f1": 0.9587
+        },
+        "FirstContact": {
+          "mode_id": 1,
+          "support": 923,
+          "precision": 0.6727,
+          "recall": 0.5233,
+          "f1": 0.5887
+        },
+        "Sticking": {
+          "mode_id": 2,
+          "support": 19215,
+          "precision": 0.9677,
+          "recall": 0.9721,
+          "f1": 0.9699
+        },
+        "Sliding": {
+          "mode_id": 3,
+          "support": 3793,
+          "precision": 0.8999,
+          "recall": 0.8695,
+          "f1": 0.8844
+        },
+        "Impact": {
+          "mode_id": 4,
+          "support": 121,
+          "precision": 0.8901,
+          "recall": 0.6694,
+          "f1": 0.7642
+        }
+      },
+      "absent_modes_note": "Modes 5 (Jamming) and 6 (Release) have 0 examples in Stage 3.3 data."
+    },
+    "contact_mode_bootstrap": {
+      "metric_name": "macro_f1_all_5",
+      "class_ids": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "resampling_unit": "episode",
+      "independence_metadata_verified": true,
+      "n_unique_source_clusters": 100,
+      "n_episodes": 100,
+      "n_timesteps": 31000,
+      "n_strata": 7,
+      "strata_episode_counts": {
+        "compliant_prelift:nominal:nominal": 25,
+        "compliant_prelift:nonstationary:A": 5,
+        "compliant_prelift:nonstationary:B": 5,
+        "compliant_prelift:probe:nominal": 15,
+        "peg_in_hole:impact:nominal": 15,
+        "peg_in_hole:nominal:nominal": 25,
+        "peg_in_hole:wedging:nominal": 10
+      },
+      "n_bootstrap": 10000,
+      "seed": 42,
+      "quantile_method": "linear",
+      "point_estimate": 0.833149,
+      "lcb95": 0.806873,
+      "ci95_lower": 0.801544,
+      "ci95_upper": 0.867337,
+      "bootstrap_mean": 0.834706,
+      "bootstrap_median": 0.834747,
+      "bootstrap_std": 0.016748,
+      "episodes_with_class": {
+        "0": 100,
+        "1": 50,
+        "2": 100,
+        "3": 41,
+        "4": 38
+      },
+      "zero_support_classes_in_sample": [],
+      "absent_class_disclosure": "all_5_operational_modes_present",
+      "per_class": {
+        "Free": {
+          "mode_id": 0,
+          "support": 6948,
+          "precision": 0.940338,
+          "recall": 0.977691,
+          "f1": 0.958651,
+          "episodes_with_class": 100
+        },
+        "FirstContact": {
+          "mode_id": 1,
+          "support": 923,
+          "precision": 0.672702,
+          "recall": 0.523294,
+          "f1": 0.588665,
+          "episodes_with_class": 50
+        },
+        "Sticking": {
+          "mode_id": 2,
+          "support": 19215,
+          "precision": 0.967672,
+          "recall": 0.972053,
+          "f1": 0.969857,
+          "episodes_with_class": 100
+        },
+        "Sliding": {
+          "mode_id": 3,
+          "support": 3793,
+          "precision": 0.899864,
+          "recall": 0.869496,
+          "f1": 0.884419,
+          "episodes_with_class": 41
+        },
+        "Impact": {
+          "mode_id": 4,
+          "support": 121,
+          "precision": 0.89011,
+          "recall": 0.669421,
+          "f1": 0.764151,
+          "episodes_with_class": 38
+        }
+      },
+      "confusion_matrix": [
+        [
+          6793,
+          100,
+          38,
+          17,
+          0
+        ],
+        [
+          232,
+          483,
+          208,
+          0,
+          0
+        ],
+        [
+          104,
+          117,
+          18678,
+          316,
+          0
+        ],
+        [
+          89,
+          18,
+          378,
+          3298,
+          10
+        ],
+        [
+          6,
+          0,
+          0,
+          34,
+          81
+        ]
+      ]
+    },
+    "mode_calibration": {
+      "ece": 0.1042,
+      "brier_score": 0.0939
+    },
+    "sysid_friction": {
+      "r2": 0.3331,
+      "pearson_r": 0.5816,
+      "spearman_rho": 0.5112
+    },
+    "sysid_mass": {
+      "r2": 0.5749,
+      "pearson_r": 0.7653,
+      "spearman_rho": 0.5158
+    },
+    "ood_auroc": 0.6667,
+    "uncertainty_error_corr": {
+      "pearson_r": 0.7725,
+      "spearman_rho": 0.6821
+    },
+    "conformal_nominal_target": 0.9,
+    "conformal_coverage": "UNCALIBRATED_PRETRAINING",
+    "benchmark_acceptance_targets": {
+      "multi_horizon_mse_reduction_min": 0.4,
+      "contact_mode_macro_f1_min": 0.85,
+      "latent_friction_r2_min": 0.6,
+      "latent_mass_r2_min": 0.6,
+      "ood_discrimination_auroc_min": 0.85,
+      "conformal_coverage_min": 0.9
+    }
+  },
+  "b1_b4_val_comparison": {
+    "compliant_prelift": {
+      "B1": {
+        "architecture_id": "B1",
+        "task": "compliant_prelift",
+        "horizon_metrics": {
+          "H_1": {
+            "n_valid_windows": 1000,
+            "state_mse": 0.083581
+          },
+          "H_3": {
+            "n_valid_windows": 900,
+            "state_mse": 0.203753
+          },
+          "H_5": {
+            "n_valid_windows": 800,
+            "state_mse": 0.422413
+          },
+          "H_10": {
+            "n_valid_windows": 550,
+            "state_mse": 1.597745
+          },
+          "H_20": {
+            "n_valid_windows": 50,
+            "state_mse": 9.307256
+          }
+        },
+        "contact_mode_metrics": {
+          "macro_f1_all_5": 0.316,
+          "macro_f1_present_modes": 0.395,
+          "per_class": {
+            "Free": {
+              "mode_id": 0,
+              "support": 50,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "FirstContact": {
+              "mode_id": 1,
+              "support": 0,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Sticking": {
+              "mode_id": 2,
+              "support": 6946,
+              "precision": 0.7289,
+              "recall": 1.0,
+              "f1": 0.8432
+            },
+            "Sliding": {
+              "mode_id": 3,
+              "support": 3434,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Impact": {
+              "mode_id": 4,
+              "support": 70,
+              "precision": 0.5833,
+              "recall": 1.0,
+              "f1": 0.7368
+            }
+          },
+          "absent_modes_note": "Modes 5 (Jamming) and 6 (Release) have 0 examples in Stage 3.3 data."
+        },
+        "ood_auroc": 0.5,
+        "uncertainty_error_corr": {
+          "pearson_r": null,
+          "spearman_rho": null
+        },
+        "unsupported_metrics": {
+          "wrench_mse": "B1-B3 HybridContactStateModel has no wrench prediction head.",
+          "friction_r2": "B1-B3 HybridContactStateModel has no latent friction head.",
+          "mass_r2": "B1-B3 HybridContactStateModel has no latent mass head."
+        }
+      },
+      "B2": {
+        "architecture_id": "B2",
+        "task": "compliant_prelift",
+        "horizon_metrics": {
+          "H_1": {
+            "n_valid_windows": 1000,
+            "state_mse": 0.067781
+          },
+          "H_3": {
+            "n_valid_windows": 900,
+            "state_mse": 0.129995
+          },
+          "H_5": {
+            "n_valid_windows": 800,
+            "state_mse": 0.214552
+          },
+          "H_10": {
+            "n_valid_windows": 550,
+            "state_mse": 0.604223
+          },
+          "H_20": {
+            "n_valid_windows": 50,
+            "state_mse": 1.761409
+          }
+        },
+        "contact_mode_metrics": {
+          "macro_f1_all_5": 0.3077,
+          "macro_f1_present_modes": 0.3847,
+          "per_class": {
+            "Free": {
+              "mode_id": 0,
+              "support": 50,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "FirstContact": {
+              "mode_id": 1,
+              "support": 0,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Sticking": {
+              "mode_id": 2,
+              "support": 6946,
+              "precision": 0.6692,
+              "recall": 1.0,
+              "f1": 0.8018
+            },
+            "Sliding": {
+              "mode_id": 3,
+              "support": 3434,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Impact": {
+              "mode_id": 4,
+              "support": 70,
+              "precision": 0.5833,
+              "recall": 1.0,
+              "f1": 0.7368
+            }
+          },
+          "absent_modes_note": "Modes 5 (Jamming) and 6 (Release) have 0 examples in Stage 3.3 data."
+        },
+        "ood_auroc": 0.0538,
+        "uncertainty_error_corr": {
+          "pearson_r": 0.3724,
+          "spearman_rho": 0.9138
+        },
+        "unsupported_metrics": {
+          "wrench_mse": "B1-B3 HybridContactStateModel has no wrench prediction head.",
+          "friction_r2": "B1-B3 HybridContactStateModel has no latent friction head.",
+          "mass_r2": "B1-B3 HybridContactStateModel has no latent mass head."
+        }
+      },
+      "B3": {
+        "architecture_id": "B3",
+        "task": "compliant_prelift",
+        "horizon_metrics": {
+          "H_1": {
+            "n_valid_windows": 1000,
+            "state_mse": 0.06278
+          },
+          "H_3": {
+            "n_valid_windows": 900,
+            "state_mse": 0.114023
+          },
+          "H_5": {
+            "n_valid_windows": 800,
+            "state_mse": 0.157803
+          },
+          "H_10": {
+            "n_valid_windows": 550,
+            "state_mse": 0.332996
+          },
+          "H_20": {
+            "n_valid_windows": 50,
+            "state_mse": 0.856237
+          }
+        },
+        "contact_mode_metrics": {
+          "macro_f1_all_5": 0.3077,
+          "macro_f1_present_modes": 0.3847,
+          "per_class": {
+            "Free": {
+              "mode_id": 0,
+              "support": 50,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "FirstContact": {
+              "mode_id": 1,
+              "support": 0,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Sticking": {
+              "mode_id": 2,
+              "support": 6946,
+              "precision": 0.6692,
+              "recall": 1.0,
+              "f1": 0.8018
+            },
+            "Sliding": {
+              "mode_id": 3,
+              "support": 3434,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Impact": {
+              "mode_id": 4,
+              "support": 70,
+              "precision": 0.5833,
+              "recall": 1.0,
+              "f1": 0.7368
+            }
+          },
+          "absent_modes_note": "Modes 5 (Jamming) and 6 (Release) have 0 examples in Stage 3.3 data."
+        },
+        "ood_auroc": 0.0215,
+        "uncertainty_error_corr": {
+          "pearson_r": 0.208,
+          "spearman_rho": 0.8277
+        },
+        "unsupported_metrics": {
+          "wrench_mse": "B1-B3 HybridContactStateModel has no wrench prediction head.",
+          "friction_r2": "B1-B3 HybridContactStateModel has no latent friction head.",
+          "mass_r2": "B1-B3 HybridContactStateModel has no latent mass head."
+        }
+      },
+      "B4": {
+        "status": "CONFORMAL_CALIBRATION_ARTIFACT_ONLY",
+        "compatibility_note": "B4 wraps B3 with split-conformal quantile calibration rather than an independent dynamics predictor; trajectory error and mode F1 equal B3, while conformal coverage on Stage 3 validation requires running B4 calibration wrapper.",
+        "artifact_keys": [
+          "aps_calibration",
+          "architecture_id",
+          "b4_calibration_fit_summary",
+          "b4_contact_stratified",
+          "base_model_checkpoint",
+          "base_model_sha256",
+          "calibration_manifest_sha256",
+          "calibration_seeds",
+          "calibration_split",
+          "episode_conformal_calibration",
+          "is_conformal_architecture",
+          "model_class",
+          "multihorizon_quantile_calibration",
+          "note",
+          "num_calibration_episodes",
+          "num_calibration_transitions",
+          "task",
+          "training_condition"
+        ]
+      }
+    },
+    "peg_in_hole": {
+      "B1": {
+        "architecture_id": "B1",
+        "task": "peg_in_hole",
+        "horizon_metrics": {
+          "H_1": {
+            "n_valid_windows": 1500,
+            "state_mse": 8082.914476
+          },
+          "H_3": {
+            "n_valid_windows": 1400,
+            "state_mse": 8123.988598
+          },
+          "H_5": {
+            "n_valid_windows": 1300,
+            "state_mse": 25722.893353
+          },
+          "H_10": {
+            "n_valid_windows": 1050,
+            "state_mse": 138151.150177
+          },
+          "H_20": {
+            "n_valid_windows": 550,
+            "state_mse": 557805.52044
+          }
+        },
+        "contact_mode_metrics": {
+          "macro_f1_all_5": 0.1007,
+          "macro_f1_present_modes": 0.1007,
+          "per_class": {
+            "Free": {
+              "mode_id": 0,
+              "support": 6898,
+              "precision": 0.3365,
+              "recall": 1.0,
+              "f1": 0.5035
+            },
+            "FirstContact": {
+              "mode_id": 1,
+              "support": 923,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Sticking": {
+              "mode_id": 2,
+              "support": 12269,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Sliding": {
+              "mode_id": 3,
+              "support": 359,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Impact": {
+              "mode_id": 4,
+              "support": 51,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            }
+          },
+          "absent_modes_note": "Modes 5 (Jamming) and 6 (Release) have 0 examples in Stage 3.3 data."
+        },
+        "ood_auroc": 0.5,
+        "uncertainty_error_corr": {
+          "pearson_r": null,
+          "spearman_rho": null
+        },
+        "unsupported_metrics": {
+          "wrench_mse": "B1-B3 HybridContactStateModel has no wrench prediction head.",
+          "friction_r2": "B1-B3 HybridContactStateModel has no latent friction head.",
+          "mass_r2": "B1-B3 HybridContactStateModel has no latent mass head."
+        }
+      },
+      "B2": {
+        "architecture_id": "B2",
+        "task": "peg_in_hole",
+        "horizon_metrics": {
+          "H_1": {
+            "n_valid_windows": 1500,
+            "state_mse": 6963.57063
+          },
+          "H_3": {
+            "n_valid_windows": 1400,
+            "state_mse": 5003.536378
+          },
+          "H_5": {
+            "n_valid_windows": 1300,
+            "state_mse": 17098.702783
+          },
+          "H_10": {
+            "n_valid_windows": 1050,
+            "state_mse": 86008.483342
+          },
+          "H_20": {
+            "n_valid_windows": 550,
+            "state_mse": 187208.579702
+          }
+        },
+        "contact_mode_metrics": {
+          "macro_f1_all_5": 0.1007,
+          "macro_f1_present_modes": 0.1007,
+          "per_class": {
+            "Free": {
+              "mode_id": 0,
+              "support": 6898,
+              "precision": 0.3365,
+              "recall": 1.0,
+              "f1": 0.5035
+            },
+            "FirstContact": {
+              "mode_id": 1,
+              "support": 923,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Sticking": {
+              "mode_id": 2,
+              "support": 12269,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Sliding": {
+              "mode_id": 3,
+              "support": 359,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Impact": {
+              "mode_id": 4,
+              "support": 51,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            }
+          },
+          "absent_modes_note": "Modes 5 (Jamming) and 6 (Release) have 0 examples in Stage 3.3 data."
+        },
+        "ood_auroc": 0.5577,
+        "uncertainty_error_corr": {
+          "pearson_r": -0.1626,
+          "spearman_rho": 0.2197
+        },
+        "unsupported_metrics": {
+          "wrench_mse": "B1-B3 HybridContactStateModel has no wrench prediction head.",
+          "friction_r2": "B1-B3 HybridContactStateModel has no latent friction head.",
+          "mass_r2": "B1-B3 HybridContactStateModel has no latent mass head."
+        }
+      },
+      "B3": {
+        "architecture_id": "B3",
+        "task": "peg_in_hole",
+        "horizon_metrics": {
+          "H_1": {
+            "n_valid_windows": 1500,
+            "state_mse": 2553.280543
+          },
+          "H_3": {
+            "n_valid_windows": 1400,
+            "state_mse": 1937.801775
+          },
+          "H_5": {
+            "n_valid_windows": 1300,
+            "state_mse": 2495.217249
+          },
+          "H_10": {
+            "n_valid_windows": 1050,
+            "state_mse": 4673.054946
+          },
+          "H_20": {
+            "n_valid_windows": 550,
+            "state_mse": 5422.791989
+          }
+        },
+        "contact_mode_metrics": {
+          "macro_f1_all_5": 0.1007,
+          "macro_f1_present_modes": 0.1007,
+          "per_class": {
+            "Free": {
+              "mode_id": 0,
+              "support": 6898,
+              "precision": 0.3365,
+              "recall": 1.0,
+              "f1": 0.5035
+            },
+            "FirstContact": {
+              "mode_id": 1,
+              "support": 923,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Sticking": {
+              "mode_id": 2,
+              "support": 12269,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Sliding": {
+              "mode_id": 3,
+              "support": 359,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "Impact": {
+              "mode_id": 4,
+              "support": 51,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            }
+          },
+          "absent_modes_note": "Modes 5 (Jamming) and 6 (Release) have 0 examples in Stage 3.3 data."
+        },
+        "ood_auroc": 0.5242,
+        "uncertainty_error_corr": {
+          "pearson_r": 0.4378,
+          "spearman_rho": 0.6949
+        },
+        "unsupported_metrics": {
+          "wrench_mse": "B1-B3 HybridContactStateModel has no wrench prediction head.",
+          "friction_r2": "B1-B3 HybridContactStateModel has no latent friction head.",
+          "mass_r2": "B1-B3 HybridContactStateModel has no latent mass head."
+        }
+      },
+      "B4": {
+        "status": "CONFORMAL_CALIBRATION_ARTIFACT_ONLY",
+        "compatibility_note": "B4 wraps B3 with split-conformal quantile calibration rather than an independent dynamics predictor; trajectory error and mode F1 equal B3, while conformal coverage on Stage 3 validation requires running B4 calibration wrapper.",
+        "artifact_keys": [
+          "aps_calibration",
+          "architecture_id",
+          "b4_calibration_fit_summary",
+          "b4_contact_stratified",
+          "base_model_checkpoint",
+          "base_model_sha256",
+          "calibration_manifest_sha256",
+          "calibration_seeds",
+          "calibration_split",
+          "episode_conformal_calibration",
+          "is_conformal_architecture",
+          "model_class",
+          "multihorizon_quantile_calibration",
+          "note",
+          "num_calibration_episodes",
+          "num_calibration_transitions",
+          "task",
+          "training_condition"
+        ]
+      }
+    }
+  }
+}

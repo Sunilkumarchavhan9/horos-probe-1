@@ -1,21 +1,24 @@
-# HCTT-256 Experiment 2 Preflight & Implementation Report
+# HCTT-256 Experiment 2 Preflight & Correctness Audit Report
 
-**Status:** `HCTT256_EXPERIMENT2_IMPLEMENTATION_READY_PENDING_HUMAN_AUTHORIZATION`  
-**Branch:** `research/probe1-hctt256-exp2-objective-redesign`  
-**Base Commit:** `7a99641e2048f453ab030d91e948dd8f5c0acad0`
+**Status:** `HCTT256_EXPERIMENT2_OBJECTIVE_CORRECTNESS_AUDIT_COMPLETE_PENDING_HUMAN_AUTHORIZATION`  
+**Branch:** `research/probe1-hctt256-exp2-correctness-audit`  
+**Base Commit:** `ddf30b8877a39bd754146cef3b322d22dca6d27f`
 
-## 1. Implementation Status
-- Candidate objective implemented in [losses_v2.py](file:///C:/projects/horos-probe-1/Research-002/src/world_model_vnext/losses_v2.py) (`HCTTObjectiveV2Config`, `HCTTMultiObjectiveLossV2`, `TaskChannelStats`, `TrainOnlyNormalizationStats`, `compute_train_only_task_stats`, `compute_train_only_class_weights`).
-- Original v1 objective ([losses.py](file:///C:/projects/horos-probe-1/Research-002/src/world_model_vnext/losses.py)), `LOCKED_HCTT_CONFIG`, v1 checkpoints (`best.pt`/`last.pt`), and v1 consumed authorization remain untouched.
+## 1. Implementation Changes (`v2.0 -> v2.1`)
+- [hctt.py](file:///C:/projects/horos-probe-1/Research-002/src/world_model_vnext/hctt.py): Exposed `raw_state_logvar` and `raw_wrench_logvar` while leaving all v1 output tensors and `state_dict` keys identical.
+- [losses_v2.py](file:///C:/projects/horos-probe-1/Research-002/src/world_model_vnext/losses_v2.py): Implemented bounded NLL + differentiable OOB recovery penalty ($\lambda_{\text{oob}}=0.25$), exact standardized variance prior ($v^*=-2.5$ at zero residual, $v^*=0.0$ at unit residual), unit-consistent $v_{\text{norm}} = v_{\text{phys}} - 2\log(\sigma_{\text{train}})$, separated `state_uncertainty` / `wrench_uncertainty` / `prediction_reliability`, strengthened train-only provenance (`train_split_sha256`, `sample_ids_sha256`, `stats_sha256`), water-filling class-weight cap (`max(weights) <= cap`), and 9-component breakdown.
+- [trainer.py](file:///C:/projects/horos-probe-1/Research-002/src/world_model_vnext/trainer.py): Added `build_task_balanced_batches` (`hctt256_task_balanced_sampler_v1.0`, `oversample_smaller` 1:1 ratio), `compute_train_only_normalization_bundle`, and `objective_version="v2"` trainer/checkpoint integration while preserving v1 `config_sha256` (`7dcf97249f3ffeaa9855588e9148e14162a6a5d0a7fdaa53debf3770f1f5e11f`) and `v1` behavior bit-for-bit.
 
-## 2. Fingerprints
-- `candidate_config_sha256`: `c4db70298c5d1f9c14d367087a8e36f4aac20c27611a628f41c5419a8d291879`
-- `objective_v2_sha256`: `f20ec5982bd440ec3688f35cdd060a916420a7ce47fd948a946af1b01abcc2d7`
+## 2. Fingerprints & Governance
+- `candidate_config_sha256`: `8a15bdee37b872f636d087f329c766ab51fe882c9f666a623b7032663cd83ecc`
+- `objective_v2_sha256`: `ecde6ba912e83e5aae6fa4a49a50c4e4d0928994edb226c4e467c7ec1e8a5b95`
+- `normalization_schema_version`: `hctt256_train_only_norm_v1.1`
+- `task_sampler_version`: `hctt256_task_balanced_sampler_v1.0`
+- Governance: `TRAINING_PERMITTED = 0`, `EXECUTION_AUTHORIZED = 0`, `approval_status = "UNAPPROVED_CANDIDATE"`.
 
-## 3. Synthetic & Regression Test Results
-- **Command:** `python -m pytest -p no:cacheprovider ...`
-- **Observed Result:** **`55 passed in 25.52s`** (0 failed, 0 skipped) across `test_hctt256_objective_v2.py` (synthetic tensors/fixtures only), `test_hctt256_diagnostic.py`, `test_hctt256_training_prep.py`, `test_hctt256_scoped_training_auth.py`, `test_p62_variable_contact_world_model.py`, `test_p63_1_hcttn_evaluator.py`, and `test_p63_2_hcttn_data_pipeline.py`.
+## 3. Exact Test Results
+- **Command:** `$env:PYTHONPATH='C:\projects\horos-probe-1\Research-002\src;C:\projects\horos-probe-1\Research-002'; python -m pytest -p no:cacheprovider ...`
+- **Result:** **`55 passed in 25.97s`** (0 failed, 0 skipped; synthetic tensors & mocked dataset objects only; zero production data loaded).
 
-## 4. Outstanding Blockers Before Experiment 2 Execution
-1. Human governance sign-off & new single-run scoped authorization artifact for `hctt256_stage3_exp2_objective_v2` (`TRAINING_PERMITTED = 0`, `EXECUTION_AUTHORIZED = 0`, `approval_status = "UNAPPROVED_CANDIDATE"`).
-2. Wiring `HCTTExperimentTrainer` to compute `TrainOnlyNormalizationStats` + `compute_train_only_class_weights` strictly from `train_ds` when authorized Experiment 2 launches.
+## 4. Remaining Blockers Before Training
+- Separate human sign-off and scoped authorization artifact for `hctt256_stage3_exp2_objective_v2_1`.

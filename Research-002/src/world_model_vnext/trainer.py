@@ -42,6 +42,13 @@ from .dataset import HCTTTemporalDataset, split_batch_inputs_and_targets
 from .evaluator import HCTTReadOnlyEvaluator
 from .hctt import HCTTWorldModel
 from .losses import HCTTMultiObjectiveLoss
+from .losses_v2 import (
+    HCTTMultiObjectiveLossV2,
+    HCTTObjectiveV2Config,
+    TrainOnlyNormalizationStats,
+    compute_train_only_class_weights,
+    compute_train_only_task_stats,
+)
 from .runner import EXECUTION_AUTHORIZED, TRAINING_PERMITTED, TrainingAuthorizationError
 from .scoped_training_auth import (
     SCOPED_ENTRY_POINT,
@@ -116,6 +123,9 @@ class HCTTTrainingConfig:
     expected_train_split_sha256: str = EXPECTED_STAGE3_SPLIT_SHA256["train"]
     expected_val_split_sha256: str = EXPECTED_STAGE3_SPLIT_SHA256["val"]
     expected_calib_split_sha256: str = EXPECTED_STAGE3_SPLIT_SHA256["calib"]
+    objective_version: str = "v1"
+    task_sampling_strategy: str = "interleaved"
+    objective_v2_config: Optional[Dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         if self.epochs < 1 or self.batch_size < 1:
@@ -126,9 +136,23 @@ class HCTTTrainingConfig:
             raise ContractViolationError("warmup_epochs must satisfy 0 <= warmup_epochs < epochs")
         if self.grad_clip_norm <= 0.0:
             raise ContractViolationError("grad_clip_norm must be > 0")
+        if self.objective_version not in ("v1", "v2"):
+            raise ContractViolationError(f"Unsupported objective_version: {self.objective_version!r}")
+        if self.task_sampling_strategy not in ("interleaved", "oversample_smaller", "undersample_larger"):
+            raise ContractViolationError(f"Unsupported task_sampling_strategy: {self.task_sampling_strategy!r}")
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        base = asdict(self)
+        # Preserve exact v1 canonical dictionary & config_sha256 when v1 defaults are used
+        if (
+            self.objective_version == "v1"
+            and self.task_sampling_strategy == "interleaved"
+            and self.objective_v2_config is None
+        ):
+            base.pop("objective_version", None)
+            base.pop("task_sampling_strategy", None)
+            base.pop("objective_v2_config", None)
+        return base
 
     @classmethod
     def from_json(cls, path: Path | str) -> "HCTTTrainingConfig":
@@ -159,6 +183,158 @@ def interleave_task_batches(
         if i < len(pih):
             combined.append(pih[i])
     return combined
+
+
+TASK_SAMPLER_VERSION = "hctt256_task_balanced_sampler_v1.0"
+
+
+@dataclass(frozen=True)
+class TaskBalancedScheduleSummary:
+    sampler_version: str
+    strategy: str
+    steps_per_task: Dict[str, int]
+    total_steps: int
+    task_update_ratio: float
+    oversampled_task: Optional[str]
+    undersampled_task: Optional[str]
+    duplicate_batches_added: int
+
+
+def build_task_balanced_batches(
+    dataset: HCTTTemporalDataset,
+    *,
+    batch_size: int,
+    seed: int,
+    strategy: str = "oversample_smaller",
+    val_sample_ids: Optional[Sequence[str]] = None,
+) -> Tuple[List[Dict[str, Any]], TaskBalancedScheduleSummary]:
+    """Constructs deterministic 1:1 task-balanced batches from train_ds only."""
+    if strategy not in ("oversample_smaller", "undersample_larger"):
+        raise ContractViolationError(f"Unsupported task-balanced strategy: {strategy!r}")
+
+    if val_sample_ids is not None:
+        train_sids = {ep.sample_id for ep in dataset.episodes}
+        overlap = train_sids & set(str(s) for s in val_sample_ids)
+        if overlap:
+            raise ContractViolationError(f"Validation sample_ids leaked into training sampler: {sorted(overlap)[:5]}")
+
+    prelift = dataset.iter_homogeneous_batches(batch_size=batch_size, task="compliant_prelift", shuffle=True, seed=seed)
+    pih = dataset.iter_homogeneous_batches(batch_size=batch_size, task="peg_in_hole", shuffle=True, seed=seed + 1)
+    if not prelift or not pih:
+        raise ContractViolationError("Both 'compliant_prelift' and 'peg_in_hole' must have >= 1 batch for task balancing.")
+
+    rng = random.Random(seed + 101)
+    n_p, n_g = len(prelift), len(pih)
+    oversampled: Optional[str] = None
+    undersampled: Optional[str] = None
+    dup_added = 0
+
+    if strategy == "oversample_smaller":
+        target = max(n_p, n_g)
+        if n_p < target:
+            oversampled = "compliant_prelift"
+            dup_added = target - n_p
+            extra = [prelift[rng.randrange(n_p)] for _ in range(dup_added)]
+            prelift = prelift + extra
+        elif n_g < target:
+            oversampled = "peg_in_hole"
+            dup_added = target - n_g
+            extra = [pih[rng.randrange(n_g)] for _ in range(dup_added)]
+            pih = pih + extra
+    else:
+        target = min(n_p, n_g)
+        if n_p > target:
+            undersampled = "compliant_prelift"
+            prelift = prelift[:target]
+        elif n_g > target:
+            undersampled = "peg_in_hole"
+            pih = pih[:target]
+
+    combined: List[Dict[str, Any]] = []
+    for b_p, b_g in zip(prelift, pih):
+        combined.append(b_p)
+        combined.append(b_g)
+
+    summary = TaskBalancedScheduleSummary(
+        sampler_version=TASK_SAMPLER_VERSION,
+        strategy=strategy,
+        steps_per_task={"compliant_prelift": len(prelift), "peg_in_hole": len(pih)},
+        total_steps=len(combined),
+        task_update_ratio=float(len(prelift)) / float(len(pih)),
+        oversampled_task=oversampled,
+        undersampled_task=undersampled,
+        duplicate_batches_added=dup_added,
+    )
+    return combined, summary
+
+
+def compute_train_only_normalization_bundle(
+    *,
+    train_ds: HCTTTemporalDataset,
+    audit_loader: AuditTargetLoader,
+    expected_train_split_sha256: str,
+    objective_cfg: HCTTObjectiveV2Config,
+    val_sample_ids: Optional[Sequence[str]] = None,
+) -> Tuple[TrainOnlyNormalizationStats, torch.Tensor]:
+    """Derives train-only channel statistics and class weights bound to train_split_sha256."""
+    if not train_ds.episodes:
+        raise ContractViolationError("Cannot compute normalization bundle from empty train_ds.")
+    train_sids = [ep.sample_id for ep in train_ds.episodes]
+    if val_sample_ids is not None and (set(train_sids) & set(str(s) for s in val_sample_ids)):
+        raise ContractViolationError("Validation sample_ids detected inside train_ds.")
+    actual_sha = compute_split_sha256(train_sids)
+    if actual_sha != expected_train_split_sha256:
+        raise ContractViolationError(
+            f"train_ds split SHA-256 ({actual_sha}) != expected ({expected_train_split_sha256})."
+        )
+
+    by_task: Dict[str, Any] = {}
+    mode_counts = np.zeros(objective_cfg.num_operational_modes, dtype=np.int64)
+    for task_name in ("compliant_prelift", "peg_in_hole"):
+        eps = [ep for ep in train_ds.episodes if ep.task == task_name]
+        if not eps:
+            raise ContractViolationError(f"train_ds missing episodes for required task '{task_name}'.")
+        states_all = np.concatenate([ep.states for ep in eps], axis=0)
+        wrenches_all = np.concatenate([ep.wrenches for ep in eps], axis=0)
+        mu_vals: List[float] = []
+        mass_vals: List[float] = []
+        for ep in eps:
+            if ep.sample_id not in audit_loader.targets_by_sample_id:
+                raise ContractViolationError(f"Missing audit target for train sample_id '{ep.sample_id}'.")
+            tgt = audit_loader.targets_by_sample_id[ep.sample_id]
+            mu_vals.extend(tgt.step_mu_true.tolist())
+            mass_vals.extend(tgt.step_mass_kg.tolist())
+            for m in tgt.modes.tolist():
+                if 0 <= int(m) < objective_cfg.num_operational_modes:
+                    mode_counts[int(m)] += 1
+
+        by_task[task_name] = compute_train_only_task_stats(
+            task=task_name,
+            source_split="train",
+            train_split_sha256=actual_sha,
+            sample_ids=[ep.sample_id for ep in eps],
+            states=states_all,
+            wrenches=wrenches_all,
+            mu_values=np.asarray(mu_vals, dtype=np.float64),
+            mass_values=np.asarray(mass_vals, dtype=np.float64),
+            min_target_std_for_supervision=objective_cfg.min_target_std_for_supervision,
+        )
+
+    sids_sha = hashlib.sha256(json.dumps(sorted(train_sids)).encode("utf-8")).hexdigest()
+    norm_stats = TrainOnlyNormalizationStats(
+        source_split="train",
+        train_split_sha256=actual_sha,
+        sample_ids_sha256=sids_sha,
+        by_task=by_task,
+    )
+    class_weights = compute_train_only_class_weights(
+        mode_counts,
+        source_split="train",
+        strategy=objective_cfg.class_weight_strategy,
+        beta=objective_cfg.class_weight_beta,
+        cap=objective_cfg.class_weight_cap,
+    )
+    return norm_stats, class_weights
 
 
 def _move_dict_tensors(payload: Dict[str, Any], device: torch.device) -> Dict[str, Any]:
@@ -240,7 +416,17 @@ class HCTTExperimentTrainer:
 
         set_deterministic_seed(self.train_config.seed)
         self.model = HCTTWorldModel(self.arch_config).to(self.device)
-        self.loss_fn = HCTTMultiObjectiveLoss(self.arch_config).to(self.device)
+        if self.train_config.objective_version == "v2":
+            v2_dict = self.train_config.objective_v2_config or {}
+            self.objective_v2_config: Optional[HCTTObjectiveV2Config] = HCTTObjectiveV2Config(**v2_dict)
+            self.loss_fn = HCTTMultiObjectiveLossV2(self.objective_v2_config).to(self.device)
+            self.objective_sha256 = self.objective_v2_config.config_sha256
+        else:
+            self.objective_v2_config = None
+            self.loss_fn = HCTTMultiObjectiveLoss(self.arch_config).to(self.device)
+            self.objective_sha256 = hashlib.sha256(self.arch_config.objective_profile.encode("utf-8")).hexdigest()
+        self.normalization_stats: Optional[TrainOnlyNormalizationStats] = None
+        self.class_weights: Optional[torch.Tensor] = None
         self.optimizer = AdamW(
             self.model.parameters(),
             lr=self.train_config.learning_rate,
@@ -381,6 +567,53 @@ class HCTTExperimentTrainer:
             "sample_no_grad_losses": batch_summaries,
         }
 
+    def prepare_v2_statistics(
+        self,
+        *,
+        train_ds: HCTTTemporalDataset,
+        audit_loader: AuditTargetLoader,
+        val_sample_ids: Optional[Sequence[str]] = None,
+    ) -> Tuple[TrainOnlyNormalizationStats, torch.Tensor]:
+        if self.objective_v2_config is None:
+            raise ContractViolationError("prepare_v2_statistics requires objective_version == 'v2'")
+        stats, cw = compute_train_only_normalization_bundle(
+            train_ds=train_ds,
+            audit_loader=audit_loader,
+            expected_train_split_sha256=self.train_config.expected_train_split_sha256,
+            objective_cfg=self.objective_v2_config,
+            val_sample_ids=val_sample_ids,
+        )
+        self.normalization_stats = stats
+        self.class_weights = cw.to(self.device)
+        return stats, cw
+
+    def _compute_losses(
+        self,
+        *,
+        task: str,
+        outputs: Dict[str, torch.Tensor],
+        sim_targets: Dict[str, torch.Tensor],
+        audit_targets: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        st_dev = _move_dict_tensors(sim_targets, self.device)
+        at_dev = _move_dict_tensors(audit_targets, self.device)
+        if self.train_config.objective_version == "v2":
+            if self.normalization_stats is None or self.class_weights is None:
+                raise ContractViolationError(
+                    "v2 objective requires verified train-only normalization_stats and class_weights (fail-closed)"
+                )
+            if task not in self.normalization_stats.by_task:
+                raise ContractViolationError(f"Missing train-only normalization stats for task '{task}'")
+            return self.loss_fn(
+                task=task,
+                outputs=outputs,
+                sim_targets=st_dev,
+                audit_targets=at_dev,
+                task_stats=self.normalization_stats.by_task[task],
+                class_weights=self.class_weights,
+            )
+        return self.loss_fn(outputs, st_dev, at_dev)
+
     def save_checkpoint(self, path: Path | str, *, epoch: int, fingerprints: Dict[str, str], val_loss: float) -> Path:
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -405,6 +638,12 @@ class HCTTExperimentTrainer:
             "scheduler_state_dict": self.scheduler.state_dict(),
             "rng_state": rng_state,
         }
+        if self.train_config.objective_version == "v2":
+            payload["objective_version"] = "v2"
+            payload["objective_sha256"] = self.objective_sha256
+            payload["normalization_stats_sha256"] = (
+                self.normalization_stats.stats_sha256 if self.normalization_stats is not None else None
+            )
         torch.save(payload, out_path)
         return out_path
 
@@ -439,6 +678,13 @@ class HCTTExperimentTrainer:
                     raise ContractViolationError(
                         f"Checkpoint fingerprint '{k}' mismatch: {ckpt_fp.get(k)} != {expected_v}"
                     )
+        if self.train_config.objective_version == "v2":
+            if payload.get("objective_sha256") != self.objective_sha256:
+                raise ContractViolationError(
+                    f"Checkpoint objective_sha256 mismatch: {payload.get('objective_sha256')} != {self.objective_sha256}"
+                )
+            if self.normalization_stats is not None and payload.get("normalization_stats_sha256") != self.normalization_stats.stats_sha256:
+                raise ContractViolationError("Checkpoint normalization_stats_sha256 mismatch")
 
         self.model.load_state_dict(payload["model_state_dict"])
         self.optimizer.load_state_dict(payload["optimizer_state_dict"])
@@ -492,6 +738,12 @@ class HCTTExperimentTrainer:
             entry_point=entry_point,
         )
         train_ds, val_ds, audit_loader, fingerprints = self.load_verified_datasets()
+        if self.train_config.objective_version == "v2":
+            self.prepare_v2_statistics(
+                train_ds=train_ds,
+                audit_loader=audit_loader,
+                val_sample_ids=[ep.sample_id for ep in val_ds.episodes],
+            )
         if auth_meta is not None and auth_artifact_path is not None:
             mark_authorization_consumed(auth_artifact_path)
         if resume_from is not None:
@@ -509,9 +761,18 @@ class HCTTExperimentTrainer:
 
         for epoch in range(self.start_epoch, self.train_config.epochs):
             self.model.train()
-            train_batches = interleave_task_batches(
-                train_ds, batch_size=self.train_config.batch_size, seed=self.train_config.seed + epoch, shuffle=True
-            )
+            if self.train_config.task_sampling_strategy in ("oversample_smaller", "undersample_larger"):
+                train_batches, _ = build_task_balanced_batches(
+                    train_ds,
+                    batch_size=self.train_config.batch_size,
+                    seed=self.train_config.seed + epoch,
+                    strategy=self.train_config.task_sampling_strategy,
+                    val_sample_ids=[ep.sample_id for ep in val_ds.episodes],
+                )
+            else:
+                train_batches = interleave_task_batches(
+                    train_ds, batch_size=self.train_config.batch_size, seed=self.train_config.seed + epoch, shuffle=True
+                )
             train_loss_sum = 0.0
             for batch in train_batches:
                 mi, st = split_batch_inputs_and_targets(batch)
@@ -520,7 +781,7 @@ class HCTTExperimentTrainer:
                 )
                 self.optimizer.zero_grad(set_to_none=True)
                 outputs = self.model(**_move_dict_tensors(mi, self.device))
-                losses = self.loss_fn(outputs, _move_dict_tensors(st, self.device), _move_dict_tensors(at, self.device))
+                losses = self._compute_losses(task=batch["task"], outputs=outputs, sim_targets=st, audit_targets=at)
                 loss_total = losses["loss_total"]
                 if not torch.isfinite(loss_total):
                     raise ContractViolationError(f"Non-finite training loss at epoch={epoch}, step={self.global_step}")
@@ -545,7 +806,7 @@ class HCTTExperimentTrainer:
                         batch["sample_ids"], batch["anchor_steps"], st["future_mask"], horizon=self.arch_config.max_future_horizon
                     )
                     outputs = self.model(**_move_dict_tensors(mi, self.device))
-                    losses = self.loss_fn(outputs, _move_dict_tensors(st, self.device), _move_dict_tensors(at, self.device))
+                    losses = self._compute_losses(task=batch["task"], outputs=outputs, sim_targets=st, audit_targets=at)
                     val_loss_sum += float(losses["loss_total"].item())
             val_loss_avg = val_loss_sum / max(1, len(val_batches))
 

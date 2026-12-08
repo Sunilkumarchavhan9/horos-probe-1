@@ -536,11 +536,13 @@ class HCTTWorldModel(nn.Module):
         anchor_state = hist_states[:, -1, :].unsqueeze(1)  # (B, 1, state_dim)
         pred_state_deltas = self.kinematics_delta_head[task](fut_hidden)  # (B, H_fut, state_dim)
         pred_next_states = anchor_state + torch.cumsum(pred_state_deltas, dim=1)
-        pred_state_logvar = torch.clamp(self.kinematics_logvar_head[task](fut_hidden), min=-10.0, max=6.0)
+        raw_state_logvar = self.kinematics_logvar_head[task](fut_hidden)
+        pred_state_logvar = torch.clamp(raw_state_logvar, min=-10.0, max=6.0)
 
         # Wrench dynamics predictions
         pred_next_wrenches = self.wrench_out_head(fut_hidden)
-        pred_wrench_logvar = torch.clamp(self.wrench_logvar_head(fut_hidden), min=-10.0, max=6.0)
+        raw_wrench_logvar = self.wrench_logvar_head(fut_hidden)
+        pred_wrench_logvar = torch.clamp(raw_wrench_logvar, min=-10.0, max=6.0)
 
         # 5-class operational contact mode predictions
         pred_mode_logits = self.contact_mode_head(fut_hidden)
@@ -561,8 +563,10 @@ class HCTTWorldModel(nn.Module):
             "pred_next_states": pred_next_states,
             "pred_state_deltas": pred_state_deltas,
             "pred_state_logvar": pred_state_logvar,
+            "raw_state_logvar": raw_state_logvar,
             "pred_next_wrenches": pred_next_wrenches,
             "pred_wrench_logvar": pred_wrench_logvar,
+            "raw_wrench_logvar": raw_wrench_logvar,
             "pred_mode_logits": pred_mode_logits,
             "pred_mode_probs": pred_mode_probs,
             "hist_mode_logits": hist_mode_logits,

@@ -616,8 +616,133 @@ class HCTTExperimentTrainer:
         }
         return train_ds, val_ds, audit_loader, fingerprints
 
-    def preflight_verify(self) -> Dict[str, Any]:
-        """Runs read-only dataset, fingerprint, and single-batch no-grad forward/loss verification."""
+    def _run_no_grad_smoke_batch(
+        self,
+        ds: HCTTTemporalDataset,
+        audit_loader: AuditTargetLoader,
+        *,
+        task: str,
+        split_name: str,
+    ) -> Dict[str, Any]:
+        batches = ds.iter_homogeneous_batches(
+            batch_size=min(16, self.train_config.batch_size), task=task, shuffle=False
+        )
+        if not batches:
+            raise ContractViolationError(f"No homogeneous batches found for task '{task}' in '{split_name}' split")
+        b = batches[0]
+        mi, st = split_batch_inputs_and_targets(b)
+        at = audit_loader.get_batch_targets(
+            b["sample_ids"], b["anchor_steps"], st["future_mask"], horizon=self.arch_config.max_future_horizon
+        )
+        out = self.model(**_move_dict_tensors(mi, self.device))
+        for v in out.values():
+            if isinstance(v, torch.Tensor) and not torch.isfinite(v).all():
+                raise ContractViolationError(
+                    f"Non-finite model output during preflight for task '{task}' on '{split_name}' split"
+                )
+        losses = self._compute_losses(task=task, outputs=out, sim_targets=st, audit_targets=at)
+        if not torch.isfinite(losses["loss_total"]):
+            raise ContractViolationError(
+                f"Non-finite preflight loss for task '{task}' on '{split_name}' split"
+            )
+        if self.train_config.objective_version == "v2":
+            return losses["component_breakdown"]
+        return {
+            "loss_total": float(losses["loss_total"].item()),
+            "l_sim_dynamics": float(losses["l_sim_dynamics"].item()),
+            "l_mode_focal": float(losses["l_mode_focal"].item()),
+            "l_sys_id": float(losses["l_sys_id"].item()),
+            "l_distill": float(losses["l_distill"].item()),
+        }
+
+    @staticmethod
+    def _build_objective_contribution_diagnostics(breakdown: Dict[str, Any]) -> Dict[str, Any]:
+        if "components" in breakdown:
+            total = float(breakdown.get("total_loss", 0.0))
+            percentages: Dict[str, float] = {}
+            dominant_name: Optional[str] = None
+            dominant_pct = -1.0
+            for name, comp in breakdown["components"].items():
+                active = bool(comp.get("active", False))
+                contrib = float(comp.get("weighted_contribution", 0.0))
+                pct = (100.0 * contrib / total) if (active and total > 0.0) else 0.0
+                percentages[name] = pct
+                if active and pct > dominant_pct:
+                    dominant_pct = pct
+                    dominant_name = name
+            return {
+                "total_loss": total,
+                "percentage_of_total": percentages,
+                "dominant_component": dominant_name,
+                "dominant_percentage": max(0.0, dominant_pct),
+            }
+        total = float(breakdown.get("loss_total", 0.0))
+        percentages = {
+            k: (100.0 * float(v) / total) if total > 0.0 else 0.0
+            for k, v in breakdown.items()
+            if k != "loss_total"
+        }
+        return {"total_loss": total, "percentage_of_total": percentages}
+
+    def _build_normalization_diagnostics(self) -> Optional[Dict[str, Any]]:
+        if self.normalization_stats is None:
+            return None
+        norm_cfg = self.train_config.normalization_config or {}
+        floor = float(norm_cfg.get("min_channel_std", 1e-3))
+
+        def _summarize_stds(stds: Tuple[float, ...]) -> Dict[str, Any]:
+            arr = np.asarray(stds, dtype=np.float64)
+            at_floor = [int(i) for i, val in enumerate(arr.tolist()) if val <= floor + 1e-9]
+            return {
+                "stds": [float(x) for x in arr.tolist()],
+                "min": float(arr.min()),
+                "median": float(np.median(arr)),
+                "max": float(arr.max()),
+                "num_channels": int(arr.size),
+                "num_at_floor": len(at_floor),
+                "floor_channel_indices": at_floor,
+            }
+
+        by_task: Dict[str, Any] = {}
+        for task, tstats in self.normalization_stats.by_task.items():
+            by_task[task] = {
+                "stats_sha256": tstats.stats_sha256,
+                "min_channel_std_floor": floor,
+                "state_std_summary": _summarize_stds(tstats.state_std),
+                "wrench_std_summary": _summarize_stds(tstats.wrench_std),
+            }
+        return {
+            "schema_version": self.normalization_stats.schema_version,
+            "stats_sha256": self.normalization_stats.stats_sha256,
+            "class_weights": (
+                [float(x) for x in self.class_weights.detach().cpu().tolist()]
+                if self.class_weights is not None
+                else None
+            ),
+            "by_task": by_task,
+        }
+
+    def preflight_verify(
+        self,
+        *,
+        initialize_from: Optional[Path | str] = None,
+        resume_from: Optional[Path | str] = None,
+    ) -> Dict[str, Any]:
+        """Runs read-only dataset, fingerprint, and train/val single-batch no-grad verification."""
+        if resume_from is not None:
+            raise ContractViolationError("--resume cannot be combined with --preflight-only")
+
+        if initialize_from is not None:
+            parent_sha = self.initialize_from_parent_checkpoint(initialize_from)
+            initialization_status = "parent_initialized"
+            is_random_init_smoke_test = False
+            smoke_test_label = "parent_initialized_qualification"
+        else:
+            parent_sha = None
+            initialization_status = "random_initialized"
+            is_random_init_smoke_test = True
+            smoke_test_label = "SMOKE_TEST_ONLY_RANDOM_INIT"
+
         train_ds, val_ds, audit_loader, fingerprints = self.load_verified_datasets()
         if self.train_config.objective_version == "v2":
             self.prepare_v2_statistics(
@@ -644,37 +769,34 @@ class HCTTExperimentTrainer:
             val_ds, batch_size=self.train_config.batch_size, seed=self.train_config.seed, shuffle=False
         )
 
-        batch_summaries: Dict[str, Dict[str, Any]] = {}
+        train_batch_summaries: Dict[str, Dict[str, Any]] = {}
+        val_batch_summaries: Dict[str, Dict[str, Any]] = {}
         with torch.no_grad():
             for task in ("compliant_prelift", "peg_in_hole"):
-                batches = train_ds.iter_homogeneous_batches(
-                    batch_size=min(16, self.train_config.batch_size), task=task, shuffle=False
+                train_batch_summaries[task] = self._run_no_grad_smoke_batch(
+                    train_ds, audit_loader, task=task, split_name="train"
                 )
-                b = batches[0]
-                mi, st = split_batch_inputs_and_targets(b)
-                at = audit_loader.get_batch_targets(
-                    b["sample_ids"], b["anchor_steps"], st["future_mask"], horizon=self.arch_config.max_future_horizon
+                val_batch_summaries[task] = self._run_no_grad_smoke_batch(
+                    val_ds, audit_loader, task=task, split_name="val"
                 )
-                out = self.model(**_move_dict_tensors(mi, self.device))
-                for v in out.values():
-                    if isinstance(v, torch.Tensor) and not torch.isfinite(v).all():
-                        raise ContractViolationError(f"Non-finite model output during preflight for task '{task}'")
-                losses = self._compute_losses(task=task, outputs=out, sim_targets=st, audit_targets=at)
-                if not torch.isfinite(losses["loss_total"]):
-                    raise ContractViolationError(f"Non-finite preflight loss for task '{task}'")
-                if self.train_config.objective_version == "v2":
-                    batch_summaries[task] = losses["component_breakdown"]
-                else:
-                    batch_summaries[task] = {
-                        "loss_total": float(losses["loss_total"].item()),
-                        "l_sim_dynamics": float(losses["l_sim_dynamics"].item()),
-                        "l_mode_focal": float(losses["l_mode_focal"].item()),
-                        "l_sys_id": float(losses["l_sys_id"].item()),
-                        "l_distill": float(losses["l_distill"].item()),
-                    }
+
+        objective_diagnostics = {
+            "train": {
+                task: self._build_objective_contribution_diagnostics(bd)
+                for task, bd in train_batch_summaries.items()
+            },
+            "val": {
+                task: self._build_objective_contribution_diagnostics(bd)
+                for task, bd in val_batch_summaries.items()
+            },
+        }
 
         return {
             "preflight_ok": True,
+            "initialization_status": initialization_status,
+            "parent_checkpoint_sha256": parent_sha,
+            "is_random_init_smoke_test": is_random_init_smoke_test,
+            "smoke_test_label": smoke_test_label,
             "objective_version": self.train_config.objective_version,
             "objective_sha256": self.objective_sha256,
             "training_permitted": TRAINING_PERMITTED,
@@ -690,7 +812,12 @@ class HCTTExperimentTrainer:
             "val_batches_per_epoch": len(val_batches),
             "sampler_summary": asdict(sampler_summary) if sampler_summary is not None else None,
             "fingerprints": fingerprints,
-            "sample_no_grad_losses": batch_summaries,
+            "sample_no_grad_losses": train_batch_summaries,
+            "train_no_grad_losses": train_batch_summaries,
+            "val_no_grad_losses": val_batch_summaries,
+            "validation_smoke_test_scope": "single_homogeneous_batch_per_task_only_not_full_validation_eval",
+            "objective_diagnostics": objective_diagnostics,
+            "normalization_diagnostics": self._build_normalization_diagnostics(),
         }
 
     def prepare_v2_statistics(

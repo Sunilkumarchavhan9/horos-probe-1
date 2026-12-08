@@ -12,15 +12,18 @@ import json
 from pathlib import Path
 import sys
 
+from typing import Optional, Sequence
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "Research-002" / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from world_model_vnext.contracts import ContractViolationError  # noqa: E402
 from world_model_vnext.trainer import HCTTExperimentTrainer, HCTTTrainingConfig  # noqa: E402
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="HOROS PROBE-1 HCTT-256 Training Launcher")
     parser.add_argument(
         "--config",
@@ -58,18 +61,20 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Run read-only dataset, fingerprint, and no-grad forward verification without gradient updates.",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
     cfg = HCTTTrainingConfig.from_json(args.config)
     if args.device is not None:
         cfg = HCTTTrainingConfig(**{**cfg.to_dict(), "device": args.device})
 
     trainer = HCTTExperimentTrainer(train_config=cfg, repo_root=REPO_ROOT)
     if args.preflight_only:
-        summary = trainer.preflight_verify()
+        if args.resume is not None:
+            raise ContractViolationError("--resume cannot be combined with --preflight-only")
+        summary = trainer.preflight_verify(initialize_from=args.initialize_from)
         print(json.dumps(summary, indent=2))
         return 0
 

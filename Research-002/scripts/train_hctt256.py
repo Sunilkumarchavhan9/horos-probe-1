@@ -8,6 +8,7 @@ Actual training refuses to run unless human authorization has unlocked
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -36,6 +37,36 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Optional checkpoint path to resume training from (same experiment).",
+    )
+    parser.add_argument(
+        "--resume-checkpoint",
+        type=Path,
+        default=None,
+        help="Alias for --resume: SHA-256 verified source last.pt checkpoint path for resume.",
+    )
+    parser.add_argument(
+        "--source-best-checkpoint",
+        type=Path,
+        default=None,
+        help="Optional SHA-256 verified source best.pt checkpoint path for resume preservation.",
+    )
+    parser.add_argument(
+        "--original-auth-artifact",
+        type=Path,
+        default=None,
+        help="Optional consumed original authorization JSON path for resume provenance checks.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=str,
+        default=None,
+        help="Isolated output directory override (permitted only in resume mode).",
+    )
+    parser.add_argument(
+        "--checkpoint-dir",
+        type=str,
+        default=None,
+        help="Isolated checkpoint directory override (permitted only in resume mode).",
     )
     parser.add_argument(
         "--initialize-from",
@@ -67,22 +98,37 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     cfg = HCTTTrainingConfig.from_json(args.config)
+    resume_ckpt = args.resume_checkpoint if args.resume_checkpoint is not None else args.resume
+    if args.resume is not None and args.resume_checkpoint is not None and args.resume != args.resume_checkpoint:
+        raise ContractViolationError("--resume and --resume-checkpoint specify different paths")
+    if (args.output_dir is not None or args.checkpoint_dir is not None) and resume_ckpt is None:
+        raise ContractViolationError("--output-dir and --checkpoint-dir overrides are only permitted in resume mode")
+
+    overrides = {}
     if args.device is not None:
-        cfg = HCTTTrainingConfig(**{**cfg.to_dict(), "device": args.device})
+        overrides["device"] = args.device
+    if args.output_dir is not None:
+        overrides["output_dir"] = args.output_dir
+    if args.checkpoint_dir is not None:
+        overrides["checkpoint_dir"] = args.checkpoint_dir
+    if overrides:
+        cfg = replace(cfg, **overrides)
 
     trainer = HCTTExperimentTrainer(train_config=cfg, repo_root=REPO_ROOT)
     if args.preflight_only:
-        if args.resume is not None:
+        if resume_ckpt is not None:
             raise ContractViolationError("--resume cannot be combined with --preflight-only")
         summary = trainer.preflight_verify(initialize_from=args.initialize_from)
         print(json.dumps(summary, indent=2))
         return 0
 
     report = trainer.train(
-        resume_from=args.resume,
+        resume_from=resume_ckpt,
         initialize_from=args.initialize_from,
         auth_artifact_path=args.auth_artifact,
         entry_point="Research-002/scripts/train_hctt256.py",
+        source_best_checkpoint=args.source_best_checkpoint,
+        original_auth_artifact_path=args.original_auth_artifact,
     )
     print(json.dumps({"experiment_id": report["experiment_id"], "best_val_loss": report["best_val_loss"]}, indent=2))
     return 0

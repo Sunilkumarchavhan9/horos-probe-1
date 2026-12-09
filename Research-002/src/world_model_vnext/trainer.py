@@ -25,6 +25,7 @@ import hashlib
 import json
 from pathlib import Path
 import random
+import shutil
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -56,10 +57,14 @@ from .scoped_training_auth import (
     verify_scoped_training_authorization,
 )
 from .scoped_training_auth_v2 import (
+    SCOPED_V2_AUTHORIZATION_ID,
     SCOPED_V2_NORM_SCHEMA_VERSION,
     SCOPED_V2_OBJECTIVE_VERSION,
     SCOPED_V2_SAMPLER_VERSION,
+    compute_v2_integrity_sha256,
+    generate_pending_resume_authorization_v2,
     mark_authorization_v2_consumed,
+    verify_scoped_resume_authorization_v2,
     verify_scoped_training_authorization_v2,
 )
 from .target_loader import AuditTargetLoader
@@ -77,12 +82,31 @@ def compute_split_sha256(sample_ids: Sequence[str]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+RESUME_COMPAT_EXCLUDED_FIELDS = ("output_dir", "checkpoint_dir")
+
+
 def compute_config_sha256(
     train_config: "HCTTTrainingConfig",
     arch_config: HCTTArchitectureConfig,
 ) -> str:
     payload = {
         "train_config": train_config.to_dict(),
+        "arch_config": asdict(arch_config),
+    }
+    serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(serialized).hexdigest()
+
+
+def compute_resume_compatibility_sha256(
+    train_config: "HCTTTrainingConfig",
+    arch_config: HCTTArchitectureConfig,
+) -> str:
+    """Computes training-semantic compatibility digest excluding only run-location directories."""
+    tc_dict = train_config.to_dict()
+    for field in RESUME_COMPAT_EXCLUDED_FIELDS:
+        tc_dict.pop(field, None)
+    payload = {
+        "train_config": tc_dict,
         "arch_config": asdict(arch_config),
     }
     serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -511,6 +535,7 @@ class HCTTExperimentTrainer:
         self.repo_root = Path(repo_root) if repo_root is not None else Path.cwd()
         self.device = resolve_device(self.train_config.device)
         self.config_sha256 = compute_config_sha256(self.train_config, self.arch_config)
+        self.resume_compatibility_sha256 = compute_resume_compatibility_sha256(self.train_config, self.arch_config)
 
         set_deterministic_seed(self.train_config.seed)
         self.model = HCTTWorldModel(self.arch_config).to(self.device)
@@ -551,6 +576,11 @@ class HCTTExperimentTrainer:
         self.global_step: int = 0
         self.best_val_loss: float = float("inf")
         self.best_epoch: Optional[int] = None
+        self.epochs_no_improve: int = 0
+        self.history: List[Dict[str, Any]] = []
+        self.source_authorization_id: Optional[str] = None
+        self.run_id: str = self.train_config.experiment_id
+        self.resume_provenance: Optional[Dict[str, Any]] = None
 
     def _resolve_path(self, rel_or_abs: str) -> Path:
         p = Path(rel_or_abs)
@@ -967,6 +997,11 @@ class HCTTExperimentTrainer:
             "global_step": int(self.global_step),
             "best_val_loss": float(self.best_val_loss),
             "best_epoch": self.best_epoch,
+            "epochs_no_improve": int(self.epochs_no_improve),
+            "history": list(self.history),
+            "source_authorization_id": self.source_authorization_id,
+            "run_id": self.run_id,
+            "resume_provenance": dict(self.resume_provenance) if self.resume_provenance is not None else None,
             "val_loss": float(val_loss),
             "fingerprints": dict(fingerprints),
             "model_state_dict": self.model.state_dict(),
@@ -981,6 +1016,7 @@ class HCTTExperimentTrainer:
                 )
             payload["objective_version"] = "v2"
             payload["objective_sha256"] = self.objective_sha256
+            payload["resume_compatibility_sha256"] = self.resume_compatibility_sha256
             payload["arch_config_sha256"] = self._arch_config_sha256()
             payload["task_sampler_version"] = TASK_SAMPLER_VERSION
             payload["task_sampling_strategy"] = self.train_config.task_sampling_strategy
@@ -997,11 +1033,35 @@ class HCTTExperimentTrainer:
         path: Path | str,
         *,
         expected_fingerprints: Optional[Dict[str, str]] = None,
+        allow_resume_output_override: bool = False,
+        expected_source_config_sha256: Optional[str] = None,
     ) -> Dict[str, Any]:
         payload = torch.load(Path(path), map_location=self.device, weights_only=False)
 
         ckpt_cfg_sha = payload.get("config_sha256")
-        if ckpt_cfg_sha != self.config_sha256:
+        if allow_resume_output_override:
+            if expected_source_config_sha256 is not None and ckpt_cfg_sha != expected_source_config_sha256:
+                raise ContractViolationError(
+                    f"Checkpoint source config_sha256 mismatch: {ckpt_cfg_sha} != {expected_source_config_sha256}"
+                )
+            if "train_config" not in payload or "arch_config" not in payload:
+                raise ContractViolationError("Checkpoint missing train_config or arch_config for resume verification")
+            ckpt_tc_dict = dict(payload["train_config"])
+            ckpt_tc_dict["candidate_config_sha256"] = self.train_config.candidate_config_sha256
+            ckpt_compat_sha = compute_resume_compatibility_sha256(
+                HCTTTrainingConfig(**ckpt_tc_dict),
+                HCTTArchitectureConfig(**payload["arch_config"]),
+            )
+            if ckpt_compat_sha != self.resume_compatibility_sha256:
+                raise ContractViolationError(
+                    f"Checkpoint resume_compatibility_sha256 mismatch: {ckpt_compat_sha} != {self.resume_compatibility_sha256}"
+                )
+            if (
+                "resume_compatibility_sha256" in payload
+                and payload["resume_compatibility_sha256"] != self.resume_compatibility_sha256
+            ):
+                raise ContractViolationError("Checkpoint stored resume_compatibility_sha256 mismatch")
+        elif ckpt_cfg_sha != self.config_sha256:
             raise ContractViolationError(
                 f"Checkpoint config_sha256 mismatch: {ckpt_cfg_sha} != {self.config_sha256}"
             )
@@ -1051,14 +1111,71 @@ class HCTTExperimentTrainer:
         self.best_val_loss = float(payload["best_val_loss"])
         self.best_epoch = payload.get("best_epoch")
 
+        if "epochs_no_improve" in payload:
+            self.epochs_no_improve = int(payload["epochs_no_improve"])
+        else:
+            if self.best_epoch is None or int(self.best_epoch) < 1 or int(self.best_epoch) > self.start_epoch:
+                raise ContractViolationError(
+                    f"Cannot derive legacy epochs_no_improve: invalid best_epoch={self.best_epoch!r} "
+                    f"for start_epoch={self.start_epoch}"
+                )
+            self.epochs_no_improve = int(self.start_epoch) - int(self.best_epoch)
+        self.history = list(payload.get("history", []))
+
         rng_state = payload.get("rng_state")
-        if rng_state is not None:
-            random.setstate(rng_state["python"])
-            np.random.set_state(rng_state["numpy"])
-            torch.set_rng_state(rng_state["torch_cpu"].detach().cpu())
-            if rng_state.get("torch_cuda") is not None and torch.cuda.is_available():
-                torch.cuda.set_rng_state_all([s.detach().cpu() for s in rng_state["torch_cuda"]])
+        if rng_state is None:
+            raise ContractViolationError("Checkpoint missing required rng_state for deterministic resume")
+        random.setstate(rng_state["python"])
+        np.random.set_state(rng_state["numpy"])
+        torch.set_rng_state(rng_state["torch_cpu"].detach().cpu())
+        if rng_state.get("torch_cuda") is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all([s.detach().cpu() for s in rng_state["torch_cuda"]])
         return payload
+
+    def _prepare_isolated_resume_directories(
+        self,
+        *,
+        source_last_ckpt: Path,
+        source_best_ckpt: Path,
+    ) -> Tuple[Path, Path, str, str]:
+        if not source_last_ckpt.is_file():
+            raise ContractViolationError(f"Resume last.pt checkpoint not found: {source_last_ckpt}")
+        if not source_best_ckpt.is_file():
+            raise ContractViolationError(f"Resume source best.pt checkpoint not found: {source_best_ckpt}")
+
+        src_last_sha = hashlib.sha256(source_last_ckpt.read_bytes()).hexdigest()
+        src_best_sha = hashlib.sha256(source_best_ckpt.read_bytes()).hexdigest()
+
+        ckpt_dir = self._resolve_path(self.train_config.checkpoint_dir)
+        out_dir = self._resolve_path(self.train_config.output_dir)
+        if ckpt_dir.resolve() == source_last_ckpt.resolve().parent:
+            raise ContractViolationError(
+                f"Resume checkpoint_dir ({ckpt_dir}) must be isolated from source checkpoint directory"
+            )
+        if (out_dir / "training_report.json").exists():
+            raise ContractViolationError(f"Conflicting training_report.json already exists in {out_dir}")
+
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        dest_best = ckpt_dir / "best.pt"
+        dest_last = ckpt_dir / "last.pt"
+        for src, dst, src_sha in (
+            (source_best_ckpt, dest_best, src_best_sha),
+            (source_last_ckpt, dest_last, src_last_sha),
+        ):
+            if dst.exists():
+                existing_sha = hashlib.sha256(dst.read_bytes()).hexdigest()
+                if existing_sha != src_sha:
+                    raise ContractViolationError(
+                        f"Conflicting checkpoint file at {dst} (sha256 {existing_sha} != {src_sha})"
+                    )
+            else:
+                shutil.copy2(src, dst)
+                copied_sha = hashlib.sha256(dst.read_bytes()).hexdigest()
+                if copied_sha != src_sha:
+                    raise ContractViolationError(f"Copied checkpoint hash mismatch at {dst}")
+        return ckpt_dir, out_dir, src_last_sha, src_best_sha
 
     def _evaluate_best_checkpoint_on_val(
         self,
@@ -1069,7 +1186,13 @@ class HCTTExperimentTrainer:
         fingerprints: Dict[str, str],
     ) -> Dict[str, Any]:
         """Restores best.pt prior to final validation evaluation."""
-        best_payload = self.load_checkpoint(best_ckpt_path, expected_fingerprints=fingerprints)
+        saved_state = (self.start_epoch, self.global_step, self.epochs_no_improve, list(self.history))
+        best_payload = self.load_checkpoint(
+            best_ckpt_path,
+            expected_fingerprints=fingerprints,
+            allow_resume_output_override=(self.resume_provenance is not None),
+        )
+        self.start_epoch, self.global_step, self.epochs_no_improve, self.history = saved_state
         evaluator = HCTTReadOnlyEvaluator(audit_loader)
         self.model.to("cpu")
         try:
@@ -1089,14 +1212,87 @@ class HCTTExperimentTrainer:
         initialize_from: Optional[Path | str] = None,
         auth_artifact_path: Optional[Path | str] = None,
         entry_point: Optional[str] = SCOPED_ENTRY_POINT,
+        *,
+        source_best_checkpoint: Optional[Path | str] = None,
+        original_auth_artifact_path: Optional[Path | str] = None,
+        original_authorization_id: str = SCOPED_V2_AUTHORIZATION_ID,
+        original_authorization_integrity_sha256: Optional[str] = None,
+        expected_original_config_sha256: Optional[str] = None,
+        resume_run_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Executes HCTT-256 training ONLY when human authorization is granted."""
         if resume_from is not None and initialize_from is not None:
             raise ContractViolationError("Cannot specify both resume_from and initialize_from")
-        auth_meta = self.assert_training_authorized(
-            auth_artifact_path=auth_artifact_path,
-            entry_point=entry_point,
-        )
+
+        is_v2_resume = resume_from is not None and self.train_config.objective_version == "v2"
+        auth_meta: Optional[Dict[str, Any]] = None
+        src_last_sha: Optional[str] = None
+        src_best_sha: Optional[str] = None
+
+        if is_v2_resume:
+            assert resume_from is not None
+            src_last_path = Path(resume_from)
+            src_best_path = Path(source_best_checkpoint) if source_best_checkpoint is not None else (src_last_path.parent / "best.pt")
+            if not src_last_path.is_file():
+                raise ContractViolationError(f"Resume checkpoint not found: {src_last_path}")
+            if not src_best_path.is_file():
+                raise ContractViolationError(f"Source best checkpoint not found: {src_best_path}")
+            src_last_sha = hashlib.sha256(src_last_path.read_bytes()).hexdigest()
+            src_best_sha = hashlib.sha256(src_best_path.read_bytes()).hexdigest()
+            if auth_artifact_path is None:
+                raise TrainingAuthorizationError("Experiment 2 resume blocked: no resume authorization artifact provided.")
+            auth_p = Path(auth_artifact_path)
+            if not auth_p.is_file():
+                raise TrainingAuthorizationError(f"Experiment 2 resume authorization artifact not found: {auth_p}")
+            auth_peek = json.loads(auth_p.read_text(encoding="utf-8"))
+            if auth_peek.get("resume_checkpoint_sha256") != src_last_sha:
+                raise TrainingAuthorizationError(
+                    f"Experiment 2 resume authorization mismatch for 'resume_checkpoint_sha256': "
+                    f"{auth_peek.get('resume_checkpoint_sha256')!r} != {src_last_sha!r}"
+                )
+            ckpt_peek = torch.load(src_last_path, map_location="cpu", weights_only=False)
+            orig_runtime_sha = expected_original_config_sha256 or str(ckpt_peek.get("config_sha256", ""))
+            orig_auth_integrity = original_authorization_integrity_sha256
+            if orig_auth_integrity is None and original_auth_artifact_path is not None:
+                orig_art = json.loads(Path(original_auth_artifact_path).read_text(encoding="utf-8"))
+                orig_auth_integrity = str(orig_art.get("integrity_sha256", ""))
+            auth_meta = verify_scoped_resume_authorization_v2(
+                auth_artifact_path,
+                experiment_id=self.train_config.experiment_id,
+                model_identifier=self.arch_config.model_identifier,
+                original_authorization_id=original_authorization_id,
+                original_authorization_integrity_sha256=orig_auth_integrity or "",
+                resume_checkpoint_sha256=src_last_sha,
+                source_best_checkpoint_sha256=src_best_sha,
+                candidate_config_sha256=self.train_config.candidate_config_sha256 or "",
+                resolved_runtime_config_sha256=orig_runtime_sha,
+                resume_compatibility_sha256=self.resume_compatibility_sha256,
+                objective_version=(
+                    self.objective_v2_config.objective_version
+                    if self.objective_v2_config is not None
+                    else SCOPED_V2_OBJECTIVE_VERSION
+                ),
+                objective_sha256=self.objective_sha256,
+                task_sampler_version=TASK_SAMPLER_VERSION,
+                normalization_schema_version=SCOPED_V2_NORM_SCHEMA_VERSION,
+                train_split_sha256=self.train_config.expected_train_split_sha256,
+                val_split_sha256=self.train_config.expected_val_split_sha256,
+                start_epoch=int(ckpt_peek.get("epoch", -1)),
+                max_epochs=self.train_config.epochs,
+                global_step=int(ckpt_peek.get("global_step", -1)),
+                batch_size=self.train_config.batch_size,
+                seed=self.train_config.seed,
+                output_dir=self.train_config.output_dir,
+                checkpoint_dir=self.train_config.checkpoint_dir,
+                entry_point=entry_point,
+                original_auth_artifact_path=original_auth_artifact_path,
+            )
+        else:
+            auth_meta = self.assert_training_authorized(
+                auth_artifact_path=auth_artifact_path,
+                entry_point=entry_point,
+            )
+
         train_ds, val_ds, audit_loader, fingerprints = self.load_verified_datasets()
         if self.train_config.objective_version == "v2":
             self.prepare_v2_statistics(
@@ -1107,7 +1303,50 @@ class HCTTExperimentTrainer:
         if initialize_from is not None:
             self.initialize_from_parent_checkpoint(initialize_from)
         elif resume_from is not None:
-            self.load_checkpoint(resume_from, expected_fingerprints=fingerprints)
+            self.load_checkpoint(
+                resume_from,
+                expected_fingerprints=fingerprints,
+                allow_resume_output_override=is_v2_resume,
+                expected_source_config_sha256=(
+                    auth_meta.get("resolved_runtime_config_sha256") if (is_v2_resume and auth_meta) else None
+                ),
+            )
+
+        if is_v2_resume:
+            assert resume_from is not None
+            src_last_path = Path(resume_from)
+            src_best_path = Path(source_best_checkpoint) if source_best_checkpoint is not None else (src_last_path.parent / "best.pt")
+            ckpt_dir, out_dir, src_last_sha, src_best_sha = self._prepare_isolated_resume_directories(
+                source_last_ckpt=src_last_path,
+                source_best_ckpt=src_best_path,
+            )
+            self.source_authorization_id = auth_meta["authorization_id"] if auth_meta else None
+            self.run_id = resume_run_id or (auth_meta["authorization_id"] if auth_meta else self.train_config.experiment_id)
+            self.resume_provenance = {
+                "original_task_id": "task-41641",
+                "original_experiment_id": self.train_config.experiment_id,
+                "resume_run_id": self.run_id,
+                "source_last_checkpoint_sha256": src_last_sha,
+                "source_best_checkpoint_sha256": src_best_sha,
+                "original_authorization_id": original_authorization_id,
+                "new_authorization_id": self.source_authorization_id,
+                "start_epoch": int(self.start_epoch) + 1,
+                "max_epochs": int(self.train_config.epochs),
+                "initial_global_step": int(self.global_step),
+                "initial_best_epoch": self.best_epoch,
+                "initial_best_val_loss": float(self.best_val_loss),
+                "resume_compatibility_sha256": self.resume_compatibility_sha256,
+                "historical_loss_records_status": "UNAVAILABLE_PRIOR_TO_RESUME_EPOCH_1_TO_10",
+            }
+        else:
+            self.source_authorization_id = auth_meta.get("authorization_id") if auth_meta else None
+            self.run_id = self.train_config.experiment_id
+            ckpt_dir = self._resolve_path(self.train_config.checkpoint_dir)
+            out_dir = self._resolve_path(self.train_config.output_dir)
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            out_dir.mkdir(parents=True, exist_ok=True)
+
+        consumed_at_utc: Optional[str] = None
         if auth_meta is not None and auth_artifact_path is not None:
             if self.train_config.objective_version == "v2":
                 mark_authorization_v2_consumed(
@@ -1115,16 +1354,11 @@ class HCTTExperimentTrainer:
                     expected_spec_sha256=auth_meta["spec_sha256"],
                     expected_integrity_sha256=auth_meta["integrity_sha256"],
                 )
+                consumed_art = json.loads(Path(auth_artifact_path).read_text(encoding="utf-8"))
+                consumed_at_utc = consumed_art.get("consumed_at_utc")
             else:
                 mark_authorization_consumed(auth_artifact_path)
 
-        ckpt_dir = self._resolve_path(self.train_config.checkpoint_dir)
-        out_dir = self._resolve_path(self.train_config.output_dir)
-        ckpt_dir.mkdir(parents=True, exist_ok=True)
-        out_dir.mkdir(parents=True, exist_ok=True)
-
-        history: List[Dict[str, Any]] = []
-        epochs_no_improve = 0
         best_ckpt_path = ckpt_dir / "best.pt"
         last_ckpt_path = ckpt_dir / "last.pt"
 
@@ -1179,7 +1413,7 @@ class HCTTExperimentTrainer:
                     val_loss_sum += float(losses["loss_total"].item())
             val_loss_avg = val_loss_sum / max(1, len(val_batches))
 
-            history.append(
+            self.history.append(
                 {
                     "epoch": epoch + 1,
                     "lr": float(self.optimizer.param_groups[0]["lr"]),
@@ -1190,13 +1424,13 @@ class HCTTExperimentTrainer:
             if val_loss_avg < self.best_val_loss:
                 self.best_val_loss = val_loss_avg
                 self.best_epoch = epoch + 1
-                epochs_no_improve = 0
+                self.epochs_no_improve = 0
                 self.save_checkpoint(best_ckpt_path, epoch=epoch + 1, fingerprints=fingerprints, val_loss=val_loss_avg)
             else:
-                epochs_no_improve += 1
+                self.epochs_no_improve += 1
 
             self.save_checkpoint(last_ckpt_path, epoch=epoch + 1, fingerprints=fingerprints, val_loss=val_loss_avg)
-            if epochs_no_improve >= self.train_config.early_stopping_patience:
+            if self.epochs_no_improve >= self.train_config.early_stopping_patience:
                 break
 
         best_eval = self._evaluate_best_checkpoint_on_val(
@@ -1207,10 +1441,17 @@ class HCTTExperimentTrainer:
         )
         report = {
             "experiment_id": self.train_config.experiment_id,
+            "run_id": self.run_id,
             "config_sha256": self.config_sha256,
+            "resume_compatibility_sha256": self.resume_compatibility_sha256,
+            "device": str(self.device),
+            "output_dir": str(out_dir),
+            "checkpoint_dir": str(ckpt_dir),
+            "authorization_consumed_at_utc": consumed_at_utc,
+            "resume_provenance": self.resume_provenance,
             "fingerprints": fingerprints,
             "last_checkpoint_path": str(last_ckpt_path),
-            "history": history,
+            "history": self.history,
             **best_eval,
         }
         (out_dir / "training_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

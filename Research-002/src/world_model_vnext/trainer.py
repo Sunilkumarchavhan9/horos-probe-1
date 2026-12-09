@@ -21,12 +21,15 @@ Provides:
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import random
 import shutil
+import socket
 import sys
 import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -1119,6 +1122,19 @@ class HCTTExperimentTrainer:
         rng_st = payload["rng_state"]
         if not isinstance(rng_st, dict) or not all(k in rng_st for k in ("python", "numpy", "torch_cpu")):
             raise ContractViolationError("Checkpoint rng_state missing required python/numpy/torch_cpu keys")
+        epoch_val = payload.get("epoch")
+        if isinstance(epoch_val, bool) or not isinstance(epoch_val, int):
+            raise ContractViolationError(f"Checkpoint invalid epoch value: {epoch_val!r}")
+        if "epochs_no_improve" in payload:
+            eni = payload["epochs_no_improve"]
+            if eni is None or isinstance(eni, bool) or not isinstance(eni, int) or eni < 0:
+                raise ContractViolationError(f"Checkpoint invalid epochs_no_improve value: {eni!r}")
+        else:
+            best_ep = payload.get("best_epoch")
+            if best_ep is None or isinstance(best_ep, bool) or not isinstance(best_ep, int) or best_ep < 1 or best_ep > epoch_val:
+                raise ContractViolationError(
+                    f"Cannot derive legacy epochs_no_improve: invalid best_epoch={best_ep!r} for epoch={epoch_val}"
+                )
 
     def load_checkpoint(
         self,
@@ -1233,7 +1249,117 @@ class HCTTExperimentTrainer:
                         pass
 
     @staticmethod
+    def _is_local_pid_alive(pid: int) -> bool:
+        """Fail-closed local process liveness check; returns True if alive or unknown."""
+        if pid <= 0:
+            return False
+        if os.name == "nt":
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not handle:
+                err = ctypes.get_last_error() or kernel32.GetLastError()
+                # ERROR_INVALID_PARAMETER (87) -> PID does not exist; ERROR_ACCESS_DENIED (5) -> alive
+                if err == 87:
+                    return False
+                return True
+            try:
+                exit_code = ctypes.c_ulong()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return True
+                return exit_code.value == STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return True
+
+    @classmethod
+    def _acquire_stage_lock(cls, lock_path: Path) -> str:
+        """Acquires an exclusive stage lock with owner metadata and safe stale-lock recovery."""
+        token = uuid.uuid4().hex
+        meta = {
+            "pid": os.getpid(),
+            "host": socket.gethostname(),
+            "token": token,
+            "created_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        payload_bytes = json.dumps(meta, sort_keys=True).encode("utf-8")
+        for attempt in range(2):
+            try:
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                try:
+                    os.write(fd, payload_bytes)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                return token
+            except FileExistsError:
+                if attempt > 0:
+                    raise ContractViolationError(f"Staging lock contention on {lock_path}")
+                try:
+                    existing = json.loads(lock_path.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    raise ContractViolationError(
+                        f"Staging lock exists and is unreadable/unowned (refusing to delete): {lock_path}"
+                    ) from exc
+                owner_host = existing.get("host") if isinstance(existing, dict) else None
+                owner_pid = existing.get("pid") if isinstance(existing, dict) else None
+                if (
+                    owner_host != socket.gethostname()
+                    or isinstance(owner_pid, bool)
+                    or not isinstance(owner_pid, int)
+                    or owner_pid <= 0
+                ):
+                    raise ContractViolationError(
+                        f"Staging lock exists for foreign/unknown owner (refusing to delete): {lock_path}"
+                    )
+                if cls._is_local_pid_alive(owner_pid):
+                    raise ContractViolationError(
+                        f"Staging lock held by active process pid={owner_pid}: {lock_path}"
+                    )
+                lock_path.unlink(missing_ok=True)
+        raise ContractViolationError(f"Unable to acquire staging lock: {lock_path}")
+
+    @staticmethod
+    def _release_stage_lock(lock_path: Path, token: str) -> None:
+        try:
+            existing = json.loads(lock_path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict) and existing.get("token") == token:
+                lock_path.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
+
+    @staticmethod
+    def _summarize_restored_history(history: Sequence[Any], start_epoch: int) -> str:
+        """Counts distinct valid integer epochs in 1..start_epoch for provenance reporting."""
+        expected_epochs = set(range(1, start_epoch + 1))
+        valid_distinct_epochs = {
+            h["epoch"]
+            for h in history
+            if isinstance(h, dict)
+            and isinstance(h.get("epoch"), int)
+            and not isinstance(h.get("epoch"), bool)
+            and 1 <= h["epoch"] <= start_epoch
+        }
+        if start_epoch > 0 and valid_distinct_epochs == expected_epochs:
+            return f"AVAILABLE_EPOCHS_1_TO_{start_epoch}"
+        if len(valid_distinct_epochs) == 0:
+            return f"UNAVAILABLE_PRIOR_TO_RESUME_EPOCH_1_TO_{start_epoch}"
+        return f"PARTIAL_HISTORY_{len(valid_distinct_epochs)}_OF_{start_epoch}_EPOCHS"
+
+    @classmethod
     def _atomic_stage_snapshot_no_overwrite(
+        cls,
         snapshot_path: Path,
         expected_sha256: str,
         dest_path: Path,
@@ -1268,8 +1394,7 @@ class HCTTExperimentTrainer:
                     )
             except OSError:
                 lock_path = dest_path.with_name(f".{dest_path.name}.stage.lock")
-                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.close(fd)
+                lock_token = cls._acquire_stage_lock(lock_path)
                 try:
                     if dest_path.exists():
                         existing_sha = hashlib.sha256(dest_path.read_bytes()).hexdigest()
@@ -1278,7 +1403,7 @@ class HCTTExperimentTrainer:
                     else:
                         os.replace(tmp_path, dest_path)
                 finally:
-                    lock_path.unlink(missing_ok=True)
+                    cls._release_stage_lock(lock_path, lock_token)
             final_sha = hashlib.sha256(dest_path.read_bytes()).hexdigest()
             if final_sha != expected_sha256:
                 raise ContractViolationError(f"Published checkpoint hash mismatch at {dest_path}")
@@ -1499,13 +1624,7 @@ class HCTTExperimentTrainer:
                     src_best_sha=src_best_sha,
                 )
 
-            restored_epochs = [h.get("epoch") for h in self.history if isinstance(h, dict)]
-            if restored_epochs == list(range(1, self.start_epoch + 1)):
-                hist_status = f"AVAILABLE_EPOCHS_1_TO_{self.start_epoch}"
-            elif len(self.history) == 0:
-                hist_status = f"UNAVAILABLE_PRIOR_TO_RESUME_EPOCH_1_TO_{self.start_epoch}"
-            else:
-                hist_status = f"PARTIAL_HISTORY_{len(self.history)}_OF_{self.start_epoch}_EPOCHS"
+            hist_status = self._summarize_restored_history(self.history, int(self.start_epoch))
 
             self.source_authorization_id = auth_meta["authorization_id"]
             self.run_id = resume_run_id or auth_meta["authorization_id"]

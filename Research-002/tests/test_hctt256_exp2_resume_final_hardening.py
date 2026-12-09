@@ -88,8 +88,13 @@ def test_stage_a_blocks_deserialization_on_pending_invalid_expired_consumed_mism
         raise AssertionError("torch.load must NOT be called before Stage A authorization passes!")
 
     with patch("world_model_vnext.trainer.torch.load", side_effect=_forbid_torch_load):
-        for bad_auth_p in (pending_p, invalid_p, exp_p, cons_p):
-            with pytest.raises(TrainingAuthorizationError):
+        for bad_auth_p, expected_match in (
+            (pending_p, None),
+            (invalid_p, None),
+            (exp_p, "expired"),
+            (cons_p, None),
+        ):
+            with pytest.raises(TrainingAuthorizationError, match=expected_match):
                 fx["res_trainer"].train(
                     resume_from=fx["last_path"],
                     auth_artifact_path=bad_auth_p,
@@ -472,3 +477,89 @@ def test_historical_loss_coverage_metadata_accurate_for_full_and_legacy_history(
         )
     assert report["resume_provenance"]["historical_loss_records_status"] == "AVAILABLE_EPOCHS_1_TO_10"
     assert [h["epoch"] for h in report["history"]] == list(range(1, 12))
+
+
+def test_best_checkpoint_invalid_early_stopping_rejected_before_consumption(tmp_path: Path):
+    fx = _setup_synthetic_resume_fixture(tmp_path)
+    best_payload = torch.load(fx["best_path"], map_location="cpu", weights_only=False)
+    best_payload.pop("epochs_no_improve", None)
+    best_payload["best_epoch"] = None
+    torch.save(best_payload, fx["best_path"])
+    new_best_sha = hashlib.sha256(fx["best_path"].read_bytes()).hexdigest()
+
+    from world_model_vnext.scoped_training_auth_v2 import compute_v2_resume_spec_sha256
+
+    art = json.loads(fx["res_auth_path"].read_text(encoding="utf-8"))
+    art["source_best_checkpoint_sha256"] = new_best_sha
+    art["spec_sha256"] = compute_v2_resume_spec_sha256(art)
+    art["integrity_sha256"] = compute_v2_integrity_sha256(art)
+    fx["res_auth_path"].write_text(json.dumps(art, indent=2), encoding="utf-8")
+
+    mock_bundle = _make_mock_datasets(fx["train_sids"], fx["val_sids"], fx["train_sha"], fx["val_sha"])
+    fx["res_trainer"].normalization_stats = fx["stats"]
+    fx["res_trainer"].class_weights = fx["cw"]
+    with (
+        patch.object(fx["res_trainer"], "load_verified_datasets", return_value=mock_bundle),
+        patch.object(fx["res_trainer"], "prepare_v2_statistics", return_value=(fx["stats"], fx["cw"])),
+    ):
+        with pytest.raises(ContractViolationError, match="Cannot derive legacy epochs_no_improve"):
+            fx["res_trainer"].train(
+                resume_from=fx["last_path"],
+                auth_artifact_path=fx["res_auth_path"],
+                entry_point="Research-002/scripts/train_hctt256.py",
+                source_best_checkpoint=fx["best_path"],
+                original_auth_artifact_path=fx["orig_auth_path"],
+            )
+    assert json.loads(fx["res_auth_path"].read_text(encoding="utf-8"))["consumed"] is False
+
+
+def test_atomic_stage_lock_recovers_dead_pid_and_refuses_active_pid(tmp_path: Path):
+    import socket
+    from world_model_vnext.trainer import HCTTExperimentTrainer
+
+    snap = tmp_path / "snap.pt"
+    snap.write_bytes(b"checkpoint-bytes")
+    snap_sha = hashlib.sha256(b"checkpoint-bytes").hexdigest()
+    dest = tmp_path / "best.pt"
+    lock_path = tmp_path / ".best.pt.stage.lock"
+
+    # 1. Stale lock from dead PID (99999999 or mocked dead) should be recovered
+    lock_path.write_text(
+        json.dumps({"pid": 99999999, "host": socket.gethostname(), "token": "stale"}),
+        encoding="utf-8",
+    )
+    with patch("world_model_vnext.trainer.os.link", side_effect=OSError("cross-device")):
+        with patch.object(HCTTExperimentTrainer, "_is_local_pid_alive", return_value=False):
+            HCTTExperimentTrainer._atomic_stage_snapshot_no_overwrite(snap, snap_sha, dest)
+    assert dest.read_bytes() == b"checkpoint-bytes"
+    assert not lock_path.exists()
+
+    # 2. Active PID lock must NOT be deleted and must fail closed
+    dest2 = tmp_path / "last.pt"
+    lock_path2 = tmp_path / ".last.pt.stage.lock"
+    active_payload = json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "token": "active"})
+    lock_path2.write_text(active_payload, encoding="utf-8")
+    with patch("world_model_vnext.trainer.os.link", side_effect=OSError("cross-device")):
+        with pytest.raises(ContractViolationError, match="active process"):
+            HCTTExperimentTrainer._atomic_stage_snapshot_no_overwrite(snap, snap_sha, dest2)
+    assert lock_path2.exists()
+    assert lock_path2.read_text(encoding="utf-8") == active_payload
+
+
+def test_history_coverage_counts_distinct_valid_epochs_only():
+    from world_model_vnext.trainer import HCTTExperimentTrainer
+
+    # Duplicate epochs must not inflate count
+    dup_hist = [{"epoch": 1}, {"epoch": 1}, {"epoch": 2}, {"epoch": 2}]
+    assert HCTTExperimentTrainer._summarize_restored_history(dup_hist, 10) == "PARTIAL_HISTORY_2_OF_10_EPOCHS"
+
+    # Invalid, boolean, and out-of-range epochs must be ignored
+    bad_hist = [{"epoch": None}, {"epoch": "1"}, {"epoch": True}, {"epoch": 0}, {"epoch": 11}, "not_a_dict"]
+    assert (
+        HCTTExperimentTrainer._summarize_restored_history(bad_hist, 10)
+        == "UNAVAILABLE_PRIOR_TO_RESUME_EPOCH_1_TO_10"
+    )
+
+    # Complete valid epochs
+    full_hist = [{"epoch": i} for i in range(1, 11)]
+    assert HCTTExperimentTrainer._summarize_restored_history(full_hist, 10) == "AVAILABLE_EPOCHS_1_TO_10"

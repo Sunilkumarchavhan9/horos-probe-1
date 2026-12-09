@@ -269,7 +269,9 @@ def test_disjoint_path_and_alias_rejection(tmp_path: Path):
             out_dir=tmp_path / "runs_ok",
         )
     # 3. Separate source best.pt aliased by destination best.pt (via hard link if supported)
-    alt_best = tmp_path / "alt_best.pt"
+    alt_src_dir = tmp_path / "alt_src"
+    alt_src_dir.mkdir()
+    alt_best = alt_src_dir / "alt_best.pt"
     alt_best.write_bytes(fx["best_path"].read_bytes())
     dst_dir = tmp_path / "dst_alias"
     dst_dir.mkdir()

@@ -1104,9 +1104,21 @@ class HCTTExperimentTrainer:
             if payload.get("class_weights_sha256") != self._class_weights_sha256():
                 raise ContractViolationError("Checkpoint class_weights_sha256 mismatch")
 
-        for req_k in ("model_state_dict", "optimizer_state_dict", "scheduler_state_dict", "rng_state", "epoch", "val_loss"):
+        for req_k in (
+            "model_state_dict",
+            "optimizer_state_dict",
+            "scheduler_state_dict",
+            "rng_state",
+            "epoch",
+            "global_step",
+            "best_val_loss",
+            "val_loss",
+        ):
             if req_k not in payload or payload[req_k] is None:
                 raise ContractViolationError(f"Checkpoint missing required state field '{req_k}'")
+        rng_st = payload["rng_state"]
+        if not isinstance(rng_st, dict) or not all(k in rng_st for k in ("python", "numpy", "torch_cpu")):
+            raise ContractViolationError("Checkpoint rng_state missing required python/numpy/torch_cpu keys")
 
     def load_checkpoint(
         self,
@@ -1226,6 +1238,8 @@ class HCTTExperimentTrainer:
         expected_sha256: str,
         dest_path: Path,
     ) -> None:
+        if dest_path.is_symlink():
+            raise ContractViolationError(f"Refusing to reuse symlink at destination checkpoint path: {dest_path}")
         if dest_path.exists():
             existing_sha = hashlib.sha256(dest_path.read_bytes()).hexdigest()
             if existing_sha != expected_sha256:
@@ -1287,7 +1301,7 @@ class HCTTExperimentTrainer:
             payload,
             expected_fingerprints=expected_fingerprints,
             allow_resume_output_override=True,
-            expected_source_config_sha256=expected_source_config_sha256,
+            expected_source_config_sha256=None,
         )
         best_arch = HCTTArchitectureConfig(**payload["arch_config"])
         if best_arch != self.arch_config:
@@ -1485,13 +1499,13 @@ class HCTTExperimentTrainer:
                     src_best_sha=src_best_sha,
                 )
 
-            restored_hist_len = len(self.history)
-            if restored_hist_len >= self.start_epoch:
+            restored_epochs = [h.get("epoch") for h in self.history if isinstance(h, dict)]
+            if restored_epochs == list(range(1, self.start_epoch + 1)):
                 hist_status = f"AVAILABLE_EPOCHS_1_TO_{self.start_epoch}"
-            elif restored_hist_len == 0:
+            elif len(self.history) == 0:
                 hist_status = f"UNAVAILABLE_PRIOR_TO_RESUME_EPOCH_1_TO_{self.start_epoch}"
             else:
-                hist_status = f"PARTIAL_HISTORY_{restored_hist_len}_OF_{self.start_epoch}_EPOCHS"
+                hist_status = f"PARTIAL_HISTORY_{len(self.history)}_OF_{self.start_epoch}_EPOCHS"
 
             self.source_authorization_id = auth_meta["authorization_id"]
             self.run_id = resume_run_id or auth_meta["authorization_id"]

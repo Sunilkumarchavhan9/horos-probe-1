@@ -507,7 +507,7 @@ def verify_scoped_resume_authorization_v2(
             raise TrainingAuthorizationError("Original authorization_id mismatch against original artifact.")
         if orig_art.get("approval_status") != APPROVED_STATUS:
             raise TrainingAuthorizationError("Original authorization must have approval_status == APPROVED.")
-        if not bool(orig_art.get("consumed", False)):
+        if orig_art.get("consumed") is not True:
             raise TrainingAuthorizationError("Original authorization must already be consumed before resuming.")
         recomputed_orig_spec = compute_v2_spec_sha256(orig_art)
         if orig_art.get("spec_sha256") != recomputed_orig_spec:

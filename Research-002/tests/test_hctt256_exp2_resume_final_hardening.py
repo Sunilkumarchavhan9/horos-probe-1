@@ -56,17 +56,20 @@ def test_stage_a_blocks_deserialization_on_pending_invalid_expired_consumed_mism
     pending_p = tmp_path / "pending.json"
     pending_p.write_text(json.dumps(fx["pending_res_auth"], indent=2), encoding="utf-8")
 
-    # 2. Invalid integrity
+    # 2. Invalid integrity (corrupt only integrity_sha256 so spec_sha256 remains valid)
     invalid_art = json.loads(fx["res_auth_path"].read_text(encoding="utf-8"))
-    invalid_art["seed"] = 111
+    invalid_art["integrity_sha256"] = "0" * 64
     invalid_p = tmp_path / "invalid.json"
     invalid_p.write_text(json.dumps(invalid_art, indent=2), encoding="utf-8")
 
-    # 3. Expired
+    # 3. Expired (recompute both spec and integrity digests so expiry guard is reached)
+    from world_model_vnext.scoped_training_auth_v2 import compute_v2_resume_spec_sha256
+
     exp_art = json.loads(fx["res_auth_path"].read_text(encoding="utf-8"))
     exp_art["created_at_utc"] = (fx["now"] - timedelta(days=10)).isoformat().replace("+00:00", "Z")
     exp_art["expires_at_utc"] = (fx["now"] - timedelta(days=1)).isoformat().replace("+00:00", "Z")
-    exp_art["spec_sha256"] = compute_v2_integrity_sha256({k: v for k, v in exp_art.items() if k != "spec_sha256"})
+    exp_art["spec_sha256"] = compute_v2_resume_spec_sha256(exp_art)
+    exp_art["integrity_sha256"] = compute_v2_integrity_sha256(exp_art)
     exp_p = tmp_path / "expired.json"
     exp_p.write_text(json.dumps(exp_art, indent=2), encoding="utf-8")
 

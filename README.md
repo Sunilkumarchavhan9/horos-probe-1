@@ -132,7 +132,12 @@ horos-probe-1/
 ├── datasets/                           # Groot teleop G1 dataset loaders
 ├── manifests/                          # Experiment execution manifests
 ├── reproducibility/                    # Dockerfile and frozen environment specifications
-└── tests/                              # Pytest test suite
+├── Research-002/                       # World Model vNext (HCTT-256), Stage 3/3.7 & Exp 1–2
+│   ├── src/world_model_vnext/          # HCTT-256 model, objectives v1/v2.1, trainer, auth & eval
+│   ├── scripts/                        # Training & evaluation entry points (train_hctt256.py)
+│   ├── experiments/                    # Stage 3–3.7 specs, quarantines & Exp 1–2 configs/reports
+│   └── tests/                          # Research-002 synthetic & regression pytest suite
+└── tests/                              # PROBE-1 Phase 1 pytest test suite
 ```
 
 ---
@@ -146,9 +151,13 @@ cd horos-probe-1
 pip install -r reproducibility/requirements-freeze.txt
 ```
 
-### 2. Run Test Suite
+### 2. Run Test Suites
 ```bash
+# PROBE-1 Phase 1 suite
 pytest tests/ -v
+
+# Research-002 (HCTT-256 & Stage 3.x) suite
+PYTHONPATH=Research-002:Research-002/src pytest Research-002/tests -q
 ```
 
 ### 3. Verify LaTeX Manuscript & Figures
@@ -183,17 +192,20 @@ The complete paper source is located in `arxiv_submission/`:
 
 ---
 
-##
 ---
 
-## 🔬 Research-002: Trustworthy Action-Conditioned Contact World Models (Phase 2)
+## 🔬 Research-002: Trustworthy Action-Conditioned Contact World Models (HCTT-256)
 
-Extending PROBE-1 from reactive tactile adaptation to **action-conditioned predictive dynamics** and contact world models:
-- **Phase P2.1 & P2.2 (Hybrid Dynamics & Multi-Horizon Calibration):** Mode-stratified conformal calibration (CMS-PSACD) providing simultaneous joint prediction intervals across multi-step contact trajectories.
-- **Phase P2.3 & P2.4 (Active Contact-Mode Mining - ACMM):** Targeted acquisition of contact transitions and boundary-focused sampling, improving contact-mode macro-F1 and multi-step force prediction.
-- **Phase P2.5 & P2.6 (Contact-Aware Safety Coordination):** Resolves decoupled safety conservatism and limit-cycle stalls through analytic action substitution (normal force preload boost $\Delta F_n$ + shear velocity scaling) and preload-prioritized CEM/MPC planning.
+Extending PROBE-1 from reactive tactile adaptation to **action-conditioned predictive dynamics** and contact world models (`Research-002/`):
+- **Phase P2.1–P2.6 (Hybrid Dynamics, ACMM & Coordination):** Mode-stratified conformal calibration (CMS-PSACD), Active Contact-Mode Mining (ACMM), and contact-aware safety coordination via analytic action substitution and preload-prioritized CEM/MPC planning.
+- **Stage 3.4–3.5 (`world_model_vnext` / HCTT-256):** History-Conditioned Temporal Transformer (`HOROS-WM-vNext-alpha`, `5,440,353` parameters, causal RoPE, $H_{\text{hist}} = 10$, multi-horizon predictions $H \in \{1, 3, 5, 10, 20\}$) across `compliant_prelift` and `peg_in_hole` with strict-unpadded evaluation and frozen B1–B4 baselines.
+- **Stage 3.6–3.7 (Holdout Quarantine & Blind Evaluation Protocol):** Fail-closed quarantine of the compromised Stage 3.5 holdout, plus a process-isolated, Ed25519-authenticated, burn-on-access blind evaluation architecture and pre-registered $N = 240$ replacement holdout specification (`stage37_blind_evaluation/`).
+- **HCTT-256 Experiments 1 & 2 (`hctt256_first_training/`, `hctt256_second_training/`):**
+  - **Experiment 1 (`hctt256_stage3_first_training_v1`):** Completed 40-epoch baseline run (selected `best.pt` at epoch 39) with full scientific diagnostic & error analysis.
+  - **Experiment 2 (`hctt256_stage3_exp2_objective_v2_1`):** Objective `v2.1` redesign (train-only per-channel normalization, bounded log-variance prior, capped class-weighted focal loss, task-balanced sampling, and single-use SHA-256-bound scoped authorization). Initial run (`task-41641`) completed through epoch 10 (`global_step = 6,580`, best epoch 6) and is hardened for isolated single-use resume (`READY_FOR_SEPARATE_HUMAN_RESUME_AUTHORIZATION`).
+  - **Governance Lock:** Global flags remain `TRAINING_PERMITTED = 0` and `EXECUTION_AUTHORIZED = 0`; Stage 4 training and blind holdout evaluation remain locked pending explicit human authorization.
 
-Full documentation (Docs 00–38), mathematical specifications, benchmarks, and reproducibility logs are preserved in [`Research-002/`](Research-002/00-research-charter.md).
+Full documentation, mathematical specifications, and audit reports are preserved in [`Research-002/`](Research-002/00-research-charter.md).
 
 
 ## 📬 Contact & Correspondence

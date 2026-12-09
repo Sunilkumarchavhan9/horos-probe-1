@@ -74,6 +74,39 @@ _V2_SPEC_FIELDS = (
 )
 
 
+_V2_RESUME_SPEC_FIELDS = (
+    "authorization_id",
+    "experiment_id",
+    "model_identifier",
+    "original_authorization_id",
+    "original_authorization_integrity_sha256",
+    "resume_checkpoint_sha256",
+    "source_best_checkpoint_sha256",
+    "candidate_config_sha256",
+    "resolved_runtime_config_sha256",
+    "resume_compatibility_sha256",
+    "objective_version",
+    "objective_v2_sha256",
+    "task_sampler_version",
+    "normalization_schema_version",
+    "train_split_sha256",
+    "val_split_sha256",
+    "start_epoch",
+    "max_epochs",
+    "remaining_epochs",
+    "global_step",
+    "batch_size",
+    "seed",
+    "resume_mode",
+    "output_dir",
+    "checkpoint_dir",
+    "permitted_entry_point",
+    "created_at_utc",
+    "expires_at_utc",
+    "single_run_only",
+)
+
+
 def _canonical_sha256(payload: Dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -82,8 +115,15 @@ def compute_v2_spec_sha256(artifact: Dict[str, Any]) -> str:
     return _canonical_sha256({k: artifact[k] for k in _V2_SPEC_FIELDS if k in artifact})
 
 
+def compute_v2_resume_spec_sha256(artifact: Dict[str, Any]) -> str:
+    return _canonical_sha256({k: artifact[k] for k in _V2_RESUME_SPEC_FIELDS if k in artifact})
+
+
 def compute_v2_integrity_sha256(artifact: Dict[str, Any]) -> str:
     return _canonical_sha256({k: v for k, v in artifact.items() if k != "integrity_sha256"})
+
+
+compute_v2_resume_integrity_sha256 = compute_v2_integrity_sha256
 
 
 def _parse_utc_iso(ts: Any, field_name: str) -> datetime:
@@ -107,8 +147,10 @@ def _validate_v2_artifact_envelope(
     artifact: Dict[str, Any],
     *,
     now_utc: Optional[datetime] = None,
+    resume_mode: bool = False,
 ) -> None:
-    if artifact.get("spec_sha256") != compute_v2_spec_sha256(artifact):
+    expected_spec = compute_v2_resume_spec_sha256(artifact) if resume_mode else compute_v2_spec_sha256(artifact)
+    if artifact.get("spec_sha256") != expected_spec:
         raise TrainingAuthorizationError("Experiment 2 authorization spec_sha256 integrity check failed.")
     if artifact.get("integrity_sha256") != compute_v2_integrity_sha256(artifact):
         raise TrainingAuthorizationError("Experiment 2 authorization integrity_sha256 check failed.")
@@ -176,7 +218,11 @@ def verify_scoped_training_authorization_v2(
         raise TrainingAuthorizationError(f"Experiment 2 authorization artifact not found: {path}")
 
     artifact = json.loads(path.read_text(encoding="utf-8"))
-    _validate_v2_artifact_envelope(artifact, now_utc=now_utc)
+    if bool(artifact.get("resume_mode", False)) or "resume_checkpoint_sha256" in artifact:
+        raise TrainingAuthorizationError(
+            "Cross-mode violation: resume authorization artifact cannot be used for fresh training."
+        )
+    _validate_v2_artifact_envelope(artifact, now_utc=now_utc, resume_mode=False)
 
     cand_sha = artifact.get("candidate_config_sha256")
     if not _is_valid_sha256_hex(cand_sha):
@@ -251,7 +297,8 @@ def mark_authorization_v2_consumed(
     tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         artifact = json.loads(path.read_text(encoding="utf-8"))
-        _validate_v2_artifact_envelope(artifact, now_utc=now_utc)
+        is_resume = bool(artifact.get("resume_mode", False))
+        _validate_v2_artifact_envelope(artifact, now_utc=now_utc, resume_mode=is_resume)
         if artifact.get("spec_sha256") != expected_spec_sha256:
             raise TrainingAuthorizationError(
                 "TOCTOU violation: authorization spec_sha256 changed between verification and consumption."
@@ -271,3 +318,227 @@ def mark_authorization_v2_consumed(
             tmp_path.unlink(missing_ok=True)
         lock_path.unlink(missing_ok=True)
     return path
+
+
+def generate_pending_resume_authorization_v2(
+    *,
+    authorization_id: str,
+    experiment_id: str,
+    model_identifier: str,
+    original_authorization_id: str,
+    original_authorization_integrity_sha256: str,
+    resume_checkpoint_sha256: str,
+    source_best_checkpoint_sha256: str,
+    candidate_config_sha256: str,
+    resolved_runtime_config_sha256: str,
+    resume_compatibility_sha256: str,
+    objective_version: str,
+    objective_v2_sha256: str,
+    task_sampler_version: str,
+    normalization_schema_version: str,
+    train_split_sha256: str,
+    val_split_sha256: str,
+    start_epoch: int,
+    max_epochs: int,
+    global_step: int,
+    batch_size: int,
+    seed: int,
+    output_dir: str,
+    checkpoint_dir: str,
+    permitted_entry_point: str = SCOPED_V2_ENTRY_POINT,
+    created_at_utc: Optional[datetime] = None,
+    expires_days: int = 7,
+    output_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Generates a new unapproved (`PENDING_HUMAN_APPROVAL`) resume authorization artifact."""
+    if not authorization_id or authorization_id in (original_authorization_id, SCOPED_V2_AUTHORIZATION_ID):
+        raise TrainingAuthorizationError(
+            f"Resume authorization_id {authorization_id!r} must be non-empty and distinct from original."
+        )
+    for fname, fval in (
+        ("original_authorization_integrity_sha256", original_authorization_integrity_sha256),
+        ("resume_checkpoint_sha256", resume_checkpoint_sha256),
+        ("source_best_checkpoint_sha256", source_best_checkpoint_sha256),
+        ("candidate_config_sha256", candidate_config_sha256),
+        ("resolved_runtime_config_sha256", resolved_runtime_config_sha256),
+        ("resume_compatibility_sha256", resume_compatibility_sha256),
+        ("objective_v2_sha256", objective_v2_sha256),
+        ("train_split_sha256", train_split_sha256),
+        ("val_split_sha256", val_split_sha256),
+    ):
+        if not _is_valid_sha256_hex(fval):
+            raise TrainingAuthorizationError(f"Resume authorization generator requires valid 64-hex {fname}.")
+    if start_epoch < 1 or start_epoch >= max_epochs:
+        raise TrainingAuthorizationError(
+            f"Resume requires 1 <= start_epoch < max_epochs (got start_epoch={start_epoch}, max_epochs={max_epochs})."
+        )
+    if global_step < 1 or batch_size < 1 or expires_days < 1:
+        raise TrainingAuthorizationError("global_step, batch_size, and expires_days must be >= 1.")
+
+    from datetime import timedelta
+
+    now = (created_at_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    expires = now + timedelta(days=int(expires_days))
+    artifact: Dict[str, Any] = {
+        "authorization_id": authorization_id,
+        "experiment_id": experiment_id,
+        "model_identifier": model_identifier,
+        "original_authorization_id": original_authorization_id,
+        "original_authorization_integrity_sha256": original_authorization_integrity_sha256,
+        "resume_checkpoint_sha256": resume_checkpoint_sha256,
+        "source_best_checkpoint_sha256": source_best_checkpoint_sha256,
+        "candidate_config_sha256": candidate_config_sha256,
+        "resolved_runtime_config_sha256": resolved_runtime_config_sha256,
+        "resume_compatibility_sha256": resume_compatibility_sha256,
+        "objective_version": objective_version,
+        "objective_v2_sha256": objective_v2_sha256,
+        "task_sampler_version": task_sampler_version,
+        "normalization_schema_version": normalization_schema_version,
+        "train_split_sha256": train_split_sha256,
+        "val_split_sha256": val_split_sha256,
+        "start_epoch": int(start_epoch),
+        "max_epochs": int(max_epochs),
+        "remaining_epochs": int(max_epochs) - int(start_epoch),
+        "global_step": int(global_step),
+        "batch_size": int(batch_size),
+        "seed": int(seed),
+        "resume_mode": True,
+        "output_dir": output_dir.replace("\\", "/"),
+        "checkpoint_dir": checkpoint_dir.replace("\\", "/"),
+        "permitted_entry_point": permitted_entry_point.replace("\\", "/"),
+        "approval_status": PENDING_STATUS,
+        "approver_identity": None,
+        "created_at_utc": now.isoformat().replace("+00:00", "Z"),
+        "expires_at_utc": expires.isoformat().replace("+00:00", "Z"),
+        "single_run_only": True,
+        "consumed": False,
+        "consumed_at_utc": None,
+    }
+    artifact["spec_sha256"] = compute_v2_resume_spec_sha256(artifact)
+    artifact["integrity_sha256"] = compute_v2_resume_integrity_sha256(artifact)
+    if output_path is not None:
+        out_p = Path(output_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+    return artifact
+
+
+def verify_scoped_resume_authorization_v2(
+    auth_artifact_path: Optional[Path | str],
+    *,
+    experiment_id: str,
+    model_identifier: str,
+    original_authorization_id: str,
+    original_authorization_integrity_sha256: str,
+    resume_checkpoint_sha256: str,
+    source_best_checkpoint_sha256: str,
+    candidate_config_sha256: str,
+    resolved_runtime_config_sha256: str,
+    resume_compatibility_sha256: str,
+    objective_version: str,
+    objective_sha256: str,
+    task_sampler_version: str,
+    normalization_schema_version: str,
+    train_split_sha256: str,
+    val_split_sha256: str,
+    start_epoch: int,
+    max_epochs: int,
+    global_step: int,
+    batch_size: int,
+    seed: int,
+    output_dir: str,
+    checkpoint_dir: str,
+    entry_point: Optional[str],
+    original_auth_artifact_path: Optional[Path | str] = None,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Verifies Experiment 2 scoped offline RESUME authorization artifact (fail-closed)."""
+    if TRAINING_PERMITTED != 0 or EXECUTION_AUTHORIZED != 0:
+        raise TrainingAuthorizationError(
+            f"Scoped v2 resume authorization requires TRAINING_PERMITTED == 0 and EXECUTION_AUTHORIZED == 0 "
+            f"(got TRAINING_PERMITTED={TRAINING_PERMITTED}, EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED})."
+        )
+    for fname, fval in (
+        ("original_authorization_integrity_sha256", original_authorization_integrity_sha256),
+        ("resume_checkpoint_sha256", resume_checkpoint_sha256),
+        ("source_best_checkpoint_sha256", source_best_checkpoint_sha256),
+        ("candidate_config_sha256", candidate_config_sha256),
+        ("resolved_runtime_config_sha256", resolved_runtime_config_sha256),
+        ("resume_compatibility_sha256", resume_compatibility_sha256),
+        ("objective_sha256", objective_sha256),
+    ):
+        if not _is_valid_sha256_hex(fval):
+            raise TrainingAuthorizationError(f"Resume requires a valid 64-hex {fname}, got {fval!r}.")
+
+    if auth_artifact_path is None:
+        raise TrainingAuthorizationError("Experiment 2 resume blocked: no resume authorization artifact provided.")
+    path = Path(auth_artifact_path)
+    if not path.is_file():
+        raise TrainingAuthorizationError(f"Experiment 2 resume authorization artifact not found: {path}")
+
+    artifact = json.loads(path.read_text(encoding="utf-8"))
+    if artifact.get("resume_mode") is not True or "resume_checkpoint_sha256" not in artifact:
+        raise TrainingAuthorizationError(
+            "Cross-mode violation: fresh-training authorization artifact cannot be used for resume."
+        )
+    _validate_v2_artifact_envelope(artifact, now_utc=now_utc, resume_mode=True)
+
+    auth_id = artifact.get("authorization_id")
+    if not isinstance(auth_id, str) or not auth_id.strip() or auth_id in (
+        SCOPED_V2_AUTHORIZATION_ID,
+        original_authorization_id,
+    ):
+        raise TrainingAuthorizationError(
+            f"Resume authorization_id {auth_id!r} must be distinct from original authorization."
+        )
+
+    if original_auth_artifact_path is not None:
+        orig_p = Path(original_auth_artifact_path)
+        if not orig_p.is_file():
+            raise TrainingAuthorizationError(f"Original consumed authorization artifact not found: {orig_p}")
+        orig_art = json.loads(orig_p.read_text(encoding="utf-8"))
+        if orig_art.get("authorization_id") != original_authorization_id:
+            raise TrainingAuthorizationError("Original authorization_id mismatch against original artifact.")
+        if not bool(orig_art.get("consumed", False)):
+            raise TrainingAuthorizationError("Original authorization must already be consumed before resuming.")
+        if orig_art.get("integrity_sha256") != original_authorization_integrity_sha256:
+            raise TrainingAuthorizationError("Original authorization integrity_sha256 mismatch.")
+
+    expected_remaining = int(max_epochs) - int(start_epoch)
+    checks = [
+        ("experiment_id", artifact.get("experiment_id"), experiment_id),
+        ("model_identifier", artifact.get("model_identifier"), model_identifier),
+        ("original_authorization_id", artifact.get("original_authorization_id"), original_authorization_id),
+        (
+            "original_authorization_integrity_sha256",
+            artifact.get("original_authorization_integrity_sha256"),
+            original_authorization_integrity_sha256,
+        ),
+        ("resume_checkpoint_sha256", artifact.get("resume_checkpoint_sha256"), resume_checkpoint_sha256),
+        ("source_best_checkpoint_sha256", artifact.get("source_best_checkpoint_sha256"), source_best_checkpoint_sha256),
+        ("candidate_config_sha256", artifact.get("candidate_config_sha256"), candidate_config_sha256),
+        ("resolved_runtime_config_sha256", artifact.get("resolved_runtime_config_sha256"), resolved_runtime_config_sha256),
+        ("resume_compatibility_sha256", artifact.get("resume_compatibility_sha256"), resume_compatibility_sha256),
+        ("objective_version", artifact.get("objective_version"), objective_version),
+        ("objective_v2_sha256", artifact.get("objective_v2_sha256"), objective_sha256),
+        ("task_sampler_version", artifact.get("task_sampler_version"), task_sampler_version),
+        ("normalization_schema_version", artifact.get("normalization_schema_version"), normalization_schema_version),
+        ("train_split_sha256", artifact.get("train_split_sha256"), train_split_sha256),
+        ("val_split_sha256", artifact.get("val_split_sha256"), val_split_sha256),
+        ("start_epoch", int(artifact.get("start_epoch", -1)), int(start_epoch)),
+        ("max_epochs", int(artifact.get("max_epochs", -1)), int(max_epochs)),
+        ("remaining_epochs", int(artifact.get("remaining_epochs", -1)), expected_remaining),
+        ("global_step", int(artifact.get("global_step", -1)), int(global_step)),
+        ("batch_size", int(artifact.get("batch_size", -1)), int(batch_size)),
+        ("seed", int(artifact.get("seed", -1)), int(seed)),
+        ("output_dir", artifact.get("output_dir"), output_dir.replace("\\", "/")),
+        ("checkpoint_dir", artifact.get("checkpoint_dir"), checkpoint_dir.replace("\\", "/")),
+        ("permitted_entry_point", artifact.get("permitted_entry_point"), (entry_point or "").replace("\\", "/")),
+    ]
+    for name, val, expected in checks:
+        if val != expected:
+            raise TrainingAuthorizationError(
+                f"Experiment 2 resume authorization mismatch for '{name}': {val!r} != {expected!r}"
+            )
+
+    return artifact

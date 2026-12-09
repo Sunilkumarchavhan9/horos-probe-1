@@ -320,6 +320,20 @@ def mark_authorization_v2_consumed(
     return path
 
 
+def _validate_distinct_resume_authorization_id(
+    authorization_id: Any,
+    original_authorization_id: str,
+) -> str:
+    if not isinstance(authorization_id, str) or not authorization_id.strip():
+        raise TrainingAuthorizationError("Resume authorization_id must be a non-empty, non-whitespace string.")
+    norm_id = authorization_id.strip()
+    if norm_id != authorization_id or norm_id in (original_authorization_id, SCOPED_V2_AUTHORIZATION_ID):
+        raise TrainingAuthorizationError(
+            f"Resume authorization_id {authorization_id!r} must be clean and distinct from original authorization."
+        )
+    return norm_id
+
+
 def generate_pending_resume_authorization_v2(
     *,
     authorization_id: str,
@@ -351,10 +365,7 @@ def generate_pending_resume_authorization_v2(
     output_path: Optional[Path | str] = None,
 ) -> Dict[str, Any]:
     """Generates a new unapproved (`PENDING_HUMAN_APPROVAL`) resume authorization artifact."""
-    if not authorization_id or authorization_id in (original_authorization_id, SCOPED_V2_AUTHORIZATION_ID):
-        raise TrainingAuthorizationError(
-            f"Resume authorization_id {authorization_id!r} must be non-empty and distinct from original."
-        )
+    _validate_distinct_resume_authorization_id(authorization_id, original_authorization_id)
     for fname, fval in (
         ("original_authorization_integrity_sha256", original_authorization_integrity_sha256),
         ("resume_checkpoint_sha256", resume_checkpoint_sha256),
@@ -433,7 +444,7 @@ def verify_scoped_resume_authorization_v2(
     resume_checkpoint_sha256: str,
     source_best_checkpoint_sha256: str,
     candidate_config_sha256: str,
-    resolved_runtime_config_sha256: str,
+    resolved_runtime_config_sha256: Optional[str] = None,
     resume_compatibility_sha256: str,
     objective_version: str,
     objective_sha256: str,
@@ -441,9 +452,9 @@ def verify_scoped_resume_authorization_v2(
     normalization_schema_version: str,
     train_split_sha256: str,
     val_split_sha256: str,
-    start_epoch: int,
+    start_epoch: Optional[int] = None,
     max_epochs: int,
-    global_step: int,
+    global_step: Optional[int] = None,
     batch_size: int,
     seed: int,
     output_dir: str,
@@ -458,15 +469,17 @@ def verify_scoped_resume_authorization_v2(
             f"Scoped v2 resume authorization requires TRAINING_PERMITTED == 0 and EXECUTION_AUTHORIZED == 0 "
             f"(got TRAINING_PERMITTED={TRAINING_PERMITTED}, EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED})."
         )
-    for fname, fval in (
+    req_hashes = [
         ("original_authorization_integrity_sha256", original_authorization_integrity_sha256),
         ("resume_checkpoint_sha256", resume_checkpoint_sha256),
         ("source_best_checkpoint_sha256", source_best_checkpoint_sha256),
         ("candidate_config_sha256", candidate_config_sha256),
-        ("resolved_runtime_config_sha256", resolved_runtime_config_sha256),
         ("resume_compatibility_sha256", resume_compatibility_sha256),
         ("objective_sha256", objective_sha256),
-    ):
+    ]
+    if resolved_runtime_config_sha256 is not None:
+        req_hashes.append(("resolved_runtime_config_sha256", resolved_runtime_config_sha256))
+    for fname, fval in req_hashes:
         if not _is_valid_sha256_hex(fval):
             raise TrainingAuthorizationError(f"Resume requires a valid 64-hex {fname}, got {fval!r}.")
 
@@ -483,14 +496,7 @@ def verify_scoped_resume_authorization_v2(
         )
     _validate_v2_artifact_envelope(artifact, now_utc=now_utc, resume_mode=True)
 
-    auth_id = artifact.get("authorization_id")
-    if not isinstance(auth_id, str) or not auth_id.strip() or auth_id in (
-        SCOPED_V2_AUTHORIZATION_ID,
-        original_authorization_id,
-    ):
-        raise TrainingAuthorizationError(
-            f"Resume authorization_id {auth_id!r} must be distinct from original authorization."
-        )
+    _validate_distinct_resume_authorization_id(artifact.get("authorization_id"), original_authorization_id)
 
     if original_auth_artifact_path is not None:
         orig_p = Path(original_auth_artifact_path)
@@ -499,12 +505,35 @@ def verify_scoped_resume_authorization_v2(
         orig_art = json.loads(orig_p.read_text(encoding="utf-8"))
         if orig_art.get("authorization_id") != original_authorization_id:
             raise TrainingAuthorizationError("Original authorization_id mismatch against original artifact.")
-        if not bool(orig_art.get("consumed", False)):
+        if orig_art.get("approval_status") != APPROVED_STATUS:
+            raise TrainingAuthorizationError("Original authorization must have approval_status == APPROVED.")
+        if orig_art.get("consumed") is not True:
             raise TrainingAuthorizationError("Original authorization must already be consumed before resuming.")
-        if orig_art.get("integrity_sha256") != original_authorization_integrity_sha256:
-            raise TrainingAuthorizationError("Original authorization integrity_sha256 mismatch.")
+        recomputed_orig_spec = compute_v2_spec_sha256(orig_art)
+        if orig_art.get("spec_sha256") != recomputed_orig_spec:
+            raise TrainingAuthorizationError("Original authorization spec_sha256 integrity check failed.")
+        recomputed_orig_integrity = compute_v2_integrity_sha256(orig_art)
+        if orig_art.get("integrity_sha256") != recomputed_orig_integrity:
+            raise TrainingAuthorizationError("Original authorization integrity_sha256 integrity check failed.")
+        if recomputed_orig_integrity != original_authorization_integrity_sha256:
+            raise TrainingAuthorizationError(
+                "Original authorization recomputed integrity_sha256 mismatch against resume authorization."
+            )
 
-    expected_remaining = int(max_epochs) - int(start_epoch)
+    art_start_epoch = int(artifact.get("start_epoch", -1))
+    if art_start_epoch < 1 or art_start_epoch >= int(max_epochs):
+        raise TrainingAuthorizationError(
+            f"Resume authorization start_epoch={art_start_epoch} invalid for max_epochs={max_epochs}."
+        )
+    art_global_step = int(artifact.get("global_step", -1))
+    if art_global_step < 1:
+        raise TrainingAuthorizationError(f"Resume authorization global_step={art_global_step} must be >= 1.")
+    if not _is_valid_sha256_hex(artifact.get("resolved_runtime_config_sha256")):
+        raise TrainingAuthorizationError("Resume authorization missing valid 64-hex resolved_runtime_config_sha256.")
+
+    expected_start = int(start_epoch) if start_epoch is not None else art_start_epoch
+    expected_step = int(global_step) if global_step is not None else art_global_step
+    expected_remaining = int(max_epochs) - expected_start
     checks = [
         ("experiment_id", artifact.get("experiment_id"), experiment_id),
         ("model_identifier", artifact.get("model_identifier"), model_identifier),
@@ -517,7 +546,6 @@ def verify_scoped_resume_authorization_v2(
         ("resume_checkpoint_sha256", artifact.get("resume_checkpoint_sha256"), resume_checkpoint_sha256),
         ("source_best_checkpoint_sha256", artifact.get("source_best_checkpoint_sha256"), source_best_checkpoint_sha256),
         ("candidate_config_sha256", artifact.get("candidate_config_sha256"), candidate_config_sha256),
-        ("resolved_runtime_config_sha256", artifact.get("resolved_runtime_config_sha256"), resolved_runtime_config_sha256),
         ("resume_compatibility_sha256", artifact.get("resume_compatibility_sha256"), resume_compatibility_sha256),
         ("objective_version", artifact.get("objective_version"), objective_version),
         ("objective_v2_sha256", artifact.get("objective_v2_sha256"), objective_sha256),
@@ -525,16 +553,20 @@ def verify_scoped_resume_authorization_v2(
         ("normalization_schema_version", artifact.get("normalization_schema_version"), normalization_schema_version),
         ("train_split_sha256", artifact.get("train_split_sha256"), train_split_sha256),
         ("val_split_sha256", artifact.get("val_split_sha256"), val_split_sha256),
-        ("start_epoch", int(artifact.get("start_epoch", -1)), int(start_epoch)),
+        ("start_epoch", art_start_epoch, expected_start),
         ("max_epochs", int(artifact.get("max_epochs", -1)), int(max_epochs)),
         ("remaining_epochs", int(artifact.get("remaining_epochs", -1)), expected_remaining),
-        ("global_step", int(artifact.get("global_step", -1)), int(global_step)),
+        ("global_step", art_global_step, expected_step),
         ("batch_size", int(artifact.get("batch_size", -1)), int(batch_size)),
         ("seed", int(artifact.get("seed", -1)), int(seed)),
         ("output_dir", artifact.get("output_dir"), output_dir.replace("\\", "/")),
         ("checkpoint_dir", artifact.get("checkpoint_dir"), checkpoint_dir.replace("\\", "/")),
         ("permitted_entry_point", artifact.get("permitted_entry_point"), (entry_point or "").replace("\\", "/")),
     ]
+    if resolved_runtime_config_sha256 is not None:
+        checks.append(
+            ("resolved_runtime_config_sha256", artifact.get("resolved_runtime_config_sha256"), resolved_runtime_config_sha256)
+        )
     for name, val, expected in checks:
         if val != expected:
             raise TrainingAuthorizationError(

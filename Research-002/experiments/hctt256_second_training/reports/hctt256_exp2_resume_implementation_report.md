@@ -20,7 +20,8 @@
 ## 2. Configuration Compatibility Strategy (`trainer.py`)
 
 - Added `RESUME_COMPAT_EXCLUDED_FIELDS = ("output_dir", "checkpoint_dir")` and `compute_resume_compatibility_sha256(train_config, arch_config)`.
-- **Excluded Fields & Rationale:** Only `output_dir` and `checkpoint_dir` are excluded so resumed runs write into isolated directories (`runs/v2_1_resume_01`, `checkpoints/v2_1_resume_01`) without mutating `v2_1`. Every training-semantic field (`seed`, `epochs`, `batch_size`, `learning_rate`, `min_learning_rate`, `weight_decay`, `warmup_epochs`, `grad_clip_norm`, `early_stopping_patience`, `objective_version`, `objective_v2_config`, `task_sampling_strategy`, `normalization_config`, split SHA-256s, `parent_checkpoint_sha256`, `candidate_config_sha256`, and `arch_config`) remains strictly verified.
+- **Excluded Fields & Rationale:** Only `output_dir` and `checkpoint_dir` are excluded so resumed runs write into isolated directories (`runs/v2_1_resume_01`, `checkpoints/v2_1_resume_01`) without mutating `v2_1`. Every training-semantic field (`seed`, `epochs`, `batch_size`, `learning_rate`, `min_learning_rate`, `weight_decay`, `warmup_epochs`, `grad_clip_norm`, `early_stopping_patience`, `objective_version`, `objective_v2_config`, `task_sampling_strategy`, `normalization_config`, split SHA-256s, `parent_checkpoint_sha256`, and `arch_config`) remains strictly verified.
+- **Separate Controls for Candidate vs. Checkpoint Compatibility:** `HCTTTrainingConfig.to_dict()` strips `candidate_config_sha256` before computing `config_sha256` and `resume_compatibility_sha256`, so source checkpoints do not independently store or verify `candidate_config_sha256`. Instead, `candidate_config_sha256` is verified separately against the candidate JSON and bound into the new resume authorization, while `resume_compatibility_sha256` verifies training-semantic compatibility against the checkpoint's stored `train_config` and `arch_config`.
 
 ---
 

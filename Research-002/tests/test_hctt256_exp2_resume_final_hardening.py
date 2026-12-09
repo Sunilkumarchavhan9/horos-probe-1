@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,18 +17,20 @@ import pytest
 import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TESTS_DIR = Path(__file__).resolve().parent
 SCRIPTS_DIR = REPO_ROOT / "Research-002" / "scripts"
-for _p in (TESTS_DIR, SCRIPTS_DIR):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
 import train_hctt256  # noqa: E402
-from test_hctt256_exp2_resume_implementation import (  # noqa: E402
-    _make_mock_datasets,
-    _setup_synthetic_resume_fixture,
-    _tiny_arch,
-)
+
+_IMPL_TEST_PATH = Path(__file__).resolve().with_name("test_hctt256_exp2_resume_implementation.py")
+_impl_spec = importlib.util.spec_from_file_location("_resume_impl_fixtures", _IMPL_TEST_PATH)
+assert _impl_spec is not None and _impl_spec.loader is not None
+_impl_mod = importlib.util.module_from_spec(_impl_spec)
+_impl_spec.loader.exec_module(_impl_mod)
+_make_mock_datasets = _impl_mod._make_mock_datasets
+_setup_synthetic_resume_fixture = _impl_mod._setup_synthetic_resume_fixture
+_tiny_arch = _impl_mod._tiny_arch
 from world_model_vnext.contracts import ContractViolationError  # noqa: E402
 from world_model_vnext.runner import TrainingAuthorizationError  # noqa: E402
 from world_model_vnext.scoped_training_auth_v2 import (  # noqa: E402

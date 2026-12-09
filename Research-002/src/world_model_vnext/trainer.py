@@ -23,11 +23,14 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import shutil
 import sys
+import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import uuid
 
 import numpy as np
 import torch
@@ -1028,16 +1031,14 @@ class HCTTExperimentTrainer:
         torch.save(payload, out_path)
         return out_path
 
-    def load_checkpoint(
+    def _validate_checkpoint_metadata(
         self,
-        path: Path | str,
+        payload: Dict[str, Any],
         *,
         expected_fingerprints: Optional[Dict[str, str]] = None,
         allow_resume_output_override: bool = False,
         expected_source_config_sha256: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        payload = torch.load(Path(path), map_location=self.device, weights_only=False)
-
+    ) -> None:
         ckpt_cfg_sha = payload.get("config_sha256")
         if allow_resume_output_override:
             if expected_source_config_sha256 is not None and ckpt_cfg_sha != expected_source_config_sha256:
@@ -1103,6 +1104,26 @@ class HCTTExperimentTrainer:
             if payload.get("class_weights_sha256") != self._class_weights_sha256():
                 raise ContractViolationError("Checkpoint class_weights_sha256 mismatch")
 
+        for req_k in ("model_state_dict", "optimizer_state_dict", "scheduler_state_dict", "rng_state", "epoch", "val_loss"):
+            if req_k not in payload or payload[req_k] is None:
+                raise ContractViolationError(f"Checkpoint missing required state field '{req_k}'")
+
+    def load_checkpoint(
+        self,
+        path: Path | str,
+        *,
+        expected_fingerprints: Optional[Dict[str, str]] = None,
+        allow_resume_output_override: bool = False,
+        expected_source_config_sha256: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        payload = torch.load(Path(path), map_location=self.device, weights_only=False)
+        self._validate_checkpoint_metadata(
+            payload,
+            expected_fingerprints=expected_fingerprints,
+            allow_resume_output_override=allow_resume_output_override,
+            expected_source_config_sha256=expected_source_config_sha256,
+        )
+
         self.model.load_state_dict(payload["model_state_dict"])
         self.optimizer.load_state_dict(payload["optimizer_state_dict"])
         self.scheduler.load_state_dict(payload["scheduler_state_dict"])
@@ -1132,50 +1153,181 @@ class HCTTExperimentTrainer:
             torch.cuda.set_rng_state_all([s.detach().cpu() for s in rng_state["torch_cuda"]])
         return payload
 
+    @staticmethod
+    def _capture_checkpoint_snapshot(src_path: Path, snap_dir: Path, label: str) -> Tuple[Path, str]:
+        if not src_path.is_file():
+            raise ContractViolationError(f"Source {label} checkpoint not found: {src_path}")
+        snap_path = snap_dir / f"{label}_{uuid.uuid4().hex}.pt"
+        data = src_path.read_bytes()
+        with open(snap_path, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        return snap_path, hashlib.sha256(data).hexdigest()
+
+    @staticmethod
+    def _is_same_or_nested(path_a: Path, path_b: Path) -> bool:
+        ra = path_a.resolve()
+        rb = path_b.resolve()
+        if ra == rb:
+            return True
+        if ra.is_relative_to(rb) or rb.is_relative_to(ra):
+            return True
+        if ra.exists() and rb.exists():
+            try:
+                if os.path.samefile(ra, rb):
+                    return True
+            except OSError:
+                pass
+        return False
+
+    def _assert_disjoint_resume_paths(
+        self,
+        *,
+        source_last_ckpt: Path,
+        source_best_ckpt: Path,
+        ckpt_dir: Path,
+        out_dir: Path,
+    ) -> None:
+        dest_best = ckpt_dir / "best.pt"
+        dest_last = ckpt_dir / "last.pt"
+        for src in (source_last_ckpt, source_best_ckpt):
+            if self._is_same_or_nested(ckpt_dir, src.parent):
+                raise ContractViolationError(
+                    f"Resume checkpoint_dir ({ckpt_dir}) aliases or overlaps source directory ({src.parent})"
+                )
+            if self._is_same_or_nested(out_dir, src.parent):
+                raise ContractViolationError(
+                    f"Resume output_dir ({out_dir}) aliases or overlaps source directory ({src.parent})"
+                )
+            for dst in (dest_best, dest_last):
+                if src.resolve() == dst.resolve():
+                    raise ContractViolationError(f"Resume destination ({dst}) aliases source ({src})")
+                if src.exists() and dst.exists():
+                    try:
+                        if os.path.samefile(src, dst):
+                            raise ContractViolationError(
+                                f"Resume destination ({dst}) shares filesystem identity with source ({src})"
+                            )
+                    except OSError:
+                        pass
+                if src.parent.exists() and dst.parent.exists() and src.name == dst.name:
+                    try:
+                        if os.path.samefile(src.parent, dst.parent):
+                            raise ContractViolationError(
+                                f"Resume destination directory ({dst.parent}) aliases source directory ({src.parent})"
+                            )
+                    except OSError:
+                        pass
+
+    @staticmethod
+    def _atomic_stage_snapshot_no_overwrite(
+        snapshot_path: Path,
+        expected_sha256: str,
+        dest_path: Path,
+    ) -> None:
+        if dest_path.exists():
+            existing_sha = hashlib.sha256(dest_path.read_bytes()).hexdigest()
+            if existing_sha != expected_sha256:
+                raise ContractViolationError(
+                    f"Conflicting checkpoint file at {dest_path} (sha256 {existing_sha} != {expected_sha256})"
+                )
+            return
+
+        tmp_path = dest_path.with_name(f".{dest_path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            data = snapshot_path.read_bytes()
+            with open(tmp_path, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            staged_sha = hashlib.sha256(tmp_path.read_bytes()).hexdigest()
+            if staged_sha != expected_sha256:
+                raise ContractViolationError(f"Staged temp checkpoint hash mismatch at {tmp_path}")
+            try:
+                os.link(tmp_path, dest_path)
+            except FileExistsError:
+                existing_sha = hashlib.sha256(dest_path.read_bytes()).hexdigest()
+                if existing_sha != expected_sha256:
+                    raise ContractViolationError(
+                        f"Conflicting checkpoint file appeared at {dest_path} (sha256 {existing_sha} != {expected_sha256})"
+                    )
+            except OSError:
+                lock_path = dest_path.with_name(f".{dest_path.name}.stage.lock")
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
+                try:
+                    if dest_path.exists():
+                        existing_sha = hashlib.sha256(dest_path.read_bytes()).hexdigest()
+                        if existing_sha != expected_sha256:
+                            raise ContractViolationError(f"Conflicting checkpoint file at {dest_path}")
+                    else:
+                        os.replace(tmp_path, dest_path)
+                finally:
+                    lock_path.unlink(missing_ok=True)
+            final_sha = hashlib.sha256(dest_path.read_bytes()).hexdigest()
+            if final_sha != expected_sha256:
+                raise ContractViolationError(f"Published checkpoint hash mismatch at {dest_path}")
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    def _validate_source_best_checkpoint(
+        self,
+        best_snapshot_path: Path,
+        *,
+        expected_sha256: str,
+        expected_fingerprints: Dict[str, str],
+        expected_source_config_sha256: Optional[str],
+    ) -> Dict[str, Any]:
+        snap_sha = hashlib.sha256(best_snapshot_path.read_bytes()).hexdigest()
+        if snap_sha != expected_sha256:
+            raise ContractViolationError(f"Source best.pt snapshot SHA-256 mismatch: {snap_sha} != {expected_sha256}")
+        payload = torch.load(best_snapshot_path, map_location="cpu", weights_only=False)
+        self._validate_checkpoint_metadata(
+            payload,
+            expected_fingerprints=expected_fingerprints,
+            allow_resume_output_override=True,
+            expected_source_config_sha256=expected_source_config_sha256,
+        )
+        best_arch = HCTTArchitectureConfig(**payload["arch_config"])
+        if best_arch != self.arch_config:
+            raise ContractViolationError("Source best.pt architecture incompatible with HCTTArchitectureConfig")
+        model_sd = self.model.state_dict()
+        best_sd = payload["model_state_dict"]
+        if set(best_sd.keys()) != set(model_sd.keys()):
+            raise ContractViolationError("Source best.pt model_state_dict keys incompatible with HCTTWorldModel")
+        for k, ref_t in model_sd.items():
+            if tuple(best_sd[k].shape) != tuple(ref_t.shape):
+                raise ContractViolationError(f"Source best.pt tensor shape mismatch for '{k}'")
+        return payload
+
     def _prepare_isolated_resume_directories(
         self,
         *,
         source_last_ckpt: Path,
         source_best_ckpt: Path,
-    ) -> Tuple[Path, Path, str, str]:
-        if not source_last_ckpt.is_file():
-            raise ContractViolationError(f"Resume last.pt checkpoint not found: {source_last_ckpt}")
-        if not source_best_ckpt.is_file():
-            raise ContractViolationError(f"Resume source best.pt checkpoint not found: {source_best_ckpt}")
-
-        src_last_sha = hashlib.sha256(source_last_ckpt.read_bytes()).hexdigest()
-        src_best_sha = hashlib.sha256(source_best_ckpt.read_bytes()).hexdigest()
-
+        last_snapshot_path: Path,
+        best_snapshot_path: Path,
+        src_last_sha: str,
+        src_best_sha: str,
+    ) -> Tuple[Path, Path]:
         ckpt_dir = self._resolve_path(self.train_config.checkpoint_dir)
         out_dir = self._resolve_path(self.train_config.output_dir)
-        if ckpt_dir.resolve() == source_last_ckpt.resolve().parent:
-            raise ContractViolationError(
-                f"Resume checkpoint_dir ({ckpt_dir}) must be isolated from source checkpoint directory"
-            )
+        self._assert_disjoint_resume_paths(
+            source_last_ckpt=source_last_ckpt,
+            source_best_ckpt=source_best_ckpt,
+            ckpt_dir=ckpt_dir,
+            out_dir=out_dir,
+        )
         if (out_dir / "training_report.json").exists():
             raise ContractViolationError(f"Conflicting training_report.json already exists in {out_dir}")
 
         ckpt_dir.mkdir(parents=True, exist_ok=True)
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        dest_best = ckpt_dir / "best.pt"
-        dest_last = ckpt_dir / "last.pt"
-        for src, dst, src_sha in (
-            (source_best_ckpt, dest_best, src_best_sha),
-            (source_last_ckpt, dest_last, src_last_sha),
-        ):
-            if dst.exists():
-                existing_sha = hashlib.sha256(dst.read_bytes()).hexdigest()
-                if existing_sha != src_sha:
-                    raise ContractViolationError(
-                        f"Conflicting checkpoint file at {dst} (sha256 {existing_sha} != {src_sha})"
-                    )
-            else:
-                shutil.copy2(src, dst)
-                copied_sha = hashlib.sha256(dst.read_bytes()).hexdigest()
-                if copied_sha != src_sha:
-                    raise ContractViolationError(f"Copied checkpoint hash mismatch at {dst}")
-        return ckpt_dir, out_dir, src_last_sha, src_best_sha
+        self._atomic_stage_snapshot_no_overwrite(best_snapshot_path, src_best_sha, ckpt_dir / "best.pt")
+        self._atomic_stage_snapshot_no_overwrite(last_snapshot_path, src_last_sha, ckpt_dir / "last.pt")
+        return ckpt_dir, out_dir
 
     def _evaluate_best_checkpoint_on_val(
         self,
@@ -1228,100 +1380,121 @@ class HCTTExperimentTrainer:
         auth_meta: Optional[Dict[str, Any]] = None
         src_last_sha: Optional[str] = None
         src_best_sha: Optional[str] = None
+        consumed_at_utc: Optional[str] = None
 
         if is_v2_resume:
             assert resume_from is not None
             src_last_path = Path(resume_from)
-            src_best_path = Path(source_best_checkpoint) if source_best_checkpoint is not None else (src_last_path.parent / "best.pt")
-            if not src_last_path.is_file():
-                raise ContractViolationError(f"Resume checkpoint not found: {src_last_path}")
-            if not src_best_path.is_file():
-                raise ContractViolationError(f"Source best checkpoint not found: {src_best_path}")
-            src_last_sha = hashlib.sha256(src_last_path.read_bytes()).hexdigest()
-            src_best_sha = hashlib.sha256(src_best_path.read_bytes()).hexdigest()
-            if auth_artifact_path is None:
-                raise TrainingAuthorizationError("Experiment 2 resume blocked: no resume authorization artifact provided.")
-            auth_p = Path(auth_artifact_path)
-            if not auth_p.is_file():
-                raise TrainingAuthorizationError(f"Experiment 2 resume authorization artifact not found: {auth_p}")
-            auth_peek = json.loads(auth_p.read_text(encoding="utf-8"))
-            if auth_peek.get("resume_checkpoint_sha256") != src_last_sha:
-                raise TrainingAuthorizationError(
-                    f"Experiment 2 resume authorization mismatch for 'resume_checkpoint_sha256': "
-                    f"{auth_peek.get('resume_checkpoint_sha256')!r} != {src_last_sha!r}"
+            src_best_path = (
+                Path(source_best_checkpoint)
+                if source_best_checkpoint is not None
+                else (src_last_path.parent / "best.pt")
+            )
+            with tempfile.TemporaryDirectory(prefix="hctt_resume_snap_") as snap_tmp_dir:
+                snap_dir = Path(snap_tmp_dir)
+                last_snap, src_last_sha = self._capture_checkpoint_snapshot(src_last_path, snap_dir, "last")
+                best_snap, src_best_sha = self._capture_checkpoint_snapshot(src_best_path, snap_dir, "best")
+
+                orig_auth_integrity = original_authorization_integrity_sha256
+                if orig_auth_integrity is None and original_auth_artifact_path is not None:
+                    orig_p = Path(original_auth_artifact_path)
+                    if not orig_p.is_file():
+                        raise TrainingAuthorizationError(
+                            f"Original consumed authorization artifact not found: {orig_p}"
+                        )
+                    orig_art = json.loads(orig_p.read_text(encoding="utf-8"))
+                    orig_auth_integrity = str(orig_art.get("integrity_sha256", ""))
+
+                # Stage A: Pre-deserialization authorization BEFORE any torch.load()
+                auth_meta = verify_scoped_resume_authorization_v2(
+                    auth_artifact_path,
+                    experiment_id=self.train_config.experiment_id,
+                    model_identifier=self.arch_config.model_identifier,
+                    original_authorization_id=original_authorization_id,
+                    original_authorization_integrity_sha256=orig_auth_integrity or "",
+                    resume_checkpoint_sha256=src_last_sha,
+                    source_best_checkpoint_sha256=src_best_sha,
+                    candidate_config_sha256=self.train_config.candidate_config_sha256 or "",
+                    resolved_runtime_config_sha256=expected_original_config_sha256,
+                    resume_compatibility_sha256=self.resume_compatibility_sha256,
+                    objective_version=(
+                        self.objective_v2_config.objective_version
+                        if self.objective_v2_config is not None
+                        else SCOPED_V2_OBJECTIVE_VERSION
+                    ),
+                    objective_sha256=self.objective_sha256,
+                    task_sampler_version=TASK_SAMPLER_VERSION,
+                    normalization_schema_version=SCOPED_V2_NORM_SCHEMA_VERSION,
+                    train_split_sha256=self.train_config.expected_train_split_sha256,
+                    val_split_sha256=self.train_config.expected_val_split_sha256,
+                    start_epoch=None,
+                    max_epochs=self.train_config.epochs,
+                    global_step=None,
+                    batch_size=self.train_config.batch_size,
+                    seed=self.train_config.seed,
+                    output_dir=self.train_config.output_dir,
+                    checkpoint_dir=self.train_config.checkpoint_dir,
+                    entry_point=entry_point,
+                    original_auth_artifact_path=original_auth_artifact_path,
                 )
-            ckpt_peek = torch.load(src_last_path, map_location="cpu", weights_only=False)
-            orig_runtime_sha = expected_original_config_sha256 or str(ckpt_peek.get("config_sha256", ""))
-            orig_auth_integrity = original_authorization_integrity_sha256
-            if orig_auth_integrity is None and original_auth_artifact_path is not None:
-                orig_art = json.loads(Path(original_auth_artifact_path).read_text(encoding="utf-8"))
-                orig_auth_integrity = str(orig_art.get("integrity_sha256", ""))
-            auth_meta = verify_scoped_resume_authorization_v2(
-                auth_artifact_path,
-                experiment_id=self.train_config.experiment_id,
-                model_identifier=self.arch_config.model_identifier,
-                original_authorization_id=original_authorization_id,
-                original_authorization_integrity_sha256=orig_auth_integrity or "",
-                resume_checkpoint_sha256=src_last_sha,
-                source_best_checkpoint_sha256=src_best_sha,
-                candidate_config_sha256=self.train_config.candidate_config_sha256 or "",
-                resolved_runtime_config_sha256=orig_runtime_sha,
-                resume_compatibility_sha256=self.resume_compatibility_sha256,
-                objective_version=(
-                    self.objective_v2_config.objective_version
-                    if self.objective_v2_config is not None
-                    else SCOPED_V2_OBJECTIVE_VERSION
-                ),
-                objective_sha256=self.objective_sha256,
-                task_sampler_version=TASK_SAMPLER_VERSION,
-                normalization_schema_version=SCOPED_V2_NORM_SCHEMA_VERSION,
-                train_split_sha256=self.train_config.expected_train_split_sha256,
-                val_split_sha256=self.train_config.expected_val_split_sha256,
-                start_epoch=int(ckpt_peek.get("epoch", -1)),
-                max_epochs=self.train_config.epochs,
-                global_step=int(ckpt_peek.get("global_step", -1)),
-                batch_size=self.train_config.batch_size,
-                seed=self.train_config.seed,
-                output_dir=self.train_config.output_dir,
-                checkpoint_dir=self.train_config.checkpoint_dir,
-                entry_point=entry_point,
-                original_auth_artifact_path=original_auth_artifact_path,
-            )
-        else:
-            auth_meta = self.assert_training_authorized(
-                auth_artifact_path=auth_artifact_path,
-                entry_point=entry_point,
-            )
 
-        train_ds, val_ds, audit_loader, fingerprints = self.load_verified_datasets()
-        if self.train_config.objective_version == "v2":
-            self.prepare_v2_statistics(
-                train_ds=train_ds,
-                audit_loader=audit_loader,
-                val_sample_ids=[ep.sample_id for ep in val_ds.episodes],
-            )
-        if initialize_from is not None:
-            self.initialize_from_parent_checkpoint(initialize_from)
-        elif resume_from is not None:
-            self.load_checkpoint(
-                resume_from,
-                expected_fingerprints=fingerprints,
-                allow_resume_output_override=is_v2_resume,
-                expected_source_config_sha256=(
-                    auth_meta.get("resolved_runtime_config_sha256") if (is_v2_resume and auth_meta) else None
-                ),
-            )
+                train_ds, val_ds, audit_loader, fingerprints = self.load_verified_datasets()
+                self.prepare_v2_statistics(
+                    train_ds=train_ds,
+                    audit_loader=audit_loader,
+                    val_sample_ids=[ep.sample_id for ep in val_ds.episodes],
+                )
 
-        if is_v2_resume:
-            assert resume_from is not None
-            src_last_path = Path(resume_from)
-            src_best_path = Path(source_best_checkpoint) if source_best_checkpoint is not None else (src_last_path.parent / "best.pt")
-            ckpt_dir, out_dir, src_last_sha, src_best_sha = self._prepare_isolated_resume_directories(
-                source_last_ckpt=src_last_path,
-                source_best_ckpt=src_best_path,
-            )
-            self.source_authorization_id = auth_meta["authorization_id"] if auth_meta else None
-            self.run_id = resume_run_id or (auth_meta["authorization_id"] if auth_meta else self.train_config.experiment_id)
+                # Stage B: Deserialize approved last.pt snapshot and verify metadata
+                last_payload = self.load_checkpoint(
+                    last_snap,
+                    expected_fingerprints=fingerprints,
+                    allow_resume_output_override=True,
+                    expected_source_config_sha256=auth_meta["resolved_runtime_config_sha256"],
+                )
+                if int(last_payload["epoch"]) != int(auth_meta["start_epoch"]):
+                    raise TrainingAuthorizationError(
+                        f"Stage B mismatch: checkpoint epoch={last_payload['epoch']} != authorized start_epoch={auth_meta['start_epoch']}"
+                    )
+                if int(last_payload["global_step"]) != int(auth_meta["global_step"]):
+                    raise TrainingAuthorizationError(
+                        f"Stage B mismatch: checkpoint global_step={last_payload['global_step']} != authorized global_step={auth_meta['global_step']}"
+                    )
+                if int(self.train_config.epochs) - self.start_epoch != int(auth_meta["remaining_epochs"]):
+                    raise TrainingAuthorizationError("Stage B mismatch: remaining_epochs inconsistent with schedule")
+
+                if self.epochs_no_improve >= self.train_config.early_stopping_patience:
+                    raise ContractViolationError(
+                        f"Early stopping already reached (epochs_no_improve={self.epochs_no_improve} >= "
+                        f"patience={self.train_config.early_stopping_patience}); refusing to consume authorization or train."
+                    )
+
+                self._validate_source_best_checkpoint(
+                    best_snap,
+                    expected_sha256=src_best_sha,
+                    expected_fingerprints=fingerprints,
+                    expected_source_config_sha256=auth_meta["resolved_runtime_config_sha256"],
+                )
+
+                ckpt_dir, out_dir = self._prepare_isolated_resume_directories(
+                    source_last_ckpt=src_last_path,
+                    source_best_ckpt=src_best_path,
+                    last_snapshot_path=last_snap,
+                    best_snapshot_path=best_snap,
+                    src_last_sha=src_last_sha,
+                    src_best_sha=src_best_sha,
+                )
+
+            restored_hist_len = len(self.history)
+            if restored_hist_len >= self.start_epoch:
+                hist_status = f"AVAILABLE_EPOCHS_1_TO_{self.start_epoch}"
+            elif restored_hist_len == 0:
+                hist_status = f"UNAVAILABLE_PRIOR_TO_RESUME_EPOCH_1_TO_{self.start_epoch}"
+            else:
+                hist_status = f"PARTIAL_HISTORY_{restored_hist_len}_OF_{self.start_epoch}_EPOCHS"
+
+            self.source_authorization_id = auth_meta["authorization_id"]
+            self.run_id = resume_run_id or auth_meta["authorization_id"]
             self.resume_provenance = {
                 "original_task_id": "task-41641",
                 "original_experiment_id": self.train_config.experiment_id,
@@ -1336,19 +1509,9 @@ class HCTTExperimentTrainer:
                 "initial_best_epoch": self.best_epoch,
                 "initial_best_val_loss": float(self.best_val_loss),
                 "resume_compatibility_sha256": self.resume_compatibility_sha256,
-                "historical_loss_records_status": "UNAVAILABLE_PRIOR_TO_RESUME_EPOCH_1_TO_10",
+                "historical_loss_records_status": hist_status,
             }
-        else:
-            self.source_authorization_id = auth_meta.get("authorization_id") if auth_meta else None
-            self.run_id = self.train_config.experiment_id
-            ckpt_dir = self._resolve_path(self.train_config.checkpoint_dir)
-            out_dir = self._resolve_path(self.train_config.output_dir)
-            ckpt_dir.mkdir(parents=True, exist_ok=True)
-            out_dir.mkdir(parents=True, exist_ok=True)
-
-        consumed_at_utc: Optional[str] = None
-        if auth_meta is not None and auth_artifact_path is not None:
-            if self.train_config.objective_version == "v2":
+            if auth_artifact_path is not None:
                 mark_authorization_v2_consumed(
                     auth_artifact_path,
                     expected_spec_sha256=auth_meta["spec_sha256"],
@@ -1356,8 +1519,41 @@ class HCTTExperimentTrainer:
                 )
                 consumed_art = json.loads(Path(auth_artifact_path).read_text(encoding="utf-8"))
                 consumed_at_utc = consumed_art.get("consumed_at_utc")
-            else:
-                mark_authorization_consumed(auth_artifact_path)
+        else:
+            auth_meta = self.assert_training_authorized(
+                auth_artifact_path=auth_artifact_path,
+                entry_point=entry_point,
+            )
+            train_ds, val_ds, audit_loader, fingerprints = self.load_verified_datasets()
+            if self.train_config.objective_version == "v2":
+                self.prepare_v2_statistics(
+                    train_ds=train_ds,
+                    audit_loader=audit_loader,
+                    val_sample_ids=[ep.sample_id for ep in val_ds.episodes],
+                )
+            if initialize_from is not None:
+                self.initialize_from_parent_checkpoint(initialize_from)
+            elif resume_from is not None:
+                self.load_checkpoint(resume_from, expected_fingerprints=fingerprints)
+
+            self.source_authorization_id = auth_meta.get("authorization_id") if auth_meta else None
+            self.run_id = self.train_config.experiment_id
+            ckpt_dir = self._resolve_path(self.train_config.checkpoint_dir)
+            out_dir = self._resolve_path(self.train_config.output_dir)
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            out_dir.mkdir(parents=True, exist_ok=True)
+
+            if auth_meta is not None and auth_artifact_path is not None:
+                if self.train_config.objective_version == "v2":
+                    mark_authorization_v2_consumed(
+                        auth_artifact_path,
+                        expected_spec_sha256=auth_meta["spec_sha256"],
+                        expected_integrity_sha256=auth_meta["integrity_sha256"],
+                    )
+                    consumed_art = json.loads(Path(auth_artifact_path).read_text(encoding="utf-8"))
+                    consumed_at_utc = consumed_art.get("consumed_at_utc")
+                else:
+                    mark_authorization_consumed(auth_artifact_path)
 
         best_ckpt_path = ckpt_dir / "best.pt"
         last_ckpt_path = ckpt_dir / "last.pt"

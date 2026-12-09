@@ -257,6 +257,7 @@ def _setup_synthetic_resume_fixture(tmp_path: Path, *, max_epochs: int = 40, pat
         "consumed": True,
         "consumed_at_utc": (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
     }
+    orig_auth["spec_sha256"] = compute_v2_spec_sha256(orig_auth)
     orig_auth["integrity_sha256"] = compute_v2_integrity_sha256(orig_auth)
     orig_auth_path = tmp_path / "orig_consumed_auth.json"
     orig_auth_path.write_text(json.dumps(orig_auth, indent=2), encoding="utf-8")

@@ -54,7 +54,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--original-auth-artifact",
         type=Path,
         default=None,
-        help="Optional consumed original authorization JSON path for resume provenance checks.",
+        help="Required in Experiment 2 (v2) resume mode: consumed original authorization JSON path.",
     )
     parser.add_argument(
         "--output-dir",
@@ -113,6 +113,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         overrides["checkpoint_dir"] = args.checkpoint_dir
     if overrides:
         cfg = replace(cfg, **overrides)
+
+    if not args.preflight_only and cfg.objective_version == "v2" and resume_ckpt is not None:
+        if args.original_auth_artifact is None:
+            raise ContractViolationError("--original-auth-artifact is required in Experiment 2 (v2) resume mode")
+        if not args.original_auth_artifact.is_file():
+            raise ContractViolationError(
+                f"--original-auth-artifact file does not exist or is unreadable: {args.original_auth_artifact}"
+            )
+        try:
+            args.original_auth_artifact.read_bytes()
+        except OSError as exc:
+            raise ContractViolationError(
+                f"--original-auth-artifact cannot be read: {args.original_auth_artifact}"
+            ) from exc
 
     trainer = HCTTExperimentTrainer(train_config=cfg, repo_root=REPO_ROOT)
     if args.preflight_only:

@@ -16,9 +16,11 @@ import pytest
 import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+TESTS_DIR = Path(__file__).resolve().parent
 SCRIPTS_DIR = REPO_ROOT / "Research-002" / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+for _p in (TESTS_DIR, SCRIPTS_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 import train_hctt256  # noqa: E402
 from test_hctt256_exp2_resume_implementation import (  # noqa: E402

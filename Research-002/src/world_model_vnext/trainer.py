@@ -615,6 +615,17 @@ class HCTTExperimentTrainer:
         p = Path(rel_or_abs)
         return p if p.is_absolute() else (self.repo_root / p)
 
+    def _is_exp3a_config(self) -> bool:
+        norm_schema = str(
+            (self.train_config.normalization_config or {}).get(
+                "normalization_schema_version", SCOPED_V2_NORM_SCHEMA_VERSION
+            )
+        )
+        return (
+            self.train_config.experiment_id == SCOPED_EXP3A_EXPERIMENT_ID
+            or norm_schema == SCOPED_EXP3A_NORM_SCHEMA_VERSION
+        )
+
     def assert_training_authorized(
         self,
         auth_artifact_path: Optional[Path | str] = None,
@@ -631,11 +642,7 @@ class HCTTExperimentTrainer:
                     "normalization_schema_version", SCOPED_V2_NORM_SCHEMA_VERSION
                 )
             )
-            is_exp3a = (
-                self.train_config.experiment_id == SCOPED_EXP3A_EXPERIMENT_ID
-                or norm_schema == SCOPED_EXP3A_NORM_SCHEMA_VERSION
-            )
-            if is_exp3a:
+            if self._is_exp3a_config():
                 return verify_scoped_training_authorization_exp3a(
                     auth_artifact_path,
                     experiment_id=self.train_config.experiment_id,
@@ -1721,6 +1728,11 @@ class HCTTExperimentTrainer:
                 consumed_art = json.loads(Path(auth_artifact_path).read_text(encoding="utf-8"))
                 consumed_at_utc = consumed_art.get("consumed_at_utc")
         else:
+            if self._is_exp3a_config() and initialize_from is None:
+                raise ContractViolationError(
+                    "Experiment 3A requires explicit frozen parent checkpoint initialization (--initialize-from); "
+                    "random constructor initialization is forbidden."
+                )
             auth_meta = self.assert_training_authorized(
                 auth_artifact_path=auth_artifact_path,
                 entry_point=entry_point,
@@ -1733,7 +1745,7 @@ class HCTTExperimentTrainer:
                     val_sample_ids=[ep.sample_id for ep in val_ds.episodes],
                 )
             if initialize_from is not None:
-                self.initialize_from_parent_checkpoint(initialize_from)
+                self.verified_parent_checkpoint_sha256 = self.initialize_from_parent_checkpoint(initialize_from)
             elif resume_from is not None:
                 self.load_checkpoint(resume_from, expected_fingerprints=fingerprints)
 

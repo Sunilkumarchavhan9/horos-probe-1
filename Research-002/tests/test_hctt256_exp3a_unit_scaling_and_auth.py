@@ -68,7 +68,7 @@ FROZEN_EXP3A_CFG_PATH = (
     / "experiments"
     / "hctt256_third_training"
     / "design"
-    / "hctt256_exp3a_training_config_frozen.json"
+    / "hctt256_exp3a_training_config_frozen_v2.json"
 )
 
 
@@ -77,7 +77,7 @@ def test_bounded_relative_group_scales_exact_median_and_clipping():
     # Ratios: 0.0->0.25 (0.375), 0.1/1.5=0.0667->0.25 (0.375), 1.0/1.5=0.6667 (1.0), 2.0/1.5=1.3333 (2.0), 10.0/1.5=6.667->4.0 (6.0)
     stds = [0.0, 0.1, 1.0, 2.0, 10.0]
     eff, refs = compute_bounded_relative_group_scales(
-        stds, state_dim=5, physical_groups={"g": [0, 1, 2, 3, 4]}, active_std_eps=1e-9, lower_ratio=0.25, upper_ratio=4.0
+        stds, state_dim=5, physical_groups={"g": [0, 1, 2, 3, 4]}, active_std_eps=0.0, lower_ratio=0.25, upper_ratio=4.0
     )
     assert math.isclose(refs["g"], 1.5, rel_tol=1e-12)
     assert math.isclose(eff[0], 0.375, rel_tol=1e-12)
@@ -107,11 +107,34 @@ def test_bounded_relative_group_scales_fail_closed_validation(bad_groups, bad_st
         )
 
 
+def test_active_channel_membership_unit_invariance_sub_nanoscale():
+    """Regression test: [2e-9, 4e-9, 1.0] vs alpha=0.001 -> [2e-12, 4e-12, 0.001]."""
+    orig_stds = [2e-9, 4e-9, 1.0]
+    alpha = 0.001
+    conv_stds = [s * alpha for s in orig_stds]
+    groups = {"g": [0, 1, 2]}
+
+    eff1, ref1 = compute_bounded_relative_group_scales(orig_stds, state_dim=3, physical_groups=groups, active_std_eps=0.0)
+    eff2, ref2 = compute_bounded_relative_group_scales(conv_stds, state_dim=3, physical_groups=groups, active_std_eps=0.0)
+
+    assert math.isclose(ref1["g"] * alpha, ref2["g"], rel_tol=1e-12)
+    for e1, e2 in zip(eff1, eff2):
+        assert math.isclose(e1 * alpha, e2, rel_tol=1e-12)
+
+    rng = np.random.default_rng(7)
+    pred = rng.normal(0.0, 1.0, size=(10, 3))
+    targ = rng.normal(0.0, 1.0, size=(10, 3))
+    norm1 = (pred - targ) / np.asarray(eff1)[None, :]
+    norm2 = ((pred * alpha) - (targ * alpha)) / np.asarray(eff2)[None, :]
+    assert np.allclose(norm1, norm2, rtol=1e-12, atol=1e-12)
+
+
 @pytest.mark.parametrize(
     "alpha",
     [
         1e-3,          # mm -> m, mm/s -> m/s
         1e-5,          # small unit scale (< min_channel_std=0.001, must NOT be clamped!)
+        1e-9,          # extreme small unit scale (active_std_eps=0.0 preserves membership!)
         math.pi / 180.0,  # deg -> rad
         1e3,           # N*m -> N*mm
     ],
@@ -132,7 +155,7 @@ def test_forward_loss_and_logvar_unit_invariance(alpha: float):
     wrenches_train = np.random.default_rng(2).normal(0.0, 1.0, size=(200, W))
     policy = {
         "strategy": "bounded_relative_group_std",
-        "active_std_eps": 1e-9,
+        "active_std_eps": 0.0,
         "lower_ratio": 0.25,
         "upper_ratio": 4.0,
         "physical_groups": {"compliant_prelift": {"g1": [0, 1, 2, 3]}},
@@ -330,3 +353,117 @@ def test_exp3a_authorization_verification_and_cross_mode_isolation(tmp_path: Pat
     assert sorted(outcomes) == ["ok", "rejected"]
     with pytest.raises(TrainingAuthorizationError, match="already been consumed"):
         tr.assert_training_authorized(auth_artifact_path=p, entry_point=SCOPED_V2_ENTRY_POINT)
+
+
+def test_exp3a_mandatory_parent_checkpoint_initialization_and_consumption_order(tmp_path: Path):
+    from dataclasses import replace
+    from world_model_vnext.hctt import HCTTWorldModel
+
+    cfg = HCTTTrainingConfig.from_json(FROZEN_EXP3A_CFG_PATH)
+    arch = HCTTArchitectureConfig(d_model=32, num_layers=1, num_heads=2, d_head=16, dropout=0.0)
+    parent_model = HCTTWorldModel(arch)
+    # Give parent model deterministic non-default weights so we can verify loading
+    with torch.no_grad():
+        for param in parent_model.parameters():
+            param.fill_(0.125)
+            break
+
+    good_ckpt = tmp_path / "good_v1.pt"
+    torch.save({"arch_config": arch.__dict__, "model_state_dict": parent_model.state_dict()}, good_ckpt)
+    good_sha = hashlib.sha256(good_ckpt.read_bytes()).hexdigest()
+
+    bad_sha_ckpt = tmp_path / "bad_sha_v1.pt"
+    torch.save({"arch_config": arch.__dict__, "model_state_dict": parent_model.state_dict()}, bad_sha_ckpt)
+    # Flip a byte so SHA differs
+    with torch.no_grad():
+        for param in parent_model.parameters():
+            param.fill_(0.25)
+            break
+    torch.save({"arch_config": arch.__dict__, "model_state_dict": parent_model.state_dict()}, bad_sha_ckpt)
+
+    bad_arch = HCTTArchitectureConfig(d_model=64, num_layers=1, num_heads=2, d_head=32, dropout=0.0)
+    bad_arch_ckpt = tmp_path / "bad_arch_v1.pt"
+    torch.save({"arch_config": bad_arch.__dict__, "model_state_dict": parent_model.state_dict()}, bad_arch_ckpt)
+    bad_arch_sha = hashlib.sha256(bad_arch_ckpt.read_bytes()).hexdigest()
+
+    cfg_synth = replace(cfg, parent_checkpoint_sha256=good_sha)
+    tr = HCTTExperimentTrainer(cfg_synth, arch_config=arch)
+    now = datetime.now(timezone.utc)
+    auth_p = tmp_path / "exp3a.auth.json"
+    art = generate_pending_authorization_exp3a(
+        candidate_config_sha256=cfg_synth.candidate_config_sha256 or "",
+        resolved_runtime_config_sha256=tr.config_sha256,
+        objective_v2_sha256=tr.objective_sha256,
+        parent_checkpoint_sha256=good_sha,
+        created_at_utc=now - timedelta(hours=1),
+        output_path=auth_p,
+    )
+    approved = dict(art)
+    approved["approval_status"] = APPROVED_STATUS
+    approved["approver_identity"] = "SYNTHETIC_REVIEWER"
+    approved["integrity_sha256"] = compute_v2_integrity_sha256(approved)
+    auth_p.write_text(json.dumps(approved, indent=2), encoding="utf-8")
+
+    # 1. Missing initialize_from rejected BEFORE consumption
+    with pytest.raises(ContractViolationError, match="requires explicit frozen parent checkpoint initialization"):
+        tr.train(auth_artifact_path=auth_p, entry_point=SCOPED_V2_ENTRY_POINT)
+    assert json.loads(auth_p.read_text(encoding="utf-8"))["consumed"] is False
+
+    # 2. Wrong checkpoint SHA rejected BEFORE consumption
+    with (
+        patch.object(tr, "load_verified_datasets", return_value=(None, type("_V", (), {"episodes": []})(), None, {})),
+        patch.object(tr, "prepare_v2_statistics", return_value=(None, None)),
+    ):
+        with pytest.raises(ContractViolationError, match="Parent checkpoint SHA-256 mismatch"):
+            tr.train(
+                initialize_from=bad_sha_ckpt,
+                auth_artifact_path=auth_p,
+                entry_point=SCOPED_V2_ENTRY_POINT,
+            )
+    assert json.loads(auth_p.read_text(encoding="utf-8"))["consumed"] is False
+
+    # 3. Wrong architecture rejected BEFORE consumption
+    cfg_bad_arch = replace(cfg, parent_checkpoint_sha256=bad_arch_sha)
+    tr_ba = HCTTExperimentTrainer(cfg_bad_arch, arch_config=arch)
+    auth_ba_p = tmp_path / "exp3a_ba.auth.json"
+    art_ba = generate_pending_authorization_exp3a(
+        candidate_config_sha256=cfg_bad_arch.candidate_config_sha256 or "",
+        resolved_runtime_config_sha256=tr_ba.config_sha256,
+        objective_v2_sha256=tr_ba.objective_sha256,
+        parent_checkpoint_sha256=bad_arch_sha,
+        created_at_utc=now - timedelta(hours=1),
+        output_path=auth_ba_p,
+    )
+    app_ba = dict(art_ba)
+    app_ba["approval_status"] = APPROVED_STATUS
+    app_ba["approver_identity"] = "SYNTHETIC_REVIEWER"
+    app_ba["integrity_sha256"] = compute_v2_integrity_sha256(app_ba)
+    auth_ba_p.write_text(json.dumps(app_ba, indent=2), encoding="utf-8")
+    with (
+        patch.object(tr_ba, "load_verified_datasets", return_value=(None, type("_V", (), {"episodes": []})(), None, {})),
+        patch.object(tr_ba, "prepare_v2_statistics", return_value=(None, None)),
+    ):
+        with pytest.raises(ContractViolationError, match="architecture incompatible"):
+            tr_ba.train(
+                initialize_from=bad_arch_ckpt,
+                auth_artifact_path=auth_ba_p,
+                entry_point=SCOPED_V2_ENTRY_POINT,
+            )
+    assert json.loads(auth_ba_p.read_text(encoding="utf-8"))["consumed"] is False
+
+    # 4. Correct checkpoint loads weights BEFORE consumption (verify via sentinel after load)
+    tr_ok = HCTTExperimentTrainer(cfg_synth, arch_config=arch)
+    with (
+        patch.object(tr_ok, "load_verified_datasets", return_value=(None, type("_V", (), {"episodes": []})(), None, {})),
+        patch.object(tr_ok, "prepare_v2_statistics", return_value=(None, None)),
+        patch.object(tr_ok, "_resolve_path", return_value=tmp_path / "isolated_out"),
+        patch("world_model_vnext.trainer.build_task_balanced_batches", side_effect=RuntimeError("STOP_BEFORE_LOOP")),
+    ):
+        with pytest.raises(RuntimeError, match="STOP_BEFORE_LOOP"):
+            tr_ok.train(
+                initialize_from=good_ckpt,
+                auth_artifact_path=auth_p,
+                entry_point=SCOPED_V2_ENTRY_POINT,
+            )
+    assert tr_ok.verified_parent_checkpoint_sha256 == good_sha
+    assert json.loads(auth_p.read_text(encoding="utf-8"))["consumed"] is True

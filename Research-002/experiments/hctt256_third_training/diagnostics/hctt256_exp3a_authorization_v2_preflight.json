@@ -1,0 +1,829 @@
+{
+  "milestone": "HCTT256_EXP3A_AUTHORIZATION_V02_PREPARATION",
+  "disposition": "PENDING_HUMAN_APPROVAL",
+  "frozen_config_path": "Research-002/experiments/hctt256_third_training/design/hctt256_exp3a_training_config_frozen_v2.json",
+  "raw_config_sha256": "b99cca1bdecae2f4fd3e55303e99fee6b7e46b58b660a42062c82c92d79096f2",
+  "canonical_candidate_config_sha256": "ae1634ff2fcc71ad64b0a3dfaa5cf095d4419047b43111300c9bf99b2bf99175",
+  "resolved_runtime_config_sha256": "a7561aaea5c9e954a444ae1e2a3baad53a22545c0d238930c9f2eb7102efb7b5",
+  "objective_sha256": "9e51f86b800c23bb30667c30a0037422076aa51c734b22056157b1557bc6641b",
+  "pending_authorization_v02": {
+    "external_path": "%USERPROFILE%\\.horos\\authorizations\\hctt256_exp3a_unit_scaling_02.pending.json",
+    "file_sha256": "01d12ca406a45bcd7634523605f20e4b8e75f4e80f3386eb32c108d7eb14902e",
+    "authorization_id": "AUTH-HCTT256-STAGE3-EXP3A-UNIT-SCALING-02",
+    "experiment_id": "hctt256_stage3_exp3a_unit_invariant_state_scaling_v2",
+    "normalization_schema_version": "hctt256_train_only_norm_v1.4_unit_invariant_state",
+    "approval_status": "PENDING_HUMAN_APPROVAL",
+    "consumed": false,
+    "created_at_utc": "2026-12-10T11:09:51.530401Z",
+    "expires_at_utc": "2026-12-17T11:09:51.530401Z",
+    "spec_sha256": "59d8f2de4ea9112debc3eb42f83466ea29c6c38d3276e2f92d6897bcddfbb89b",
+    "integrity_sha256": "6bdf6c45aa1cb49d4da2bb4cc1022fb6306feae34bb05c6c4b4ad674f5729b69"
+  },
+  "preserved_pending_authorization_v01": {
+    "external_path": "%USERPROFILE%\\.horos\\authorizations\\hctt256_exp3a_unit_scaling_01.pending.json",
+    "exists": true,
+    "file_sha256": "54c77cdc203afea8a5a23e9c3bad5b372bae623be1eb98c431d5791cd253b5ee",
+    "untouched": true
+  },
+  "preflight_result": {
+    "preflight_ok": true,
+    "initialization_status": "parent_initialized",
+    "parent_checkpoint_sha256": "66abf7558a2f48039696393ba58aa302bcde1f35fa1dcdce016f723d71c91221",
+    "is_random_init_smoke_test": false,
+    "smoke_test_label": "parent_initialized_qualification",
+    "objective_version": "v2",
+    "objective_sha256": "9e51f86b800c23bb30667c30a0037422076aa51c734b22056157b1557bc6641b",
+    "training_permitted": 0,
+    "execution_authorized": 0,
+    "device": "cuda",
+    "config_sha256": "a7561aaea5c9e954a444ae1e2a3baad53a22545c0d238930c9f2eb7102efb7b5",
+    "parameter_summary": {
+      "total_parameters": 5440353,
+      "trainable_parameters": 5440353,
+      "d_model": 256,
+      "num_layers": 6,
+      "num_heads": 8,
+      "d_head": 32,
+      "module_breakdown": {
+        "task_embedding": 512,
+        "state_in_proj": 11264,
+        "prev_action_in_proj": 1664,
+        "future_action_in_proj": 4352,
+        "wrench_in_proj": 896,
+        "contact_signal_proj": 256,
+        "mode_prob_in_proj": 384,
+        "history_token_fusion": 230400,
+        "future_horizon_embedding": 5120,
+        "token_type_embedding": 512,
+        "rope": 0,
+        "layers": 4738560,
+        "final_norm": 512,
+        "history_pool_query": 257,
+        "kinematics_delta_head": 141350,
+        "kinematics_logvar_head": 70694,
+        "wrench_out_head": 67334,
+        "wrench_logvar_head": 33670,
+        "contact_mode_head": 33541,
+        "latent_friction_head": 33025,
+        "latent_mass_head": 33025,
+        "epistemic_trust_head": 33025
+      }
+    },
+    "train_episodes": 700,
+    "train_windows": 17500,
+    "train_batches_per_epoch": 658,
+    "val_episodes": 100,
+    "val_windows": 2500,
+    "val_batches_per_epoch": 79,
+    "sampler_summary": {
+      "sampler_version": "hctt256_task_balanced_sampler_v1.0",
+      "strategy": "oversample_smaller",
+      "steps_per_task": {
+        "compliant_prelift": 329,
+        "peg_in_hole": 329
+      },
+      "total_steps": 658,
+      "task_update_ratio": 1.0,
+      "oversampled_task": "compliant_prelift",
+      "undersampled_task": null,
+      "duplicate_batches_added": 110
+    },
+    "fingerprints": {
+      "train_split_sha256": "9c834469db58b35a00e7ecfbe1de47f01c2fb8208d3df4619ae110e735eb0a05",
+      "val_split_sha256": "abb61490948828b06120e23debe1eee6631770d349b597e9a0333360b6bc705e",
+      "calib_split_sha256": "5d4978fe3565dccb61aaccbe1f620af0f398c9658576fe32d939f50f0f3528ed",
+      "accepted_manifest_sha256": "45f961fce05b764968f699c9944c16c4f25c25a2a29e48a7c863c3997d51f2fd",
+      "audit_manifest_sha256": "37f8bbf432f4cd34081be01fcaad471a1337142666152ce89f5ad830363f791c"
+    },
+    "sample_no_grad_losses": {
+      "compliant_prelift": {
+        "task": "compliant_prelift",
+        "objective_version": "hctt256_objective_v2.1_exp3a_unit_invariant_proposal",
+        "components": {
+          "state_dynamics": {
+            "raw_loss": 0.001486515044234693,
+            "normalized_loss": 2.747654914855957,
+            "weight": 0.5,
+            "weighted_contribution": 1.3738274574279785,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "wrench_dynamics": {
+            "raw_loss": 0.041652120649814606,
+            "normalized_loss": 1.355794072151184,
+            "weight": 0.5,
+            "weighted_contribution": 0.677897036075592,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "mode_focal": {
+            "raw_loss": 0.01851869747042656,
+            "normalized_loss": 0.01844167709350586,
+            "weight": 1.0,
+            "weighted_contribution": 0.01844167709350586,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "train_class_weights"
+          },
+          "sys_id_friction": {
+            "raw_loss": 0.051746271550655365,
+            "normalized_loss": 0.5185827016830444,
+            "weight": 0.5,
+            "weighted_contribution": 0.2592913508415222,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "sys_id_mass": {
+            "raw_loss": 0.15014013648033142,
+            "normalized_loss": 1.284461259841919,
+            "weight": 0.5,
+            "weighted_contribution": 0.6422306299209595,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "state_uncertainty": {
+            "raw_loss": 0.045785091817379,
+            "normalized_loss": 0.045785091817379,
+            "weight": 0.1,
+            "weighted_contribution": 0.004578509368002415,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "wrench_uncertainty": {
+            "raw_loss": 0.5182414054870605,
+            "normalized_loss": 0.5182414054870605,
+            "weight": 0.1,
+            "weighted_contribution": 0.051824141293764114,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "prediction_reliability": {
+            "raw_loss": 0.04550715535879135,
+            "normalized_loss": 0.04550715535879135,
+            "weight": 0.1,
+            "weighted_contribution": 0.004550715442746878,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "distill": {
+            "raw_loss": 0.0,
+            "normalized_loss": 0.0,
+            "weight": 0.0,
+            "weighted_contribution": 0.0,
+            "active": false,
+            "valid_count": 0,
+            "normalization_fingerprint": "absent_teacher_representations"
+          }
+        },
+        "total_loss": 3.032641649246216
+      },
+      "peg_in_hole": {
+        "task": "peg_in_hole",
+        "objective_version": "hctt256_objective_v2.1_exp3a_unit_invariant_proposal",
+        "components": {
+          "state_dynamics": {
+            "raw_loss": 0.023674149066209793,
+            "normalized_loss": 7.337331771850586,
+            "weight": 0.5,
+            "weighted_contribution": 3.668665885925293,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "wrench_dynamics": {
+            "raw_loss": 0.0012050563236698508,
+            "normalized_loss": 6.522168159484863,
+            "weight": 0.5,
+            "weighted_contribution": 3.2610840797424316,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "mode_focal": {
+            "raw_loss": 0.01567831262946129,
+            "normalized_loss": 0.02506156638264656,
+            "weight": 1.0,
+            "weighted_contribution": 0.02506156638264656,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "train_class_weights"
+          },
+          "sys_id_friction": {
+            "raw_loss": 0.1366438865661621,
+            "normalized_loss": 1.4260671138763428,
+            "weight": 0.5,
+            "weighted_contribution": 0.7130335569381714,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "sys_id_mass": {
+            "raw_loss": 2.3642583983018994e-05,
+            "normalized_loss": 0.0,
+            "weight": 0.5,
+            "weighted_contribution": 0.0,
+            "active": false,
+            "valid_count": 16,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "state_uncertainty": {
+            "raw_loss": 0.04751650616526604,
+            "normalized_loss": 0.04751650616526604,
+            "weight": 0.1,
+            "weighted_contribution": 0.004751650616526604,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "wrench_uncertainty": {
+            "raw_loss": 0.044795501977205276,
+            "normalized_loss": 0.044795501977205276,
+            "weight": 0.1,
+            "weighted_contribution": 0.004479550290852785,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "prediction_reliability": {
+            "raw_loss": 0.2689085602760315,
+            "normalized_loss": 0.2689085602760315,
+            "weight": 0.1,
+            "weighted_contribution": 0.02689085714519024,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "distill": {
+            "raw_loss": 0.0,
+            "normalized_loss": 0.0,
+            "weight": 0.0,
+            "weighted_contribution": 0.0,
+            "active": false,
+            "valid_count": 0,
+            "normalization_fingerprint": "absent_teacher_representations"
+          }
+        },
+        "total_loss": 7.703967094421387
+      }
+    },
+    "train_no_grad_losses": {
+      "compliant_prelift": {
+        "task": "compliant_prelift",
+        "objective_version": "hctt256_objective_v2.1_exp3a_unit_invariant_proposal",
+        "components": {
+          "state_dynamics": {
+            "raw_loss": 0.001486515044234693,
+            "normalized_loss": 2.747654914855957,
+            "weight": 0.5,
+            "weighted_contribution": 1.3738274574279785,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "wrench_dynamics": {
+            "raw_loss": 0.041652120649814606,
+            "normalized_loss": 1.355794072151184,
+            "weight": 0.5,
+            "weighted_contribution": 0.677897036075592,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "mode_focal": {
+            "raw_loss": 0.01851869747042656,
+            "normalized_loss": 0.01844167709350586,
+            "weight": 1.0,
+            "weighted_contribution": 0.01844167709350586,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "train_class_weights"
+          },
+          "sys_id_friction": {
+            "raw_loss": 0.051746271550655365,
+            "normalized_loss": 0.5185827016830444,
+            "weight": 0.5,
+            "weighted_contribution": 0.2592913508415222,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "sys_id_mass": {
+            "raw_loss": 0.15014013648033142,
+            "normalized_loss": 1.284461259841919,
+            "weight": 0.5,
+            "weighted_contribution": 0.6422306299209595,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "state_uncertainty": {
+            "raw_loss": 0.045785091817379,
+            "normalized_loss": 0.045785091817379,
+            "weight": 0.1,
+            "weighted_contribution": 0.004578509368002415,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "wrench_uncertainty": {
+            "raw_loss": 0.5182414054870605,
+            "normalized_loss": 0.5182414054870605,
+            "weight": 0.1,
+            "weighted_contribution": 0.051824141293764114,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "prediction_reliability": {
+            "raw_loss": 0.04550715535879135,
+            "normalized_loss": 0.04550715535879135,
+            "weight": 0.1,
+            "weighted_contribution": 0.004550715442746878,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "distill": {
+            "raw_loss": 0.0,
+            "normalized_loss": 0.0,
+            "weight": 0.0,
+            "weighted_contribution": 0.0,
+            "active": false,
+            "valid_count": 0,
+            "normalization_fingerprint": "absent_teacher_representations"
+          }
+        },
+        "total_loss": 3.032641649246216
+      },
+      "peg_in_hole": {
+        "task": "peg_in_hole",
+        "objective_version": "hctt256_objective_v2.1_exp3a_unit_invariant_proposal",
+        "components": {
+          "state_dynamics": {
+            "raw_loss": 0.023674149066209793,
+            "normalized_loss": 7.337331771850586,
+            "weight": 0.5,
+            "weighted_contribution": 3.668665885925293,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "wrench_dynamics": {
+            "raw_loss": 0.0012050563236698508,
+            "normalized_loss": 6.522168159484863,
+            "weight": 0.5,
+            "weighted_contribution": 3.2610840797424316,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "mode_focal": {
+            "raw_loss": 0.01567831262946129,
+            "normalized_loss": 0.02506156638264656,
+            "weight": 1.0,
+            "weighted_contribution": 0.02506156638264656,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "train_class_weights"
+          },
+          "sys_id_friction": {
+            "raw_loss": 0.1366438865661621,
+            "normalized_loss": 1.4260671138763428,
+            "weight": 0.5,
+            "weighted_contribution": 0.7130335569381714,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "sys_id_mass": {
+            "raw_loss": 2.3642583983018994e-05,
+            "normalized_loss": 0.0,
+            "weight": 0.5,
+            "weighted_contribution": 0.0,
+            "active": false,
+            "valid_count": 16,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "state_uncertainty": {
+            "raw_loss": 0.04751650616526604,
+            "normalized_loss": 0.04751650616526604,
+            "weight": 0.1,
+            "weighted_contribution": 0.004751650616526604,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "wrench_uncertainty": {
+            "raw_loss": 0.044795501977205276,
+            "normalized_loss": 0.044795501977205276,
+            "weight": 0.1,
+            "weighted_contribution": 0.004479550290852785,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "prediction_reliability": {
+            "raw_loss": 0.2689085602760315,
+            "normalized_loss": 0.2689085602760315,
+            "weight": 0.1,
+            "weighted_contribution": 0.02689085714519024,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "distill": {
+            "raw_loss": 0.0,
+            "normalized_loss": 0.0,
+            "weight": 0.0,
+            "weighted_contribution": 0.0,
+            "active": false,
+            "valid_count": 0,
+            "normalization_fingerprint": "absent_teacher_representations"
+          }
+        },
+        "total_loss": 7.703967094421387
+      }
+    },
+    "val_no_grad_losses": {
+      "compliant_prelift": {
+        "task": "compliant_prelift",
+        "objective_version": "hctt256_objective_v2.1_exp3a_unit_invariant_proposal",
+        "components": {
+          "state_dynamics": {
+            "raw_loss": 0.003131096949800849,
+            "normalized_loss": 2.7349021434783936,
+            "weight": 0.5,
+            "weighted_contribution": 1.3674510717391968,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "wrench_dynamics": {
+            "raw_loss": 0.03219323605298996,
+            "normalized_loss": 1.4819362163543701,
+            "weight": 0.5,
+            "weighted_contribution": 0.7409681081771851,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "mode_focal": {
+            "raw_loss": 0.09475640952587128,
+            "normalized_loss": 0.09190887957811356,
+            "weight": 1.0,
+            "weighted_contribution": 0.09190887957811356,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "train_class_weights"
+          },
+          "sys_id_friction": {
+            "raw_loss": 0.006246679462492466,
+            "normalized_loss": 0.11989489197731018,
+            "weight": 0.5,
+            "weighted_contribution": 0.05994744598865509,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "sys_id_mass": {
+            "raw_loss": 0.006646374240517616,
+            "normalized_loss": 0.10999956727027893,
+            "weight": 0.5,
+            "weighted_contribution": 0.054999783635139465,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "state_uncertainty": {
+            "raw_loss": 0.07083820551633835,
+            "normalized_loss": 0.07083820551633835,
+            "weight": 0.1,
+            "weighted_contribution": 0.007083820644766092,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "wrench_uncertainty": {
+            "raw_loss": 0.6336090564727783,
+            "normalized_loss": 0.6336090564727783,
+            "weight": 0.1,
+            "weighted_contribution": 0.06336090713739395,
+            "active": true,
+            "valid_count": 200,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "prediction_reliability": {
+            "raw_loss": 0.0406075082719326,
+            "normalized_loss": 0.0406075082719326,
+            "weight": 0.1,
+            "weighted_contribution": 0.00406075082719326,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4"
+          },
+          "distill": {
+            "raw_loss": 0.0,
+            "normalized_loss": 0.0,
+            "weight": 0.0,
+            "weighted_contribution": 0.0,
+            "active": false,
+            "valid_count": 0,
+            "normalization_fingerprint": "absent_teacher_representations"
+          }
+        },
+        "total_loss": 2.3897809982299805
+      },
+      "peg_in_hole": {
+        "task": "peg_in_hole",
+        "objective_version": "hctt256_objective_v2.1_exp3a_unit_invariant_proposal",
+        "components": {
+          "state_dynamics": {
+            "raw_loss": 0.02902856655418873,
+            "normalized_loss": 7.363048553466797,
+            "weight": 0.5,
+            "weighted_contribution": 3.6815242767333984,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "wrench_dynamics": {
+            "raw_loss": 0.0021858757827430964,
+            "normalized_loss": 6.639043807983398,
+            "weight": 0.5,
+            "weighted_contribution": 3.319521903991699,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "mode_focal": {
+            "raw_loss": 0.020101068541407585,
+            "normalized_loss": 0.033909425139427185,
+            "weight": 1.0,
+            "weighted_contribution": 0.033909425139427185,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "train_class_weights"
+          },
+          "sys_id_friction": {
+            "raw_loss": 0.11617037653923035,
+            "normalized_loss": 1.2641531229019165,
+            "weight": 0.5,
+            "weighted_contribution": 0.6320765614509583,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "sys_id_mass": {
+            "raw_loss": 3.0005990993231535e-05,
+            "normalized_loss": 0.0,
+            "weight": 0.5,
+            "weighted_contribution": 0.0,
+            "active": false,
+            "valid_count": 16,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "state_uncertainty": {
+            "raw_loss": 0.03712839260697365,
+            "normalized_loss": 0.03712839260697365,
+            "weight": 0.1,
+            "weighted_contribution": 0.003712839214131236,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "wrench_uncertainty": {
+            "raw_loss": 0.041775207966566086,
+            "normalized_loss": 0.041775207966566086,
+            "weight": 0.1,
+            "weighted_contribution": 0.0041775209829211235,
+            "active": true,
+            "valid_count": 305,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "prediction_reliability": {
+            "raw_loss": 0.2692948877811432,
+            "normalized_loss": 0.2692948877811432,
+            "weight": 0.1,
+            "weighted_contribution": 0.02692948840558529,
+            "active": true,
+            "valid_count": 16,
+            "normalization_fingerprint": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075"
+          },
+          "distill": {
+            "raw_loss": 0.0,
+            "normalized_loss": 0.0,
+            "weight": 0.0,
+            "weighted_contribution": 0.0,
+            "active": false,
+            "valid_count": 0,
+            "normalization_fingerprint": "absent_teacher_representations"
+          }
+        },
+        "total_loss": 7.701851844787598
+      }
+    },
+    "validation_smoke_test_scope": "single_homogeneous_batch_per_task_only_not_full_validation_eval",
+    "objective_diagnostics": {
+      "train": {
+        "compliant_prelift": {
+          "total_loss": 3.032641649246216,
+          "percentage_of_total": {
+            "state_dynamics": 45.301345042512786,
+            "wrench_dynamics": 22.353351120271267,
+            "mode_focal": 0.6081060417438264,
+            "sys_id_friction": 8.550016151956855,
+            "sys_id_mass": 21.17726735305473,
+            "state_uncertainty": 0.15097429559936418,
+            "wrench_uncertainty": 1.7088778460404435,
+            "prediction_reliability": 0.15005780336354577,
+            "distill": 0.0
+          },
+          "dominant_component": "state_dynamics",
+          "dominant_percentage": 45.301345042512786
+        },
+        "peg_in_hole": {
+          "total_loss": 7.703967094421387,
+          "percentage_of_total": {
+            "state_dynamics": 47.62047709915396,
+            "wrench_dynamics": 42.32993261489727,
+            "mode_focal": 0.32530728747263465,
+            "sys_id_friction": 9.255407612715464,
+            "sys_id_mass": 0.0,
+            "state_uncertainty": 0.06167797133982282,
+            "wrench_uncertainty": 0.05814602056252975,
+            "prediction_reliability": 0.3490520768794885,
+            "distill": 0.0
+          },
+          "dominant_component": "state_dynamics",
+          "dominant_percentage": 47.62047709915396
+        }
+      },
+      "val": {
+        "compliant_prelift": {
+          "total_loss": 2.3897809982299805,
+          "percentage_of_total": {
+            "state_dynamics": 57.22076929861002,
+            "wrench_dynamics": 31.0056908447256,
+            "mode_focal": 3.8459122256887537,
+            "sys_id_friction": 2.5084911978568694,
+            "sys_id_mass": 2.301457065558547,
+            "state_uncertainty": 0.2964213310764797,
+            "wrench_uncertainty": 2.65132692846428,
+            "prediction_reliability": 0.16992146268636762,
+            "distill": 0.0
+          },
+          "dominant_component": "state_dynamics",
+          "dominant_percentage": 57.22076929861002
+        },
+        "peg_in_hole": {
+          "total_loss": 7.701851844787598,
+          "percentage_of_total": {
+            "state_dynamics": 47.80050760421928,
+            "wrench_dynamics": 43.10030848280029,
+            "mode_focal": 0.44027625852574864,
+            "sys_id_friction": 8.206812779432136,
+            "sys_id_mass": 0.0,
+            "state_uncertainty": 0.04820709731834148,
+            "wrench_uncertainty": 0.05424047446132524,
+            "prediction_reliability": 0.3496495251828355,
+            "distill": 0.0
+          },
+          "dominant_component": "state_dynamics",
+          "dominant_percentage": 47.80050760421928
+        }
+      }
+    },
+    "normalization_diagnostics": {
+      "schema_version": "hctt256_train_only_norm_v1.1",
+      "stats_sha256": "25be474de6bb28e383d53a05d6e6cf25171d56899dd6193f69e90b2b4aab0875",
+      "class_weights": [
+        0.47927090525627136,
+        1.4825793504714966,
+        0.4780348539352417,
+        0.5666387677192688,
+        1.993476152420044
+      ],
+      "by_task": {
+        "compliant_prelift": {
+          "stats_sha256": "67a91becfd24ee4d45a15a842b2bb17f3b384395897664851dfbecc5fabc7ac4",
+          "min_channel_std_floor": 0.001,
+          "state_std_summary": {
+            "stds": [
+              0.5785674712093766,
+              0.001,
+              0.24468501797010822,
+              0.5785674712093766,
+              0.001,
+              0.24468501797010822,
+              0.001,
+              0.5785674712093766,
+              0.24468501797010822,
+              0.001,
+              0.5785674712093766,
+              0.24468501797010822,
+              1.440461755412429,
+              1.4403450899760257,
+              1.4400522117916275,
+              1.440347431773266,
+              0.003257194865478143,
+              0.003257194865478143,
+              0.003257194865478143,
+              0.003257194865478143,
+              0.001,
+              0.001,
+              0.04379775494651768
+            ],
+            "min": 0.001,
+            "median": 0.24468501797010822,
+            "max": 1.440461755412429,
+            "num_channels": 23,
+            "num_at_floor": 6,
+            "floor_channel_indices": [
+              1,
+              4,
+              6,
+              9,
+              20,
+              21
+            ]
+          },
+          "wrench_std_summary": {
+            "stds": [
+              0.0201518295961501,
+              0.020096158507335662,
+              1.3545669526625987,
+              0.001,
+              0.001,
+              0.001
+            ],
+            "min": 0.001,
+            "median": 0.010548079253667832,
+            "max": 1.3545669526625987,
+            "num_channels": 6,
+            "num_at_floor": 3,
+            "floor_channel_indices": [
+              3,
+              4,
+              5
+            ]
+          }
+        },
+        "peg_in_hole": {
+          "stats_sha256": "bc38c0156991c01e7ce5055535b6937344973ce63ae7f511a101f977e89b0075",
+          "min_channel_std_floor": 0.001,
+          "state_std_summary": {
+            "stds": [
+              0.6937703344556382,
+              0.6601429014135437,
+              8.002914214872881,
+              9.280687418210466,
+              9.16228036694965,
+              26.050969204595706,
+              0.8650917790472117,
+              0.001,
+              0.001,
+              1.0841936137418071,
+              0.8509032706616156,
+              0.44336655143693726,
+              0.023404494045675652,
+              0.035522075816089,
+              0.051857217787535576
+            ],
+            "min": 0.001,
+            "median": 0.6937703344556382,
+            "max": 26.050969204595706,
+            "num_channels": 15,
+            "num_at_floor": 2,
+            "floor_channel_indices": [
+              7,
+              8
+            ]
+          },
+          "wrench_std_summary": {
+            "stds": [
+              1.0841936137418071,
+              0.8509032706616156,
+              0.44336655143693726,
+              0.023404494045675652,
+              0.035522075816089,
+              0.051857217787535576
+            ],
+            "min": 0.023404494045675652,
+            "median": 0.24761188461223643,
+            "max": 1.0841936137418071,
+            "num_channels": 6,
+            "num_at_floor": 0,
+            "floor_channel_indices": []
+          }
+        }
+      }
+    }
+  }
+}

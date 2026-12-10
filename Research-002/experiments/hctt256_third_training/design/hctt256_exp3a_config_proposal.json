@@ -1,0 +1,90 @@
+{
+  "experiment_id": "hctt256_stage3_exp3a_bounded_state_scaling_v1",
+  "parent_experiment_id": "hctt256_stage3_first_training_v1",
+  "parent_checkpoint_sha256": "66abf7558a2f48039696393ba58aa302bcde1f35fa1dcdce016f723d71c91221",
+  "output_dir": "Research-002/experiments/hctt256_third_training/runs/exp3a_v1",
+  "checkpoint_dir": "Research-002/experiments/hctt256_third_training/checkpoints/exp3a_v1",
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "NEW_HOLDOUT_GENERATION": "NOT_AUTHORIZED",
+    "FINAL_HOLDOUT_EVALUATION": "BLOCKED",
+    "approval_status": "UNAPPROVED_PROPOSAL"
+  },
+  "architecture": {
+    "model_identifier": "HOROS-WM-vNext-alpha",
+    "d_model": 256,
+    "num_layers": 6,
+    "num_heads": 8,
+    "d_head": 32,
+    "total_parameters": 5440353
+  },
+  "objective_version": "v2",
+  "objective_v2": {
+    "objective_version": "hctt256_objective_v2.1_exp3a_proposal",
+    "objective_authorized_for_training": false,
+    "num_operational_modes": 5,
+    "focal_gamma": 2.0,
+    "weight_state_dynamics": 0.5,
+    "weight_wrench_dynamics": 0.5,
+    "weight_mode_focal": 1.0,
+    "weight_sys_id_friction": 0.5,
+    "weight_sys_id_mass": 0.5,
+    "weight_state_uncertainty": 0.1,
+    "weight_wrench_uncertainty": 0.1,
+    "weight_prediction_reliability": 0.1,
+    "weight_distill": 0.0,
+    "min_norm_logvar": -4.0,
+    "max_norm_logvar": 4.0,
+    "logvar_prior_mean": 0.0,
+    "logvar_prior_weight": 0.05,
+    "logvar_oob_penalty_weight": 0.25,
+    "nll_weight": 0.5,
+    "mse_weight": 1.0,
+    "deterministic_mode": false,
+    "class_weight_strategy": "effective_number",
+    "class_weight_beta": 0.999,
+    "class_weight_cap": 10.0,
+    "min_target_std_for_supervision": 0.0001,
+    "trust_error_scale": 1.0
+  },
+  "normalization": {
+    "normalization_schema_version": "hctt256_train_only_norm_v1.2_bounded_state",
+    "source_split": "train",
+    "per_task": true,
+    "per_channel": true,
+    "min_channel_std": 0.001,
+    "state_channel_std_bounds": {
+      "enabled": true,
+      "min_state_channel_std": 0.1,
+      "max_state_channel_std": 5.0
+    },
+    "wrench_channel_std_bounds": {
+      "enabled": false,
+      "min_wrench_channel_std": 0.001,
+      "max_wrench_channel_std": null
+    },
+    "sys_id_variance_gate": true,
+    "require_train_split_sha256_binding": true
+  },
+  "task_sampler": {
+    "task_sampler_version": "hctt256_task_balanced_sampler_v1.0",
+    "task_sampling_strategy": "oversample_smaller",
+    "target_task_update_ratio": 1.0
+  },
+  "training_schedule": {
+    "seed": 3402026,
+    "epochs": 40,
+    "batch_size": 32,
+    "learning_rate": 0.0003,
+    "min_learning_rate": 1e-05,
+    "weight_decay": 0.01,
+    "warmup_epochs": 3,
+    "grad_clip_norm": 1.0,
+    "early_stopping_patience": 8
+  },
+  "splits": {
+    "train_split_sha256": "9c834469db58b35a00e7ecfbe1de47f01c2fb8208d3df4619ae110e735eb0a05",
+    "val_split_sha256": "abb61490948828b06120e23debe1eee6631770d349b597e9a0333360b6bc705e"
+  }
+}

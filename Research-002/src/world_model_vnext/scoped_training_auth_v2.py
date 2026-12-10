@@ -218,7 +218,7 @@ def _verify_scoped_fresh_authorization_impl(
     if auth_artifact_path is None:
         raise TrainingAuthorizationError(
             f"{label} training blocked: TRAINING_PERMITTED={TRAINING_PERMITTED}, "
-            f"EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED}, and no scoped authorization artifact was provided."
+            f"EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED}, and no v2 authorization artifact was provided."
         )
 
     path = Path(auth_artifact_path)

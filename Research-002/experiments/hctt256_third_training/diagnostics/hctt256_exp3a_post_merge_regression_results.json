@@ -1,0 +1,39 @@
+{
+  "milestone": "HCTT256_EXP3A_POST_MERGE_CORRECTIVE_REVIEW",
+  "disposition": "CORRECTIONS_READY_FOR_REVIEW",
+  "branch": "research/probe1-exp3a-post-merge-corrective",
+  "base_commit": "ecd79b5553df3e7fd8ae2b0b23a657c22d20ce93",
+  "frozen_config_v2": {
+    "path": "Research-002/experiments/hctt256_third_training/design/hctt256_exp3a_training_config_frozen_v2.json",
+    "normalization_schema_version": "hctt256_train_only_norm_v1.4_unit_invariant_state",
+    "active_std_eps": 0.0,
+    "raw_file_sha256": "b99cca1bdecae2f4fd3e55303e99fee6b7e46b58b660a42062c82c92d79096f2",
+    "canonical_candidate_config_sha256": "ae1634ff2fcc71ad64b0a3dfaa5cf095d4419047b43111300c9bf99b2bf99175",
+    "resolved_runtime_config_sha256": "a7561aaea5c9e954a444ae1e2a3baad53a22545c0d238930c9f2eb7102efb7b5",
+    "objective_sha256": "9e51f86b800c23bb30667c30a0037422076aa51c734b22056157b1557bc6641b"
+  },
+  "targeted_exp3a_exp2_suite": {
+    "passed": 56,
+    "failed": 0,
+    "skipped": 0,
+    "warnings": 13,
+    "duration_seconds": 6.91
+  },
+  "full_research_002_local_suite": {
+    "passed": 899,
+    "failed": 9,
+    "skipped": 10,
+    "warnings": 13,
+    "duration_seconds": 480.42,
+    "expected_local_failures": [
+      "4 tests checking uncommitted local consumed Exp2 authorization artifact",
+      "5 Linux OS vault isolation tests (test_p51, test_p53, test_p55, test_p56, test_p57) running on Windows"
+    ]
+  },
+  "governance": {
+    "training_permitted": 0,
+    "execution_authorized": 0,
+    "production_training_executed": false,
+    "production_checkpoints_modified": false
+  }
+}

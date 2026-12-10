@@ -208,7 +208,7 @@ def compute_bounded_relative_group_scales(
     *,
     state_dim: int,
     physical_groups: Dict[str, Sequence[int]],
-    active_std_eps: float = 1e-9,
+    active_std_eps: float = 0.0,
     lower_ratio: float = 0.25,
     upper_ratio: float = 4.0,
 ) -> Tuple[Tuple[float, ...], Dict[str, float]]:
@@ -217,8 +217,8 @@ def compute_bounded_relative_group_scales(
         raise ContractViolationError(f"raw_state_std length must match state_dim={state_dim}")
     if not isinstance(physical_groups, dict) or not physical_groups:
         raise ContractViolationError("physical_groups must be a non-empty mapping")
-    if not np.isfinite(active_std_eps) or active_std_eps <= 0.0:
-        raise ContractViolationError(f"active_std_eps must be finite and > 0, got {active_std_eps!r}")
+    if not np.isfinite(active_std_eps) or active_std_eps < 0.0:
+        raise ContractViolationError(f"active_std_eps must be finite and >= 0, got {active_std_eps!r}")
     if (
         not np.isfinite(lower_ratio)
         or not np.isfinite(upper_ratio)
@@ -335,7 +335,7 @@ def compute_train_only_task_stats(
             st_std_raw.tolist(),
             state_dim=int(st_flat.shape[-1]),
             physical_groups=all_groups[task],
-            active_std_eps=float(state_channel_scaling_policy.get("active_std_eps", 1e-9)),
+            active_std_eps=float(state_channel_scaling_policy.get("active_std_eps", 0.0)),
             lower_ratio=float(state_channel_scaling_policy.get("lower_ratio", 0.25)),
             upper_ratio=float(state_channel_scaling_policy.get("upper_ratio", 4.0)),
         )

@@ -49,7 +49,7 @@ SCOPED_V2_SEED = 3402026
 SCOPED_EXP3A_AUTHORIZATION_ID = "AUTH-HCTT256-STAGE3-EXP3A-UNIT-SCALING-01"
 SCOPED_EXP3A_EXPERIMENT_ID = "hctt256_stage3_exp3a_unit_invariant_state_scaling_v2"
 SCOPED_EXP3A_OBJECTIVE_VERSION = "hctt256_objective_v2.1_exp3a_unit_invariant_proposal"
-SCOPED_EXP3A_NORM_SCHEMA_VERSION = "hctt256_train_only_norm_v1.3_unit_invariant_state"
+SCOPED_EXP3A_NORM_SCHEMA_VERSION = "hctt256_train_only_norm_v1.4_unit_invariant_state"
 SCOPED_EXP3A_OUTPUT_DIR = "Research-002/experiments/hctt256_third_training/runs/exp3a_v2"
 SCOPED_EXP3A_CHECKPOINT_DIR = "Research-002/experiments/hctt256_third_training/checkpoints/exp3a_v2"
 

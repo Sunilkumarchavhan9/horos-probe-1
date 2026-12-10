@@ -1,0 +1,36 @@
+{
+  "disposition": "IMPLEMENTATION_READY_FOR_READ_ONLY_PREFLIGHT",
+  "experiment_id": "hctt256_stage3_exp3a_unit_invariant_state_scaling_v2",
+  "authorization_id": "AUTH-HCTT256-STAGE3-EXP3A-UNIT-SCALING-01",
+  "normalization_schema_version": "hctt256_train_only_norm_v1.3_unit_invariant_state",
+  "fingerprints": {
+    "raw_config_file_sha256": "c3ed29a1e5224c7bdf4d4955fd57d42e26afa72d38fc8f6e4f2dab6ef193babd",
+    "canonical_candidate_config_sha256": "ba6bac61db088b8c2eef5896b032259a22beeb4f2555bd495f07a61b19eac85a",
+    "resolved_runtime_config_sha256": "6ae3d63a9f44b6a7a4d6e911573de5e1f7854d6219729f6cc721ace692119edd",
+    "objective_sha256": "9e51f86b800c23bb30667c30a0037422076aa51c734b22056157b1557bc6641b",
+    "parent_checkpoint_sha256": "66abf7558a2f48039696393ba58aa302bcde1f35fa1dcdce016f723d71c91221",
+    "train_split_sha256": "9c834469db58b35a00e7ecfbe1de47f01c2fb8208d3df4619ae110e735eb0a05",
+    "val_split_sha256": "abb61490948828b06120e23debe1eee6631770d349b597e9a0333360b6bc705e"
+  },
+  "synthetic_test_suite": {
+    "files": [
+      "Research-002/tests/test_hctt256_exp3a_unit_scaling_and_auth.py",
+      "Research-002/tests/test_hctt256_exp2_resume_final_hardening.py",
+      "Research-002/tests/test_hctt256_exp2_resume_implementation.py",
+      "Research-002/tests/test_hctt256_exp2_parent_init_qualification.py",
+      "Research-002/tests/test_hctt256_objective_v2.py",
+      "Research-002/tests/test_hctt256_scoped_training_auth.py"
+    ],
+    "passed": 53,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 6.81,
+    "production_data_accessed": false
+  },
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "training_executed": false,
+    "protected_splits_accessed": false
+  }
+}

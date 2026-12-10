@@ -20,9 +20,11 @@
 ## 2. Verified Source Hashes & Preflight Checks
 
 - **Frozen Config Path:** `Research-002/experiments/hctt256_third_training/design/hctt256_exp3a_training_config_frozen.json`
-  - **File SHA-256 (`candidate_config_sha256`):** `c3ed29a1e5224c7bdf4d4955fd57d42e26afa72d38fc8f6e4f2dab6ef193babd`
-  - **Resolved Runtime Config SHA-256:** `6ae3d63a9f44b6a7a4d6e911573de5e1f7854d6219729f6cc721ace692119edd`
+  - **Raw Configuration File SHA-256:** `c3ed29a1e5224c7bdf4d4955fd57d42e26afa72d38fc8f6e4f2dab6ef193babd`
+  - **Canonical `candidate_config_sha256` (excluding `candidate_config_sha256`, sorted keys, compact `("," , ":")`):** `ba6bac61db088b8c2eef5896b032259a22beeb4f2555bd495f07a61b19eac85a`
+  - **Resolved Runtime Configuration SHA-256:** `6ae3d63a9f44b6a7a4d6e911573de5e1f7854d6219729f6cc721ace692119edd`
   - **Objective SHA-256:** `9e51f86b800c23bb30667c30a0037422076aa51c734b22056157b1557bc6641b`
+  - *(Note: The earlier draft pending artifact `hctt256_exp3a_unit_scaling_01.pending.json` bound `raw_file_sha256` instead of `canonical_candidate_config_sha256` and is superseded; a new pending authorization will be generated only after the runtime implementation PR is merged.)*
 - **Parent Checkpoint:** `Research-002/experiments/hctt256_first_training/checkpoints/v1/best.pt`
   - **SHA-256:** `66abf7558a2f48039696393ba58aa302bcde1f35fa1dcdce016f723d71c91221` (verified match)
 - **Stage 3 Splits:**

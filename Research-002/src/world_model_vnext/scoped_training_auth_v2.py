@@ -46,6 +46,13 @@ SCOPED_V2_MAX_EPOCHS = 40
 SCOPED_V2_BATCH_SIZE = 32
 SCOPED_V2_SEED = 3402026
 
+SCOPED_EXP3A_AUTHORIZATION_ID = "AUTH-HCTT256-STAGE3-EXP3A-UNIT-SCALING-01"
+SCOPED_EXP3A_EXPERIMENT_ID = "hctt256_stage3_exp3a_unit_invariant_state_scaling_v2"
+SCOPED_EXP3A_OBJECTIVE_VERSION = "hctt256_objective_v2.1_exp3a_unit_invariant_proposal"
+SCOPED_EXP3A_NORM_SCHEMA_VERSION = "hctt256_train_only_norm_v1.3_unit_invariant_state"
+SCOPED_EXP3A_OUTPUT_DIR = "Research-002/experiments/hctt256_third_training/runs/exp3a_v2"
+SCOPED_EXP3A_CHECKPOINT_DIR = "Research-002/experiments/hctt256_third_training/checkpoints/exp3a_v2"
+
 PENDING_STATUS = "PENDING_HUMAN_APPROVAL"
 APPROVED_STATUS = "APPROVED"
 
@@ -175,6 +182,92 @@ def _validate_v2_artifact_envelope(
         raise TrainingAuthorizationError("Experiment 2 authorization has expired.")
 
 
+def _verify_scoped_fresh_authorization_impl(
+    auth_artifact_path: Optional[Path | str],
+    *,
+    expected_authorization_id: str,
+    label: str,
+    experiment_id: str,
+    model_identifier: str,
+    resolved_runtime_config_sha256: str,
+    parent_checkpoint_sha256: Optional[str],
+    train_split_sha256: str,
+    val_split_sha256: str,
+    epochs: int,
+    batch_size: int,
+    seed: int,
+    objective_sha256: str,
+    output_dir: str,
+    checkpoint_dir: str,
+    entry_point: Optional[str],
+    candidate_config_sha256: Optional[str],
+    objective_version: str,
+    task_sampler_version: str,
+    normalization_schema_version: str,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    if TRAINING_PERMITTED != 0 or EXECUTION_AUTHORIZED != 0:
+        raise TrainingAuthorizationError(
+            f"Scoped {label} authorization requires TRAINING_PERMITTED == 0 and EXECUTION_AUTHORIZED == 0 "
+            f"(got TRAINING_PERMITTED={TRAINING_PERMITTED}, EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED})."
+        )
+    if not _is_valid_sha256_hex(candidate_config_sha256):
+        raise TrainingAuthorizationError(
+            f"{label} requires a valid 64-hex candidate_config_sha256, got {candidate_config_sha256!r}."
+        )
+    if auth_artifact_path is None:
+        raise TrainingAuthorizationError(
+            f"{label} training blocked: TRAINING_PERMITTED={TRAINING_PERMITTED}, "
+            f"EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED}, and no v2 authorization artifact was provided."
+        )
+
+    path = Path(auth_artifact_path)
+    if not path.is_file():
+        raise TrainingAuthorizationError(f"{label} authorization artifact not found: {path}")
+
+    artifact = json.loads(path.read_text(encoding="utf-8"))
+    if bool(artifact.get("resume_mode", False)) or "resume_checkpoint_sha256" in artifact:
+        raise TrainingAuthorizationError(
+            "Cross-mode violation: resume authorization artifact cannot be used for fresh training."
+        )
+    _validate_v2_artifact_envelope(artifact, now_utc=now_utc, resume_mode=False)
+
+    cand_sha = artifact.get("candidate_config_sha256")
+    if not _is_valid_sha256_hex(cand_sha):
+        raise TrainingAuthorizationError(f"{label} authorization missing valid candidate_config_sha256.")
+
+    checks = [
+        ("authorization_id", artifact.get("authorization_id"), expected_authorization_id),
+        ("experiment_id", artifact.get("experiment_id"), experiment_id),
+        ("model_identifier", artifact.get("model_identifier"), model_identifier),
+        ("candidate_config_sha256", cand_sha, candidate_config_sha256),
+        ("resolved_runtime_config_sha256", artifact.get("resolved_runtime_config_sha256"), resolved_runtime_config_sha256),
+        ("parent_checkpoint_sha256", artifact.get("parent_checkpoint_sha256"), parent_checkpoint_sha256),
+        ("train_split_sha256", artifact.get("train_split_sha256"), train_split_sha256),
+        ("val_split_sha256", artifact.get("val_split_sha256"), val_split_sha256),
+        ("objective_version", artifact.get("objective_version"), objective_version),
+        ("objective_v2_sha256", artifact.get("objective_v2_sha256"), objective_sha256),
+        ("task_sampler_version", artifact.get("task_sampler_version"), task_sampler_version),
+        ("normalization_schema_version", artifact.get("normalization_schema_version"), normalization_schema_version),
+        ("output_dir", artifact.get("output_dir"), output_dir.replace("\\", "/")),
+        ("checkpoint_dir", artifact.get("checkpoint_dir"), checkpoint_dir.replace("\\", "/")),
+        ("permitted_entry_point", artifact.get("permitted_entry_point"), (entry_point or "").replace("\\", "/")),
+    ]
+
+    for name, val, expected in checks:
+        if val != expected:
+            raise TrainingAuthorizationError(f"{label} authorization mismatch for '{name}': {val!r} != {expected!r}")
+
+    if epochs < 1 or epochs > int(artifact.get("max_epochs", -1)):
+        raise TrainingAuthorizationError(f"Requested epochs={epochs} exceeds max_epochs={artifact.get('max_epochs')}")
+    if batch_size != int(artifact.get("batch_size", -1)):
+        raise TrainingAuthorizationError(f"{label} authorization batch_size mismatch.")
+    if seed != int(artifact.get("seed", -1)):
+        raise TrainingAuthorizationError(f"{label} authorization seed mismatch.")
+
+    return artifact
+
+
 def verify_scoped_training_authorization_v2(
     auth_artifact_path: Optional[Path | str],
     *,
@@ -198,66 +291,180 @@ def verify_scoped_training_authorization_v2(
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Verifies Experiment 2 scoped offline training authorization artifact (fail-closed)."""
-    if TRAINING_PERMITTED != 0 or EXECUTION_AUTHORIZED != 0:
-        raise TrainingAuthorizationError(
-            f"Scoped v2 authorization requires TRAINING_PERMITTED == 0 and EXECUTION_AUTHORIZED == 0 "
-            f"(got TRAINING_PERMITTED={TRAINING_PERMITTED}, EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED})."
-        )
-    if not _is_valid_sha256_hex(candidate_config_sha256):
-        raise TrainingAuthorizationError(
-            f"Experiment 2 requires a valid 64-hex candidate_config_sha256, got {candidate_config_sha256!r}."
-        )
-    if auth_artifact_path is None:
-        raise TrainingAuthorizationError(
-            f"Experiment 2 training blocked: TRAINING_PERMITTED={TRAINING_PERMITTED}, "
-            f"EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED}, and no v2 authorization artifact was provided."
-        )
+    return _verify_scoped_fresh_authorization_impl(
+        auth_artifact_path,
+        expected_authorization_id=SCOPED_V2_AUTHORIZATION_ID,
+        label="Experiment 2",
+        experiment_id=experiment_id,
+        model_identifier=model_identifier,
+        resolved_runtime_config_sha256=resolved_runtime_config_sha256,
+        parent_checkpoint_sha256=parent_checkpoint_sha256,
+        train_split_sha256=train_split_sha256,
+        val_split_sha256=val_split_sha256,
+        epochs=epochs,
+        batch_size=batch_size,
+        seed=seed,
+        objective_sha256=objective_sha256,
+        output_dir=output_dir,
+        checkpoint_dir=checkpoint_dir,
+        entry_point=entry_point,
+        candidate_config_sha256=candidate_config_sha256,
+        objective_version=objective_version,
+        task_sampler_version=task_sampler_version,
+        normalization_schema_version=normalization_schema_version,
+        now_utc=now_utc,
+    )
 
-    path = Path(auth_artifact_path)
-    if not path.is_file():
-        raise TrainingAuthorizationError(f"Experiment 2 authorization artifact not found: {path}")
 
-    artifact = json.loads(path.read_text(encoding="utf-8"))
-    if bool(artifact.get("resume_mode", False)) or "resume_checkpoint_sha256" in artifact:
-        raise TrainingAuthorizationError(
-            "Cross-mode violation: resume authorization artifact cannot be used for fresh training."
-        )
-    _validate_v2_artifact_envelope(artifact, now_utc=now_utc, resume_mode=False)
+def generate_pending_authorization_exp3a(
+    *,
+    candidate_config_sha256: str,
+    resolved_runtime_config_sha256: str,
+    objective_v2_sha256: str,
+    parent_checkpoint_sha256: str = SCOPED_V2_PARENT_CKPT_SHA256,
+    train_split_sha256: str = SCOPED_V2_TRAIN_SPLIT_SHA256,
+    val_split_sha256: str = SCOPED_V2_VAL_SPLIT_SHA256,
+    output_dir: str = SCOPED_EXP3A_OUTPUT_DIR,
+    checkpoint_dir: str = SCOPED_EXP3A_CHECKPOINT_DIR,
+    permitted_entry_point: str = SCOPED_V2_ENTRY_POINT,
+    created_at_utc: Optional[datetime] = None,
+    expires_days: int = 7,
+    output_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Generates a new unapproved (`PENDING_HUMAN_APPROVAL`) Experiment 3A authorization artifact."""
+    for fname, fval in (
+        ("candidate_config_sha256", candidate_config_sha256),
+        ("resolved_runtime_config_sha256", resolved_runtime_config_sha256),
+        ("objective_v2_sha256", objective_v2_sha256),
+        ("parent_checkpoint_sha256", parent_checkpoint_sha256),
+        ("train_split_sha256", train_split_sha256),
+        ("val_split_sha256", val_split_sha256),
+    ):
+        if not _is_valid_sha256_hex(fval):
+            raise TrainingAuthorizationError(f"Exp 3A authorization generator requires valid 64-hex {fname}.")
+    if expires_days < 1:
+        raise TrainingAuthorizationError("expires_days must be >= 1.")
 
-    cand_sha = artifact.get("candidate_config_sha256")
-    if not _is_valid_sha256_hex(cand_sha):
-        raise TrainingAuthorizationError("Experiment 2 authorization missing valid candidate_config_sha256.")
+    from datetime import timedelta
 
-    checks = [
-        ("authorization_id", artifact.get("authorization_id"), SCOPED_V2_AUTHORIZATION_ID),
-        ("experiment_id", artifact.get("experiment_id"), experiment_id),
-        ("model_identifier", artifact.get("model_identifier"), model_identifier),
-        ("candidate_config_sha256", cand_sha, candidate_config_sha256),
-        ("resolved_runtime_config_sha256", artifact.get("resolved_runtime_config_sha256"), resolved_runtime_config_sha256),
-        ("parent_checkpoint_sha256", artifact.get("parent_checkpoint_sha256"), parent_checkpoint_sha256),
-        ("train_split_sha256", artifact.get("train_split_sha256"), train_split_sha256),
-        ("val_split_sha256", artifact.get("val_split_sha256"), val_split_sha256),
-        ("objective_version", artifact.get("objective_version"), objective_version),
-        ("objective_v2_sha256", artifact.get("objective_v2_sha256"), objective_sha256),
-        ("task_sampler_version", artifact.get("task_sampler_version"), task_sampler_version),
-        ("normalization_schema_version", artifact.get("normalization_schema_version"), normalization_schema_version),
-        ("output_dir", artifact.get("output_dir"), output_dir.replace("\\", "/")),
-        ("checkpoint_dir", artifact.get("checkpoint_dir"), checkpoint_dir.replace("\\", "/")),
-        ("permitted_entry_point", artifact.get("permitted_entry_point"), (entry_point or "").replace("\\", "/")),
-    ]
-
-    for name, val, expected in checks:
-        if val != expected:
-            raise TrainingAuthorizationError(f"Experiment 2 authorization mismatch for '{name}': {val!r} != {expected!r}")
-
-    if epochs < 1 or epochs > int(artifact.get("max_epochs", -1)):
-        raise TrainingAuthorizationError(f"Requested epochs={epochs} exceeds max_epochs={artifact.get('max_epochs')}")
-    if batch_size != int(artifact.get("batch_size", -1)):
-        raise TrainingAuthorizationError("Experiment 2 authorization batch_size mismatch.")
-    if seed != int(artifact.get("seed", -1)):
-        raise TrainingAuthorizationError("Experiment 2 authorization seed mismatch.")
-
+    now = (created_at_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    expires = now + timedelta(days=int(expires_days))
+    artifact: Dict[str, Any] = {
+        "authorization_id": SCOPED_EXP3A_AUTHORIZATION_ID,
+        "experiment_id": SCOPED_EXP3A_EXPERIMENT_ID,
+        "model_identifier": SCOPED_V2_MODEL_IDENTIFIER,
+        "candidate_config_sha256": candidate_config_sha256,
+        "resolved_runtime_config_sha256": resolved_runtime_config_sha256,
+        "parent_checkpoint_sha256": parent_checkpoint_sha256,
+        "train_split_sha256": train_split_sha256,
+        "val_split_sha256": val_split_sha256,
+        "max_epochs": SCOPED_V2_MAX_EPOCHS,
+        "batch_size": SCOPED_V2_BATCH_SIZE,
+        "seed": SCOPED_V2_SEED,
+        "objective_version": SCOPED_EXP3A_OBJECTIVE_VERSION,
+        "objective_v2_sha256": objective_v2_sha256,
+        "task_sampler_version": SCOPED_V2_SAMPLER_VERSION,
+        "normalization_schema_version": SCOPED_EXP3A_NORM_SCHEMA_VERSION,
+        "output_dir": output_dir.replace("\\", "/"),
+        "checkpoint_dir": checkpoint_dir.replace("\\", "/"),
+        "permitted_entry_point": permitted_entry_point.replace("\\", "/"),
+        "approval_status": PENDING_STATUS,
+        "approver_identity": None,
+        "created_at_utc": now.isoformat().replace("+00:00", "Z"),
+        "expires_at_utc": expires.isoformat().replace("+00:00", "Z"),
+        "single_run_only": True,
+        "consumed": False,
+        "consumed_at_utc": None,
+    }
+    artifact["spec_sha256"] = compute_v2_spec_sha256(artifact)
+    artifact["integrity_sha256"] = compute_v2_integrity_sha256(artifact)
+    if output_path is not None:
+        out_p = Path(output_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
     return artifact
+
+
+def validate_pending_authorization_exp3a_structure(auth_artifact_path: Path | str) -> Dict[str, Any]:
+    """Validates structure and SHA-256 digests of a pending Experiment 3A authorization artifact."""
+    artifact = json.loads(Path(auth_artifact_path).read_text(encoding="utf-8"))
+    if artifact.get("spec_sha256") != compute_v2_spec_sha256(artifact):
+        raise TrainingAuthorizationError("Exp 3A pending authorization spec_sha256 mismatch.")
+    if artifact.get("integrity_sha256") != compute_v2_integrity_sha256(artifact):
+        raise TrainingAuthorizationError("Exp 3A pending authorization integrity_sha256 mismatch.")
+    if artifact.get("approval_status") != PENDING_STATUS:
+        raise TrainingAuthorizationError(
+            f"Expected {PENDING_STATUS}, got {artifact.get('approval_status')!r}."
+        )
+    if artifact.get("approver_identity") is not None or bool(artifact.get("consumed", True)):
+        raise TrainingAuthorizationError("Pending Exp 3A authorization must have approver_identity=None and consumed=False.")
+    if artifact.get("authorization_id") != SCOPED_EXP3A_AUTHORIZATION_ID:
+        raise TrainingAuthorizationError("Pending Exp 3A authorization_id mismatch.")
+    if artifact.get("experiment_id") != SCOPED_EXP3A_EXPERIMENT_ID:
+        raise TrainingAuthorizationError("Pending Exp 3A experiment_id mismatch.")
+    if artifact.get("normalization_schema_version") != SCOPED_EXP3A_NORM_SCHEMA_VERSION:
+        raise TrainingAuthorizationError("Pending Exp 3A normalization_schema_version mismatch.")
+    return artifact
+
+
+def verify_scoped_training_authorization_exp3a(
+    auth_artifact_path: Optional[Path | str],
+    *,
+    experiment_id: str,
+    model_identifier: str,
+    resolved_runtime_config_sha256: str,
+    parent_checkpoint_sha256: Optional[str],
+    train_split_sha256: str,
+    val_split_sha256: str,
+    epochs: int,
+    batch_size: int,
+    seed: int,
+    objective_sha256: str,
+    output_dir: str,
+    checkpoint_dir: str,
+    entry_point: Optional[str],
+    candidate_config_sha256: Optional[str],
+    objective_version: str = SCOPED_EXP3A_OBJECTIVE_VERSION,
+    task_sampler_version: str = SCOPED_V2_SAMPLER_VERSION,
+    normalization_schema_version: str = SCOPED_EXP3A_NORM_SCHEMA_VERSION,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Verifies Experiment 3A scoped offline training authorization artifact (fail-closed)."""
+    if experiment_id != SCOPED_EXP3A_EXPERIMENT_ID:
+        raise TrainingAuthorizationError(
+            f"Experiment 3A verifier rejected unexpected experiment_id={experiment_id!r}."
+        )
+    if normalization_schema_version != SCOPED_EXP3A_NORM_SCHEMA_VERSION:
+        raise TrainingAuthorizationError(
+            f"Experiment 3A verifier rejected unexpected normalization_schema_version={normalization_schema_version!r}."
+        )
+    if output_dir.replace("\\", "/") != SCOPED_EXP3A_OUTPUT_DIR or checkpoint_dir.replace("\\", "/") != SCOPED_EXP3A_CHECKPOINT_DIR:
+        raise TrainingAuthorizationError("Experiment 3A verifier rejected non-isolated output/checkpoint directory.")
+    if batch_size != SCOPED_V2_BATCH_SIZE or seed != SCOPED_V2_SEED or epochs > SCOPED_V2_MAX_EPOCHS:
+        raise TrainingAuthorizationError("Experiment 3A verifier rejected schedule mismatch.")
+    return _verify_scoped_fresh_authorization_impl(
+        auth_artifact_path,
+        expected_authorization_id=SCOPED_EXP3A_AUTHORIZATION_ID,
+        label="Experiment 3A",
+        experiment_id=SCOPED_EXP3A_EXPERIMENT_ID,
+        model_identifier=model_identifier,
+        resolved_runtime_config_sha256=resolved_runtime_config_sha256,
+        parent_checkpoint_sha256=parent_checkpoint_sha256,
+        train_split_sha256=train_split_sha256,
+        val_split_sha256=val_split_sha256,
+        epochs=epochs,
+        batch_size=batch_size,
+        seed=seed,
+        objective_sha256=objective_sha256,
+        output_dir=SCOPED_EXP3A_OUTPUT_DIR,
+        checkpoint_dir=SCOPED_EXP3A_CHECKPOINT_DIR,
+        entry_point=entry_point,
+        candidate_config_sha256=candidate_config_sha256,
+        objective_version=objective_version,
+        task_sampler_version=task_sampler_version,
+        normalization_schema_version=SCOPED_EXP3A_NORM_SCHEMA_VERSION,
+        now_utc=now_utc,
+    )
 
 
 def mark_authorization_v2_consumed(

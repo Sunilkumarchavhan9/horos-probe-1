@@ -270,8 +270,19 @@ def test_exp3a_authorization_verification_and_cross_mode_isolation(tmp_path: Pat
     p, approved, now = _make_approved_exp3a_auth(tmp_path, cfg, tr)
 
     # Valid approved Exp 3A artifact passes both direct verifier and trainer.assert_training_authorized
+    assert SCOPED_EXP3A_AUTHORIZATION_ID == "AUTH-HCTT256-STAGE3-EXP3A-UNIT-SCALING-02"
     verified = tr.assert_training_authorized(auth_artifact_path=p, entry_point=SCOPED_V2_ENTRY_POINT)
-    assert verified["authorization_id"] == SCOPED_EXP3A_AUTHORIZATION_ID
+    assert verified["authorization_id"] == "AUTH-HCTT256-STAGE3-EXP3A-UNIT-SCALING-02"
+
+    # Old Exp 3A authorization ID (-01) CANNOT authorize v1.4 configuration
+    old_id_art = dict(approved)
+    old_id_art["authorization_id"] = "AUTH-HCTT256-STAGE3-EXP3A-UNIT-SCALING-01"
+    old_id_art["spec_sha256"] = compute_v2_spec_sha256(old_id_art)
+    old_id_art["integrity_sha256"] = compute_v2_integrity_sha256(old_id_art)
+    old_id_p = tmp_path / "exp3a_old_id.auth.json"
+    old_id_p.write_text(json.dumps(old_id_art, indent=2), encoding="utf-8")
+    with pytest.raises(TrainingAuthorizationError, match="authorization_id"):
+        tr.assert_training_authorized(auth_artifact_path=old_id_p, entry_point=SCOPED_V2_ENTRY_POINT)
 
     # Exp 3A artifact CANNOT authorize Exp 2
     with pytest.raises(TrainingAuthorizationError, match="authorization_id"):

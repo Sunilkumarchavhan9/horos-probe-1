@@ -1,0 +1,339 @@
+{
+  "experiment_id": "hctt256_stage3_exp3a_unit_invariant_state_scaling_v2",
+  "run_id": "hctt256_stage3_exp3a_unit_invariant_state_scaling_v2",
+  "config_sha256": "a7561aaea5c9e954a444ae1e2a3baad53a22545c0d238930c9f2eb7102efb7b5",
+  "resume_compatibility_sha256": "a5890d6aee793b97add70880afa3deebaeab08fb84ea190f9e3bec699b4f7bdc",
+  "device": "cuda",
+  "output_dir": "C:\\projects\\horos-probe-1\\Research-002\\experiments\\hctt256_third_training\\runs\\exp3a_v2",
+  "checkpoint_dir": "C:\\projects\\horos-probe-1\\Research-002\\experiments\\hctt256_third_training\\checkpoints\\exp3a_v2",
+  "authorization_consumed_at_utc": "2026-12-10T12:52:56.821297Z",
+  "resume_provenance": null,
+  "fingerprints": {
+    "train_split_sha256": "9c834469db58b35a00e7ecfbe1de47f01c2fb8208d3df4619ae110e735eb0a05",
+    "val_split_sha256": "abb61490948828b06120e23debe1eee6631770d349b597e9a0333360b6bc705e",
+    "calib_split_sha256": "5d4978fe3565dccb61aaccbe1f620af0f398c9658576fe32d939f50f0f3528ed",
+    "accepted_manifest_sha256": "45f961fce05b764968f699c9944c16c4f25c25a2a29e48a7c863c3997d51f2fd",
+    "audit_manifest_sha256": "37f8bbf432f4cd34081be01fcaad471a1337142666152ce89f5ad830363f791c"
+  },
+  "last_checkpoint_path": "C:\\projects\\horos-probe-1\\Research-002\\experiments\\hctt256_third_training\\checkpoints\\exp3a_v2\\last.pt",
+  "history": [
+    {
+      "epoch": 1,
+      "lr": 0.00011999999999999998,
+      "train_loss": 1.3871475183447444,
+      "val_loss": 0.9496700796003961
+    },
+    {
+      "epoch": 2,
+      "lr": 0.00020999999999999995,
+      "train_loss": 1.511435045433262,
+      "val_loss": 1.3586363067343548
+    },
+    {
+      "epoch": 3,
+      "lr": 0.0003,
+      "train_loss": 1.9612691194996645,
+      "val_loss": 1.6091267138578091
+    },
+    {
+      "epoch": 4,
+      "lr": 0.0002994776358386663,
+      "train_loss": 2.2448889737252404,
+      "val_loss": 1.768158877999345
+    },
+    {
+      "epoch": 5,
+      "lr": 0.0002979143070004177,
+      "train_loss": 2.1174203590589,
+      "val_loss": 1.6490100213986691
+    },
+    {
+      "epoch": 6,
+      "lr": 0.0002953212773053573,
+      "train_loss": 2.126842437725299,
+      "val_loss": 1.2512880614722925
+    },
+    {
+      "epoch": 7,
+      "lr": 0.0002917172295918572,
+      "train_loss": 1.7342032877145206,
+      "val_loss": 1.1615464342168615
+    },
+    {
+      "epoch": 8,
+      "lr": 0.0002871281311062797,
+      "train_loss": 1.5736113393107447,
+      "val_loss": 1.435264753443012
+    },
+    {
+      "epoch": 9,
+      "lr": 0.0002815870464083723,
+      "train_loss": 1.7798815123442457,
+      "val_loss": 1.2896452257409692
+    }
+  ],
+  "selected_checkpoint_path": "C:\\projects\\horos-probe-1\\Research-002\\experiments\\hctt256_third_training\\checkpoints\\exp3a_v2\\best.pt",
+  "selected_checkpoint_epoch": 1,
+  "best_val_loss": 0.9496700796003961,
+  "val_evaluation": {
+    "model_status": "EVALUATED_READ_ONLY",
+    "trust_calibrated": false,
+    "finite_outputs_verified": true,
+    "total_windows_evaluated": 2500,
+    "horizon_metrics": {
+      "H_1": {
+        "n_valid_windows": 2500,
+        "state_mse": 3.558902,
+        "state_rmse": 1.886505,
+        "wrench_mse": 0.05995,
+        "wrench_rmse": 0.244848
+      },
+      "H_3": {
+        "n_valid_windows": 2300,
+        "state_mse": 4.277653,
+        "state_rmse": 2.068249,
+        "wrench_mse": 0.080117,
+        "wrench_rmse": 0.283049
+      },
+      "H_5": {
+        "n_valid_windows": 2100,
+        "state_mse": 5.202333,
+        "state_rmse": 2.280862,
+        "wrench_mse": 0.102299,
+        "wrench_rmse": 0.319843
+      },
+      "H_10": {
+        "n_valid_windows": 1600,
+        "state_mse": 7.054534,
+        "state_rmse": 2.656037,
+        "wrench_mse": 0.126019,
+        "wrench_rmse": 0.354992
+      },
+      "H_20": {
+        "n_valid_windows": 600,
+        "state_mse": 8.533923,
+        "state_rmse": 2.921288,
+        "wrench_mse": 0.068593,
+        "wrench_rmse": 0.261903
+      }
+    },
+    "contact_mode_metrics": {
+      "macro_f1_all_5": 0.7993,
+      "macro_f1_present_modes": 0.7993,
+      "per_class": {
+        "Free": {
+          "mode_id": 0,
+          "support": 6948,
+          "precision": 0.9751,
+          "recall": 0.9531,
+          "f1": 0.964
+        },
+        "FirstContact": {
+          "mode_id": 1,
+          "support": 923,
+          "precision": 0.5245,
+          "recall": 0.8115,
+          "f1": 0.6372
+        },
+        "Sticking": {
+          "mode_id": 2,
+          "support": 19215,
+          "precision": 0.9781,
+          "recall": 0.9616,
+          "f1": 0.9698
+        },
+        "Sliding": {
+          "mode_id": 3,
+          "support": 3793,
+          "precision": 0.8888,
+          "recall": 0.8637,
+          "f1": 0.8761
+        },
+        "Impact": {
+          "mode_id": 4,
+          "support": 121,
+          "precision": 0.4384,
+          "recall": 0.7355,
+          "f1": 0.5494
+        }
+      },
+      "absent_modes_note": "Modes 5 (Jamming) and 6 (Release) have 0 examples in Stage 3.3 data."
+    },
+    "contact_mode_bootstrap": {
+      "metric_name": "macro_f1_all_5",
+      "class_ids": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "resampling_unit": "episode",
+      "independence_metadata_verified": true,
+      "n_unique_source_clusters": 100,
+      "n_episodes": 100,
+      "n_timesteps": 31000,
+      "n_strata": 7,
+      "strata_episode_counts": {
+        "compliant_prelift:nominal:nominal": 25,
+        "compliant_prelift:nonstationary:A": 5,
+        "compliant_prelift:nonstationary:B": 5,
+        "compliant_prelift:probe:nominal": 15,
+        "peg_in_hole:impact:nominal": 15,
+        "peg_in_hole:nominal:nominal": 25,
+        "peg_in_hole:wedging:nominal": 10
+      },
+      "n_bootstrap": 10000,
+      "seed": 42,
+      "quantile_method": "linear",
+      "point_estimate": 0.799276,
+      "lcb95": 0.773034,
+      "ci95_lower": 0.769837,
+      "ci95_upper": 0.829612,
+      "bootstrap_mean": 0.798394,
+      "bootstrap_median": 0.797998,
+      "bootstrap_std": 0.015628,
+      "episodes_with_class": {
+        "0": 100,
+        "1": 50,
+        "2": 100,
+        "3": 41,
+        "4": 38
+      },
+      "zero_support_classes_in_sample": [],
+      "absent_class_disclosure": "all_5_operational_modes_present",
+      "per_class": {
+        "Free": {
+          "mode_id": 0,
+          "support": 6948,
+          "precision": 0.975114,
+          "recall": 0.95308,
+          "f1": 0.963971,
+          "episodes_with_class": 100
+        },
+        "FirstContact": {
+          "mode_id": 1,
+          "support": 923,
+          "precision": 0.52451,
+          "recall": 0.811484,
+          "f1": 0.637176,
+          "episodes_with_class": 50
+        },
+        "Sticking": {
+          "mode_id": 2,
+          "support": 19215,
+          "precision": 0.978086,
+          "recall": 0.961645,
+          "f1": 0.969796,
+          "episodes_with_class": 100
+        },
+        "Sliding": {
+          "mode_id": 3,
+          "support": 3793,
+          "precision": 0.888768,
+          "recall": 0.863696,
+          "f1": 0.876053,
+          "episodes_with_class": 41
+        },
+        "Impact": {
+          "mode_id": 4,
+          "support": 121,
+          "precision": 0.438424,
+          "recall": 0.735537,
+          "f1": 0.549383,
+          "episodes_with_class": 38
+        }
+      },
+      "confusion_matrix": [
+        [
+          6622,
+          285,
+          22,
+          13,
+          6
+        ],
+        [
+          93,
+          749,
+          81,
+          0,
+          0
+        ],
+        [
+          3,
+          348,
+          18478,
+          386,
+          0
+        ],
+        [
+          63,
+          45,
+          301,
+          3276,
+          108
+        ],
+        [
+          10,
+          1,
+          10,
+          11,
+          89
+        ]
+      ]
+    },
+    "mode_calibration": {
+      "ece": 0.1404,
+      "brier_score": 0.1172
+    },
+    "sysid_friction": {
+      "r2": 0.3029,
+      "pearson_r": 0.5574,
+      "spearman_rho": 0.492
+    },
+    "sysid_mass": {
+      "r2": 0.5486,
+      "pearson_r": 0.7548,
+      "spearman_rho": 0.4775
+    },
+    "ood_auroc": 0.6624,
+    "uncertainty_error_corr": {
+      "pearson_r": 0.6742,
+      "spearman_rho": 0.5881
+    },
+    "ood_metric_used": "legacy_v1_pred_uncertainty_total_step1",
+    "v2_uncertainty_metrics": {
+      "epistemic_calibration_status": "UNCALIBRATED_PREDICTIVE_VARIANCE_ONLY",
+      "state_uncertainty_physical": {
+        "metric": "mean(exp(0.5 * pred_state_logvar[:, 0, :]))",
+        "units": "physical_state_units",
+        "mean": 0.436939,
+        "ood_auroc": 0.6583,
+        "error_corr": {
+          "pearson_r": 0.6221,
+          "spearman_rho": 0.5823
+        }
+      },
+      "wrench_uncertainty_physical": {
+        "metric": "mean(exp(0.5 * pred_wrench_logvar[:, 0, :]))",
+        "units": "physical_wrench_units",
+        "mean": 0.117158,
+        "ood_auroc": 0.6287,
+        "error_corr": {
+          "pearson_r": 0.7692,
+          "spearman_rho": 0.5298
+        }
+      }
+    },
+    "conformal_nominal_target": 0.9,
+    "conformal_coverage": "UNCALIBRATED_PRETRAINING",
+    "benchmark_acceptance_targets": {
+      "multi_horizon_mse_reduction_min": 0.4,
+      "contact_mode_macro_f1_min": 0.85,
+      "latent_friction_r2_min": 0.6,
+      "latent_mass_r2_min": 0.6,
+      "ood_discrimination_auroc_min": 0.85,
+      "conformal_coverage_min": 0.9
+    }
+  }
+}

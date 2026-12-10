@@ -130,6 +130,9 @@ class TaskChannelStats:
     mu_variance_sufficient: bool
     mass_variance_sufficient: bool
     schema_version: str = NORMALIZATION_SCHEMA_VERSION
+    effective_state_scales: Optional[Tuple[float, ...]] = None
+    group_reference_stds: Optional[Dict[str, float]] = None
+    scaling_policy_sha256: Optional[str] = None
 
     def __post_init__(self) -> None:
         _assert_train_only_source_split(self.source_split)
@@ -149,10 +152,22 @@ class TaskChannelStats:
             raise ContractViolationError("mu_mean/std must be finite and std > 0")
         if self.mass_std <= 0.0 or not np.isfinite(self.mass_std) or not np.isfinite(self.mass_mean):
             raise ContractViolationError("mass_mean/std must be finite and std > 0")
+        if self.effective_state_scales is not None:
+            if len(self.effective_state_scales) != self.state_dim:
+                raise ContractViolationError(
+                    f"effective_state_scales length must match state_dim={self.state_dim}"
+                )
+            if any(s <= 0.0 or not np.isfinite(s) for s in self.effective_state_scales):
+                raise ContractViolationError("effective_state_scales must be strictly positive and finite")
 
     @property
     def stats_sha256(self) -> str:
-        return _canonical_sha256(asdict(self))
+        d = asdict(self)
+        if self.effective_state_scales is None:
+            d.pop("effective_state_scales", None)
+            d.pop("group_reference_stds", None)
+            d.pop("scaling_policy_sha256", None)
+        return _canonical_sha256(d)
 
 
 @dataclass(frozen=True)
@@ -188,6 +203,82 @@ class TrainOnlyNormalizationStats:
         )
 
 
+def compute_bounded_relative_group_scales(
+    raw_state_std: Sequence[float],
+    *,
+    state_dim: int,
+    physical_groups: Dict[str, Sequence[int]],
+    active_std_eps: float = 1e-9,
+    lower_ratio: float = 0.25,
+    upper_ratio: float = 4.0,
+) -> Tuple[Tuple[float, ...], Dict[str, float]]:
+    """Computes unit-invariant bounded relative scales per physical-unit group from train-only stds."""
+    if state_dim < 1 or len(raw_state_std) != state_dim:
+        raise ContractViolationError(f"raw_state_std length must match state_dim={state_dim}")
+    if not isinstance(physical_groups, dict) or not physical_groups:
+        raise ContractViolationError("physical_groups must be a non-empty mapping")
+    if not np.isfinite(active_std_eps) or active_std_eps <= 0.0:
+        raise ContractViolationError(f"active_std_eps must be finite and > 0, got {active_std_eps!r}")
+    if (
+        not np.isfinite(lower_ratio)
+        or not np.isfinite(upper_ratio)
+        or lower_ratio <= 0.0
+        or lower_ratio > 1.0
+        or upper_ratio < 1.0
+    ):
+        raise ContractViolationError(
+            f"Invalid ratio bounds: lower_ratio={lower_ratio!r}, upper_ratio={upper_ratio!r}"
+        )
+
+    stds = np.asarray(raw_state_std, dtype=np.float64)
+    if not np.all(np.isfinite(stds)) or np.any(stds < 0.0):
+        raise ContractViolationError("raw_state_std must be finite and non-negative")
+
+    seen_indices: set[int] = set()
+    effective = np.empty(state_dim, dtype=np.float64)
+    group_refs: Dict[str, float] = {}
+
+    for group_name, indices in physical_groups.items():
+        if not isinstance(indices, (list, tuple)) or len(indices) == 0:
+            raise ContractViolationError(f"Physical group '{group_name}' must be a non-empty index list")
+        group_idx_list: List[int] = []
+        for idx in indices:
+            if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0 or idx >= state_dim:
+                raise ContractViolationError(
+                    f"Invalid channel index {idx!r} in group '{group_name}' for state_dim={state_dim}"
+                )
+            if idx in seen_indices:
+                raise ContractViolationError(
+                    f"Duplicate channel index {idx} in physical_groups (group '{group_name}')"
+                )
+            seen_indices.add(idx)
+            group_idx_list.append(idx)
+
+        group_stds = stds[group_idx_list]
+        active = group_stds[group_stds > active_std_eps]
+        if active.size == 0:
+            raise ContractViolationError(
+                f"All-static physical group '{group_name}' has zero active training channels (> {active_std_eps})"
+            )
+        ref_std = float(np.median(active))
+        if not np.isfinite(ref_std) or ref_std <= 0.0:
+            raise ContractViolationError(f"Invalid group reference std for '{group_name}': {ref_std!r}")
+        group_refs[str(group_name)] = ref_std
+
+        for idx in group_idx_list:
+            rel = float(stds[idx]) / ref_std
+            eff = ref_std * float(np.clip(rel, lower_ratio, upper_ratio))
+            if not np.isfinite(eff) or eff <= 0.0:
+                raise ContractViolationError(f"Invalid effective scale {eff!r} at channel {idx}")
+            effective[idx] = eff
+
+    missing = set(range(state_dim)) - seen_indices
+    if missing:
+        raise ContractViolationError(f"physical_groups omitted state channel indices: {sorted(missing)}")
+
+    return tuple(float(x) for x in effective.tolist()), group_refs
+
+
 def compute_train_only_task_stats(
     *,
     task: str,
@@ -200,6 +291,8 @@ def compute_train_only_task_stats(
     mass_values: np.ndarray,
     min_channel_std: float = 1e-3,
     min_target_std_for_supervision: float = 1e-4,
+    state_channel_scaling_policy: Optional[Dict[str, Any]] = None,
+    schema_version: str = NORMALIZATION_SCHEMA_VERSION,
 ) -> TaskChannelStats:
     """Computes train-only channel statistics bound to split SHA-256 and sample IDs."""
     _assert_train_only_source_split(source_split)
@@ -220,12 +313,33 @@ def compute_train_only_task_stats(
     wr_flat = wr.reshape(-1, wr.shape[-1])
 
     st_mean = np.mean(st_flat, axis=0)
-    st_std = np.maximum(np.std(st_flat, axis=0), min_channel_std)
+    st_std_raw = np.std(st_flat, axis=0)
+    st_std = np.maximum(st_std_raw, min_channel_std)
     wr_mean = np.mean(wr_flat, axis=0)
     wr_std = np.maximum(np.std(wr_flat, axis=0), min_channel_std)
 
     raw_mu_std = float(np.std(mu))
     raw_mass_std = float(np.std(ms))
+
+    eff_state_scales: Optional[Tuple[float, ...]] = None
+    group_refs: Optional[Dict[str, float]] = None
+    policy_sha: Optional[str] = None
+    if state_channel_scaling_policy is not None:
+        strategy = state_channel_scaling_policy.get("strategy")
+        if strategy != "bounded_relative_group_std":
+            raise ContractViolationError(f"Unsupported state_channel_scaling_policy strategy: {strategy!r}")
+        all_groups = state_channel_scaling_policy.get("physical_groups", {})
+        if not isinstance(all_groups, dict) or task not in all_groups:
+            raise ContractViolationError(f"state_channel_scaling_policy missing physical_groups for task '{task}'")
+        eff_state_scales, group_refs = compute_bounded_relative_group_scales(
+            st_std_raw.tolist(),
+            state_dim=int(st_flat.shape[-1]),
+            physical_groups=all_groups[task],
+            active_std_eps=float(state_channel_scaling_policy.get("active_std_eps", 1e-9)),
+            lower_ratio=float(state_channel_scaling_policy.get("lower_ratio", 0.25)),
+            upper_ratio=float(state_channel_scaling_policy.get("upper_ratio", 4.0)),
+        )
+        policy_sha = _canonical_sha256(state_channel_scaling_policy)
 
     return TaskChannelStats(
         task=task,
@@ -246,6 +360,10 @@ def compute_train_only_task_stats(
         mass_std=max(raw_mass_std, min_channel_std),
         mu_variance_sufficient=(raw_mu_std >= min_target_std_for_supervision),
         mass_variance_sufficient=(raw_mass_std >= min_target_std_for_supervision),
+        schema_version=schema_version,
+        effective_state_scales=eff_state_scales,
+        group_reference_stds=group_refs,
+        scaling_policy_sha256=policy_sha,
     )
 
 
@@ -324,6 +442,7 @@ class HCTTMultiObjectiveLossV2(nn.Module):
         target: torch.Tensor,
         future_mask: torch.Tensor,
         channel_std: Optional[torch.Tensor],
+        allow_unclamped_positive_scales: bool = False,
     ) -> Dict[str, Any]:
         mask = future_mask.to(dtype=pred.dtype).unsqueeze(-1)
         valid_steps = int(torch.clamp(future_mask.bool().sum(), min=0).item())
@@ -334,7 +453,13 @@ class HCTTMultiObjectiveLossV2(nn.Module):
         raw_mse = ((diff ** 2) * mask).sum() / (denom_steps * dim)
 
         if channel_std is not None:
-            std = torch.clamp(channel_std.to(device=pred.device, dtype=pred.dtype).view(1, 1, -1), min=1e-6)
+            std_raw = channel_std.to(device=pred.device, dtype=pred.dtype).view(1, 1, -1)
+            if allow_unclamped_positive_scales:
+                if not bool(torch.all(torch.isfinite(std_raw)) and torch.all(std_raw > 0.0)):
+                    raise ContractViolationError("Effective state scales must be strictly positive and finite")
+                std = std_raw
+            else:
+                std = torch.clamp(std_raw, min=1e-6)
             norm_diff = diff / std
             # Transform physical log-variance into standardized coordinate system
             logvar_norm_raw = raw_logvar - 2.0 * torch.log(std)
@@ -514,12 +639,17 @@ class HCTTMultiObjectiveLossV2(nn.Module):
         class_weights: Optional[torch.Tensor] = None,
     ) -> Dict[str, Any]:
         future_mask = sim_targets["future_mask"]
-        st_std = torch.tensor(task_stats.state_std) if task_stats is not None else None
+        use_eff_state = task_stats is not None and task_stats.effective_state_scales is not None
+        st_std = (
+            torch.tensor(task_stats.effective_state_scales if use_eff_state else task_stats.state_std)
+            if task_stats is not None
+            else None
+        )
         wr_std = torch.tensor(task_stats.wrench_std) if task_stats is not None else None
         norm_fp = task_stats.stats_sha256 if task_stats is not None else "unnormalized"
 
-        raw_state_lv = outputs.get("raw_state_logvar", outputs["pred_state_logvar"])
-        raw_wrench_lv = outputs.get("raw_wrench_logvar", outputs["pred_wrench_logvar"])
+        raw_state_lv = outputs["raw_state_logvar"] if "raw_state_logvar" in outputs else outputs["pred_state_logvar"]
+        raw_wrench_lv = outputs["raw_wrench_logvar"] if "raw_wrench_logvar" in outputs else outputs["pred_wrench_logvar"]
 
         state_dyn = self._compute_channel_dynamics_loss(
             pred=outputs["pred_next_states"],
@@ -527,6 +657,7 @@ class HCTTMultiObjectiveLossV2(nn.Module):
             target=sim_targets["target_next_states"],
             future_mask=future_mask,
             channel_std=st_std,
+            allow_unclamped_positive_scales=use_eff_state,
         )
         wrench_dyn = self._compute_channel_dynamics_loss(
             pred=outputs["pred_next_wrenches"],

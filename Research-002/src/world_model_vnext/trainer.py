@@ -63,6 +63,9 @@ from .scoped_training_auth import (
     verify_scoped_training_authorization,
 )
 from .scoped_training_auth_v2 import (
+    SCOPED_EXP3A_EXPERIMENT_ID,
+    SCOPED_EXP3A_NORM_SCHEMA_VERSION,
+    SCOPED_EXP3A_OBJECTIVE_VERSION,
     SCOPED_V2_AUTHORIZATION_ID,
     SCOPED_V2_NORM_SCHEMA_VERSION,
     SCOPED_V2_OBJECTIVE_VERSION,
@@ -71,6 +74,7 @@ from .scoped_training_auth_v2 import (
     generate_pending_resume_authorization_v2,
     mark_authorization_v2_consumed,
     verify_scoped_resume_authorization_v2,
+    verify_scoped_training_authorization_exp3a,
     verify_scoped_training_authorization_v2,
 )
 from .target_loader import AuditTargetLoader
@@ -252,11 +256,22 @@ class HCTTTrainingConfig:
         norm_sec = raw["normalization"]
         if norm_sec.get("source_split") != "train":
             raise ContractViolationError("Experiment 2 normalization.source_split must be 'train'")
+        if "state_channel_scaling_policy" in norm_sec and norm_sec["state_channel_scaling_policy"] is not None:
+            pol = norm_sec["state_channel_scaling_policy"]
+            if not isinstance(pol, dict) or pol.get("strategy") != "bounded_relative_group_std":
+                raise ContractViolationError(
+                    f"Unsupported state_channel_scaling_policy: {pol!r}"
+                )
+            pg = pol.get("physical_groups")
+            if not isinstance(pg, dict) or not all(t in pg for t in ("compliant_prelift", "peg_in_hole")):
+                raise ContractViolationError(
+                    "state_channel_scaling_policy.physical_groups must define compliant_prelift and peg_in_hole"
+                )
 
+        actual_cand_sha = hashlib.sha256(
+            json.dumps({k: v for k, v in raw.items() if k != "candidate_config_sha256"}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
         if "candidate_config_sha256" in raw:
-            actual_cand_sha = hashlib.sha256(
-                json.dumps({k: v for k, v in raw.items() if k != "candidate_config_sha256"}, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            ).hexdigest()
             if raw["candidate_config_sha256"] != actual_cand_sha:
                 raise ContractViolationError("Experiment 2 candidate_config_sha256 mismatch against config JSON")
 
@@ -286,7 +301,7 @@ class HCTTTrainingConfig:
             objective_v2_config=obj_v2.to_dict(),
             parent_checkpoint_sha256=raw.get("parent_checkpoint_sha256"),
             normalization_config=dict(norm_sec),
-            candidate_config_sha256=raw.get("candidate_config_sha256"),
+            candidate_config_sha256=raw.get("candidate_config_sha256") or actual_cand_sha,
         )
 
 
@@ -403,6 +418,7 @@ def compute_train_only_normalization_bundle(
     expected_train_split_sha256: str,
     objective_cfg: HCTTObjectiveV2Config,
     val_sample_ids: Optional[Sequence[str]] = None,
+    normalization_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[TrainOnlyNormalizationStats, torch.Tensor]:
     """Derives train-only channel statistics and class weights bound to train_split_sha256."""
     if not train_ds.episodes:
@@ -436,6 +452,10 @@ def compute_train_only_normalization_bundle(
                 if 0 <= int(m) < objective_cfg.num_operational_modes:
                     mode_counts[int(m)] += 1
 
+        norm_cfg = normalization_config or {}
+        scaling_policy = norm_cfg.get("state_channel_scaling_policy")
+        norm_schema_ver = str(norm_cfg.get("normalization_schema_version", SCOPED_V2_NORM_SCHEMA_VERSION))
+        min_ch_std = float(norm_cfg.get("min_channel_std", 1e-3))
         by_task[task_name] = compute_train_only_task_stats(
             task=task_name,
             source_split="train",
@@ -445,7 +465,10 @@ def compute_train_only_normalization_bundle(
             wrenches=wrenches_all,
             mu_values=np.asarray(mu_vals, dtype=np.float64),
             mass_values=np.asarray(mass_vals, dtype=np.float64),
+            min_channel_std=min_ch_std,
             min_target_std_for_supervision=objective_cfg.min_target_std_for_supervision,
+            state_channel_scaling_policy=scaling_policy,
+            schema_version=norm_schema_ver,
         )
 
     sids_sha = hashlib.sha256(json.dumps(sorted(train_sids)).encode("utf-8")).hexdigest()
@@ -600,8 +623,42 @@ class HCTTExperimentTrainer:
         if self.train_config.objective_version == "v2":
             if TRAINING_PERMITTED != 0 or EXECUTION_AUTHORIZED != 0:
                 raise TrainingAuthorizationError(
-                    f"Experiment 2 (v2) cannot bypass scoped authorization via global flags "
+                    f"Experiment 2/3A (v2) cannot bypass scoped authorization via global flags "
                     f"(TRAINING_PERMITTED={TRAINING_PERMITTED}, EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED})."
+                )
+            norm_schema = str(
+                (self.train_config.normalization_config or {}).get(
+                    "normalization_schema_version", SCOPED_V2_NORM_SCHEMA_VERSION
+                )
+            )
+            is_exp3a = (
+                self.train_config.experiment_id == SCOPED_EXP3A_EXPERIMENT_ID
+                or norm_schema == SCOPED_EXP3A_NORM_SCHEMA_VERSION
+            )
+            if is_exp3a:
+                return verify_scoped_training_authorization_exp3a(
+                    auth_artifact_path,
+                    experiment_id=self.train_config.experiment_id,
+                    model_identifier=self.arch_config.model_identifier,
+                    resolved_runtime_config_sha256=self.config_sha256,
+                    parent_checkpoint_sha256=self.train_config.parent_checkpoint_sha256,
+                    train_split_sha256=self.train_config.expected_train_split_sha256,
+                    val_split_sha256=self.train_config.expected_val_split_sha256,
+                    epochs=self.train_config.epochs,
+                    batch_size=self.train_config.batch_size,
+                    seed=self.train_config.seed,
+                    objective_sha256=self.objective_sha256,
+                    output_dir=self.train_config.output_dir,
+                    checkpoint_dir=self.train_config.checkpoint_dir,
+                    entry_point=entry_point,
+                    candidate_config_sha256=self.train_config.candidate_config_sha256,
+                    objective_version=(
+                        self.objective_v2_config.objective_version
+                        if self.objective_v2_config is not None
+                        else SCOPED_EXP3A_OBJECTIVE_VERSION
+                    ),
+                    task_sampler_version=TASK_SAMPLER_VERSION,
+                    normalization_schema_version=norm_schema,
                 )
             return verify_scoped_training_authorization_v2(
                 auth_artifact_path,
@@ -900,6 +957,7 @@ class HCTTExperimentTrainer:
             expected_train_split_sha256=self.train_config.expected_train_split_sha256,
             objective_cfg=self.objective_v2_config,
             val_sample_ids=val_sample_ids,
+            normalization_config=self.train_config.normalization_config,
         )
         self.normalization_stats = stats
         self.class_weights = cw.to(self.device)
@@ -1031,6 +1089,16 @@ class HCTTExperimentTrainer:
             payload["normalization_stats_sha256"] = self.normalization_stats.stats_sha256
             payload["class_weights_sha256"] = self._class_weights_sha256()
             payload["seed"] = self.train_config.seed
+            if any(ts.effective_state_scales is not None for ts in self.normalization_stats.by_task.values()):
+                payload["state_scaling_metadata"] = {
+                    t_name: {
+                        "effective_state_scales": list(ts.effective_state_scales or ()),
+                        "group_reference_stds": dict(ts.group_reference_stds or {}),
+                        "scaling_policy_sha256": ts.scaling_policy_sha256,
+                        "schema_version": ts.schema_version,
+                    }
+                    for t_name, ts in self.normalization_stats.by_task.items()
+                }
         torch.save(payload, out_path)
         return out_path
 

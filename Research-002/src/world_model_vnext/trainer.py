@@ -66,6 +66,7 @@ from .scoped_training_auth_v2 import (
     SCOPED_EXP3A_EXPERIMENT_ID,
     SCOPED_EXP3A_NORM_SCHEMA_VERSION,
     SCOPED_EXP3A_OBJECTIVE_VERSION,
+    SCOPED_EXP3B_EXPERIMENT_ID,
     SCOPED_V2_AUTHORIZATION_ID,
     SCOPED_V2_NORM_SCHEMA_VERSION,
     SCOPED_V2_OBJECTIVE_VERSION,
@@ -75,6 +76,7 @@ from .scoped_training_auth_v2 import (
     mark_authorization_v2_consumed,
     verify_scoped_resume_authorization_v2,
     verify_scoped_training_authorization_exp3a,
+    verify_scoped_training_authorization_exp3b,
     verify_scoped_training_authorization_v2,
 )
 from .target_loader import AuditTargetLoader
@@ -170,12 +172,20 @@ class HCTTTrainingConfig:
     parent_checkpoint_sha256: Optional[str] = None
     normalization_config: Optional[Dict[str, Any]] = None
     candidate_config_sha256: Optional[str] = None
+    initial_learning_rate: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.epochs < 1 or self.batch_size < 1:
             raise ContractViolationError("epochs and batch_size must be >= 1")
         if self.learning_rate <= 0.0 or self.min_learning_rate < 0.0:
             raise ContractViolationError("learning_rate must be > 0 and min_learning_rate >= 0")
+        if self.min_learning_rate > self.learning_rate:
+            raise ContractViolationError("min_learning_rate must not exceed learning_rate")
+        if self.initial_learning_rate is not None:
+            if self.initial_learning_rate <= 0.0 or self.initial_learning_rate > self.learning_rate:
+                raise ContractViolationError(
+                    "initial_learning_rate must satisfy 0 < initial_learning_rate <= learning_rate"
+                )
         if self.warmup_epochs < 0 or self.warmup_epochs >= self.epochs:
             raise ContractViolationError("warmup_epochs must satisfy 0 <= warmup_epochs < epochs")
         if self.grad_clip_norm <= 0.0:
@@ -208,6 +218,8 @@ class HCTTTrainingConfig:
             base.pop("parent_checkpoint_sha256", None)
             base.pop("normalization_config", None)
         base.pop("candidate_config_sha256", None)
+        if self.initial_learning_rate is None:
+            base.pop("initial_learning_rate", None)
         return base
 
     @classmethod
@@ -288,6 +300,11 @@ class HCTTTrainingConfig:
             batch_size=int(sched["batch_size"]),
             learning_rate=float(sched["learning_rate"]),
             min_learning_rate=float(sched["min_learning_rate"]),
+            initial_learning_rate=(
+                float(sched["initial_learning_rate"])
+                if sched.get("initial_learning_rate") is not None
+                else None
+            ),
             weight_decay=float(sched["weight_decay"]),
             warmup_epochs=int(sched["warmup_epochs"]),
             grad_clip_norm=float(sched["grad_clip_norm"]),
@@ -584,9 +601,14 @@ class HCTTExperimentTrainer:
             lr=self.train_config.learning_rate,
             weight_decay=self.train_config.weight_decay,
         )
+        start_factor = (
+            float(self.train_config.initial_learning_rate) / float(self.train_config.learning_rate)
+            if self.train_config.initial_learning_rate is not None
+            else 0.1
+        )
         warmup = LinearLR(
             self.optimizer,
-            start_factor=0.1,
+            start_factor=start_factor,
             end_factor=1.0,
             total_iters=max(1, self.train_config.warmup_epochs),
         )
@@ -615,6 +637,9 @@ class HCTTExperimentTrainer:
         p = Path(rel_or_abs)
         return p if p.is_absolute() else (self.repo_root / p)
 
+    def _is_exp3b_config(self) -> bool:
+        return self.train_config.experiment_id == SCOPED_EXP3B_EXPERIMENT_ID
+
     def _is_exp3a_config(self) -> bool:
         norm_schema = str(
             (self.train_config.normalization_config or {}).get(
@@ -622,8 +647,11 @@ class HCTTExperimentTrainer:
             )
         )
         return (
-            self.train_config.experiment_id == SCOPED_EXP3A_EXPERIMENT_ID
-            or norm_schema == SCOPED_EXP3A_NORM_SCHEMA_VERSION
+            not self._is_exp3b_config()
+            and (
+                self.train_config.experiment_id == SCOPED_EXP3A_EXPERIMENT_ID
+                or norm_schema == SCOPED_EXP3A_NORM_SCHEMA_VERSION
+            )
         )
 
     def assert_training_authorized(
@@ -634,7 +662,7 @@ class HCTTExperimentTrainer:
         if self.train_config.objective_version == "v2":
             if TRAINING_PERMITTED != 0 or EXECUTION_AUTHORIZED != 0:
                 raise TrainingAuthorizationError(
-                    f"Experiment 2/3A (v2) cannot bypass scoped authorization via global flags "
+                    f"Experiment 2/3A/3B (v2) cannot bypass scoped authorization via global flags "
                     f"(TRAINING_PERMITTED={TRAINING_PERMITTED}, EXECUTION_AUTHORIZED={EXECUTION_AUTHORIZED})."
                 )
             norm_schema = str(
@@ -642,6 +670,31 @@ class HCTTExperimentTrainer:
                     "normalization_schema_version", SCOPED_V2_NORM_SCHEMA_VERSION
                 )
             )
+            if self._is_exp3b_config():
+                return verify_scoped_training_authorization_exp3b(
+                    auth_artifact_path,
+                    experiment_id=self.train_config.experiment_id,
+                    model_identifier=self.arch_config.model_identifier,
+                    resolved_runtime_config_sha256=self.config_sha256,
+                    parent_checkpoint_sha256=self.train_config.parent_checkpoint_sha256,
+                    train_split_sha256=self.train_config.expected_train_split_sha256,
+                    val_split_sha256=self.train_config.expected_val_split_sha256,
+                    epochs=self.train_config.epochs,
+                    batch_size=self.train_config.batch_size,
+                    seed=self.train_config.seed,
+                    objective_sha256=self.objective_sha256,
+                    output_dir=self.train_config.output_dir,
+                    checkpoint_dir=self.train_config.checkpoint_dir,
+                    entry_point=entry_point,
+                    candidate_config_sha256=self.train_config.candidate_config_sha256,
+                    objective_version=(
+                        self.objective_v2_config.objective_version
+                        if self.objective_v2_config is not None
+                        else SCOPED_EXP3A_OBJECTIVE_VERSION
+                    ),
+                    task_sampler_version=TASK_SAMPLER_VERSION,
+                    normalization_schema_version=norm_schema,
+                )
             if self._is_exp3a_config():
                 return verify_scoped_training_authorization_exp3a(
                     auth_artifact_path,
@@ -1728,9 +1781,9 @@ class HCTTExperimentTrainer:
                 consumed_art = json.loads(Path(auth_artifact_path).read_text(encoding="utf-8"))
                 consumed_at_utc = consumed_art.get("consumed_at_utc")
         else:
-            if self._is_exp3a_config() and initialize_from is None:
+            if (self._is_exp3a_config() or self._is_exp3b_config()) and initialize_from is None:
                 raise ContractViolationError(
-                    "Experiment 3A requires explicit frozen parent checkpoint initialization (--initialize-from); "
+                    "Experiment 3A/3B requires explicit frozen parent checkpoint initialization (--initialize-from); "
                     "random constructor initialization is forbidden."
                 )
             auth_meta = self.assert_training_authorized(
@@ -1785,6 +1838,7 @@ class HCTTExperimentTrainer:
                 train_batches = interleave_task_batches(
                     train_ds, batch_size=self.train_config.batch_size, seed=self.train_config.seed + epoch, shuffle=True
                 )
+            lr_used_this_epoch = float(self.optimizer.param_groups[0]["lr"])
             train_loss_sum = 0.0
             for batch in train_batches:
                 mi, st = split_batch_inputs_and_targets(batch)
@@ -1804,6 +1858,7 @@ class HCTTExperimentTrainer:
                 train_loss_sum += float(loss_total.item())
 
             self.scheduler.step()
+            lr_for_next_epoch = float(self.optimizer.param_groups[0]["lr"])
             train_loss_avg = train_loss_sum / max(1, len(train_batches))
 
             self.model.eval()
@@ -1825,7 +1880,15 @@ class HCTTExperimentTrainer:
             self.history.append(
                 {
                     "epoch": epoch + 1,
-                    "lr": float(self.optimizer.param_groups[0]["lr"]),
+                    "lr": lr_used_this_epoch,
+                    "lr_used_this_epoch": lr_used_this_epoch,
+                    "lr_for_next_epoch": lr_for_next_epoch,
+                    "optimizer_type": "AdamW",
+                    "weight_decay": float(self.train_config.weight_decay),
+                    "num_param_groups": len(self.optimizer.param_groups),
+                    "optimizer_state_reused": bool(resume_from is not None),
+                    "scheduler_type": type(self.scheduler).__name__,
+                    "config_sha256": self.config_sha256,
                     "train_loss": train_loss_avg,
                     "val_loss": val_loss_avg,
                 }
@@ -1860,6 +1923,23 @@ class HCTTExperimentTrainer:
             "resume_provenance": self.resume_provenance,
             "fingerprints": fingerprints,
             "last_checkpoint_path": str(last_ckpt_path),
+            "optimizer_and_scheduler_summary": {
+                "optimizer_type": "AdamW",
+                "num_param_groups": len(self.optimizer.param_groups),
+                "weight_decay": float(self.train_config.weight_decay),
+                "initial_learning_rate": (
+                    float(self.train_config.initial_learning_rate)
+                    if self.train_config.initial_learning_rate is not None
+                    else float(self.train_config.learning_rate) * 0.1
+                ),
+                "peak_learning_rate": float(self.train_config.learning_rate),
+                "min_learning_rate": float(self.train_config.min_learning_rate),
+                "warmup_epochs": int(self.train_config.warmup_epochs),
+                "scheduler_type": type(self.scheduler).__name__,
+                "optimizer_state_reused": bool(resume_from is not None),
+                "scheduler_state": self.scheduler.state_dict(),
+                "config_sha256": self.config_sha256,
+            },
             "history": self.history,
             **best_eval,
         }

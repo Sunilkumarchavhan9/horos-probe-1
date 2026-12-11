@@ -53,6 +53,11 @@ SCOPED_EXP3A_NORM_SCHEMA_VERSION = "hctt256_train_only_norm_v1.4_unit_invariant_
 SCOPED_EXP3A_OUTPUT_DIR = "Research-002/experiments/hctt256_third_training/runs/exp3a_v2"
 SCOPED_EXP3A_CHECKPOINT_DIR = "Research-002/experiments/hctt256_third_training/checkpoints/exp3a_v2"
 
+SCOPED_EXP3B_AUTHORIZATION_ID = "AUTH-HCTT256-STAGE3-EXP3B-CONSERVATIVE-LR-01"
+SCOPED_EXP3B_EXPERIMENT_ID = "hctt256_stage3_exp3b_conservative_lr_v1"
+SCOPED_EXP3B_OUTPUT_DIR = "Research-002/experiments/hctt256_fourth_training/runs/exp3b_v1"
+SCOPED_EXP3B_CHECKPOINT_DIR = "Research-002/experiments/hctt256_fourth_training/checkpoints/exp3b_v1"
+
 PENDING_STATUS = "PENDING_HUMAN_APPROVAL"
 APPROVED_STATUS = "APPROVED"
 
@@ -458,6 +463,135 @@ def verify_scoped_training_authorization_exp3a(
         objective_sha256=objective_sha256,
         output_dir=SCOPED_EXP3A_OUTPUT_DIR,
         checkpoint_dir=SCOPED_EXP3A_CHECKPOINT_DIR,
+        entry_point=entry_point,
+        candidate_config_sha256=candidate_config_sha256,
+        objective_version=objective_version,
+        task_sampler_version=task_sampler_version,
+        normalization_schema_version=SCOPED_EXP3A_NORM_SCHEMA_VERSION,
+        now_utc=now_utc,
+    )
+
+
+def generate_pending_authorization_exp3b(
+    *,
+    candidate_config_sha256: str,
+    resolved_runtime_config_sha256: str,
+    objective_v2_sha256: str,
+    parent_checkpoint_sha256: str = SCOPED_V2_PARENT_CKPT_SHA256,
+    train_split_sha256: str = SCOPED_V2_TRAIN_SPLIT_SHA256,
+    val_split_sha256: str = SCOPED_V2_VAL_SPLIT_SHA256,
+    output_dir: str = SCOPED_EXP3B_OUTPUT_DIR,
+    checkpoint_dir: str = SCOPED_EXP3B_CHECKPOINT_DIR,
+    permitted_entry_point: str = SCOPED_V2_ENTRY_POINT,
+    created_at_utc: Optional[datetime] = None,
+    expires_days: int = 7,
+    output_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Generates a new unapproved (`PENDING_HUMAN_APPROVAL`) Experiment 3B authorization artifact."""
+    for fname, fval in (
+        ("candidate_config_sha256", candidate_config_sha256),
+        ("resolved_runtime_config_sha256", resolved_runtime_config_sha256),
+        ("objective_v2_sha256", objective_v2_sha256),
+        ("parent_checkpoint_sha256", parent_checkpoint_sha256),
+        ("train_split_sha256", train_split_sha256),
+        ("val_split_sha256", val_split_sha256),
+    ):
+        if not _is_valid_sha256_hex(fval):
+            raise TrainingAuthorizationError(f"Exp 3B authorization generator requires valid 64-hex {fname}.")
+    if expires_days < 1:
+        raise TrainingAuthorizationError("expires_days must be >= 1.")
+
+    from datetime import timedelta
+
+    now = (created_at_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    expires = now + timedelta(days=int(expires_days))
+    artifact: Dict[str, Any] = {
+        "authorization_id": SCOPED_EXP3B_AUTHORIZATION_ID,
+        "experiment_id": SCOPED_EXP3B_EXPERIMENT_ID,
+        "model_identifier": SCOPED_V2_MODEL_IDENTIFIER,
+        "candidate_config_sha256": candidate_config_sha256,
+        "resolved_runtime_config_sha256": resolved_runtime_config_sha256,
+        "parent_checkpoint_sha256": parent_checkpoint_sha256,
+        "train_split_sha256": train_split_sha256,
+        "val_split_sha256": val_split_sha256,
+        "max_epochs": SCOPED_V2_MAX_EPOCHS,
+        "batch_size": SCOPED_V2_BATCH_SIZE,
+        "seed": SCOPED_V2_SEED,
+        "objective_version": SCOPED_EXP3A_OBJECTIVE_VERSION,
+        "objective_v2_sha256": objective_v2_sha256,
+        "task_sampler_version": SCOPED_V2_SAMPLER_VERSION,
+        "normalization_schema_version": SCOPED_EXP3A_NORM_SCHEMA_VERSION,
+        "output_dir": output_dir.replace("\\", "/"),
+        "checkpoint_dir": checkpoint_dir.replace("\\", "/"),
+        "permitted_entry_point": permitted_entry_point.replace("\\", "/"),
+        "approval_status": PENDING_STATUS,
+        "approver_identity": None,
+        "created_at_utc": now.isoformat().replace("+00:00", "Z"),
+        "expires_at_utc": expires.isoformat().replace("+00:00", "Z"),
+        "single_run_only": True,
+        "consumed": False,
+        "consumed_at_utc": None,
+    }
+    artifact["spec_sha256"] = compute_v2_spec_sha256(artifact)
+    artifact["integrity_sha256"] = compute_v2_integrity_sha256(artifact)
+    if output_path is not None:
+        out_p = Path(output_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+    return artifact
+
+
+def verify_scoped_training_authorization_exp3b(
+    auth_artifact_path: Optional[Path | str],
+    *,
+    experiment_id: str,
+    model_identifier: str,
+    resolved_runtime_config_sha256: str,
+    parent_checkpoint_sha256: Optional[str],
+    train_split_sha256: str,
+    val_split_sha256: str,
+    epochs: int,
+    batch_size: int,
+    seed: int,
+    objective_sha256: str,
+    output_dir: str,
+    checkpoint_dir: str,
+    entry_point: Optional[str],
+    candidate_config_sha256: Optional[str],
+    objective_version: str = SCOPED_EXP3A_OBJECTIVE_VERSION,
+    task_sampler_version: str = SCOPED_V2_SAMPLER_VERSION,
+    normalization_schema_version: str = SCOPED_EXP3A_NORM_SCHEMA_VERSION,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Verifies Experiment 3B scoped offline training authorization artifact (fail-closed)."""
+    if experiment_id != SCOPED_EXP3B_EXPERIMENT_ID:
+        raise TrainingAuthorizationError(
+            f"Experiment 3B verifier rejected unexpected experiment_id={experiment_id!r}."
+        )
+    if normalization_schema_version != SCOPED_EXP3A_NORM_SCHEMA_VERSION:
+        raise TrainingAuthorizationError(
+            f"Experiment 3B verifier rejected unexpected normalization_schema_version={normalization_schema_version!r}."
+        )
+    if output_dir.replace("\\", "/") != SCOPED_EXP3B_OUTPUT_DIR or checkpoint_dir.replace("\\", "/") != SCOPED_EXP3B_CHECKPOINT_DIR:
+        raise TrainingAuthorizationError("Experiment 3B verifier rejected non-isolated output/checkpoint directory.")
+    if batch_size != SCOPED_V2_BATCH_SIZE or seed != SCOPED_V2_SEED or epochs > SCOPED_V2_MAX_EPOCHS:
+        raise TrainingAuthorizationError("Experiment 3B verifier rejected schedule mismatch.")
+    return _verify_scoped_fresh_authorization_impl(
+        auth_artifact_path,
+        expected_authorization_id=SCOPED_EXP3B_AUTHORIZATION_ID,
+        label="Experiment 3B",
+        experiment_id=SCOPED_EXP3B_EXPERIMENT_ID,
+        model_identifier=model_identifier,
+        resolved_runtime_config_sha256=resolved_runtime_config_sha256,
+        parent_checkpoint_sha256=parent_checkpoint_sha256,
+        train_split_sha256=train_split_sha256,
+        val_split_sha256=val_split_sha256,
+        epochs=epochs,
+        batch_size=batch_size,
+        seed=seed,
+        objective_sha256=objective_sha256,
+        output_dir=SCOPED_EXP3B_OUTPUT_DIR,
+        checkpoint_dir=SCOPED_EXP3B_CHECKPOINT_DIR,
         entry_point=entry_point,
         candidate_config_sha256=candidate_config_sha256,
         objective_version=objective_version,

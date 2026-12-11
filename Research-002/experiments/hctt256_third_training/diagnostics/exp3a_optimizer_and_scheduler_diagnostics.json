@@ -1,0 +1,138 @@
+{
+  "phase1_integrity": {
+    "v1_parent_sha256": "66abf7558a2f48039696393ba58aa302bcde1f35fa1dcdce016f723d71c91221",
+    "best_pt_sha256": "59f3b5a644dd385179d1dec4b7c00b29d3cc062e1cd0a0a263a75040a7c9d278",
+    "last_pt_sha256": "a155d61810271db4c82202f203714e9d0fa6f4c060ac7a9e877de6d5aac240fb",
+    "best_pt_epoch": 1,
+    "best_pt_global_step": 658,
+    "best_pt_val_loss": 0.9496700796003961,
+    "best_pt_best_val_loss": 0.9496700796003961,
+    "best_pt_best_epoch": 1,
+    "best_pt_epochs_no_improve": 0,
+    "last_pt_epoch": 9,
+    "last_pt_global_step": 5922,
+    "last_pt_val_loss": 1.2896452257409692,
+    "last_pt_best_val_loss": 0.9496700796003961,
+    "last_pt_best_epoch": 1,
+    "last_pt_epochs_no_improve": 8,
+    "config_sha256_match": true,
+    "objective_sha256_match": true,
+    "auth_consumed": true,
+    "auth_consumed_at_utc": "2026-12-10T12:52:56.821297Z"
+  },
+  "optimizer_config": {
+    "type": "AdamW",
+    "num_param_groups": 1,
+    "param_group_0": {
+      "lr": 0.0002815870464083723,
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "eps": 1e-08,
+      "weight_decay": 0.01,
+      "amsgrad": false,
+      "maximize": false,
+      "foreach": null,
+      "capturable": false,
+      "differentiable": false,
+      "fused": null,
+      "decoupled_weight_decay": true,
+      "initial_lr": 0.0003
+    },
+    "num_params_in_group_0": 151,
+    "adamw_steps_at_best_pt": 658,
+    "adamw_steps_at_last_pt": 5922,
+    "steps_per_epoch": 658,
+    "parent_optimizer_reused": false,
+    "note": "initialize_from_parent_checkpoint loads model_state_dict only; AdamW exp_avg and exp_avg_sq start at zero."
+  },
+  "scheduler_config": {
+    "type": "SequentialLR([LinearLR(start_factor=0.1, end_factor=1.0, total_iters=3), CosineAnnealingLR(T_max=37, eta_min=1e-5)], milestones=[3])",
+    "stepping_granularity": "per_epoch (called after all 658 training batches, before validation and history logging)",
+    "lr_logging_finding": "report.history[k]['lr'] records optimizer.param_groups[0]['lr'] AFTER scheduler.step(), which is the LR applied in epoch k+1 rather than epoch k.",
+    "best_pt_scheduler_last_epoch": 1,
+    "last_pt_scheduler_last_epoch": 9
+  },
+  "epoch_lr_vs_loss": [
+    {
+      "epoch": 1,
+      "actual_lr_used_during_epoch": 2.9999999999999997e-05,
+      "recorded_post_epoch_lr_in_report": 0.00011999999999999998,
+      "simulated_post_epoch_lr_matches_report": true,
+      "train_loss": 1.3871475183447444,
+      "val_loss": 0.9496700796003961
+    },
+    {
+      "epoch": 2,
+      "actual_lr_used_during_epoch": 0.00011999999999999998,
+      "recorded_post_epoch_lr_in_report": 0.00020999999999999995,
+      "simulated_post_epoch_lr_matches_report": true,
+      "train_loss": 1.511435045433262,
+      "val_loss": 1.3586363067343548
+    },
+    {
+      "epoch": 3,
+      "actual_lr_used_during_epoch": 0.00020999999999999995,
+      "recorded_post_epoch_lr_in_report": 0.0003,
+      "simulated_post_epoch_lr_matches_report": true,
+      "train_loss": 1.9612691194996645,
+      "val_loss": 1.6091267138578091
+    },
+    {
+      "epoch": 4,
+      "actual_lr_used_during_epoch": 0.0003,
+      "recorded_post_epoch_lr_in_report": 0.0002994776358386663,
+      "simulated_post_epoch_lr_matches_report": true,
+      "train_loss": 2.2448889737252404,
+      "val_loss": 1.768158877999345
+    },
+    {
+      "epoch": 5,
+      "actual_lr_used_during_epoch": 0.0002994776358386663,
+      "recorded_post_epoch_lr_in_report": 0.0002979143070004177,
+      "simulated_post_epoch_lr_matches_report": true,
+      "train_loss": 2.1174203590589,
+      "val_loss": 1.6490100213986691
+    },
+    {
+      "epoch": 6,
+      "actual_lr_used_during_epoch": 0.0002979143070004177,
+      "recorded_post_epoch_lr_in_report": 0.0002953212773053573,
+      "simulated_post_epoch_lr_matches_report": true,
+      "train_loss": 2.126842437725299,
+      "val_loss": 1.2512880614722925
+    },
+    {
+      "epoch": 7,
+      "actual_lr_used_during_epoch": 0.0002953212773053573,
+      "recorded_post_epoch_lr_in_report": 0.0002917172295918572,
+      "simulated_post_epoch_lr_matches_report": true,
+      "train_loss": 1.7342032877145206,
+      "val_loss": 1.1615464342168615
+    },
+    {
+      "epoch": 8,
+      "actual_lr_used_during_epoch": 0.0002917172295918572,
+      "recorded_post_epoch_lr_in_report": 0.0002871281311062797,
+      "simulated_post_epoch_lr_matches_report": true,
+      "train_loss": 1.5736113393107447,
+      "val_loss": 1.435264753443012
+    },
+    {
+      "epoch": 9,
+      "actual_lr_used_during_epoch": 0.0002871281311062797,
+      "recorded_post_epoch_lr_in_report": 0.0002815870464083723,
+      "simulated_post_epoch_lr_matches_report": true,
+      "train_loss": 1.7798815123442457,
+      "val_loss": 1.2896452257409692
+    }
+  ],
+  "early_stopping_verification": {
+    "patience": 8,
+    "best_epoch": 1,
+    "stopped_at_epoch": 9,
+    "epochs_no_improve_at_stop": 8,
+    "best_ckpt_restored_for_final_eval": true
+  }
+}

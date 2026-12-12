@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import asdict, dataclass
 import importlib
 import importlib.metadata
@@ -24,8 +25,8 @@ MIN_GLIBC_VERSION = (2, 35)
 MIN_NVIDIA_DRIVER = (580, 65, 6)
 MIN_GPU_VRAM_MIB = 16384
 RECOMMENDED_GPU_VRAM_MIB = 24576
-MIN_SYSTEM_RAM_GB = 32.0
-MIN_DISK_FREE_GB = 50.0
+MIN_SYSTEM_RAM_GIB = 32.0
+MIN_DISK_FREE_GIB = 50.0
 PINNED_ISAACSIM_VERSION = "5.1.0"
 PINNED_ISAACLAB_PREFIX = "2.3."
 PINNED_ISAACLAB_COMMIT = "37ddf626871758333d6ed89cf64ad702aef127d0"
@@ -37,16 +38,17 @@ class HostSystemSnapshot:
     machine: str
     python_version: str
     cpu_cores: int
-    disk_free_gb: float
+    disk_free_gib: float
     distro_id: Optional[str] = None
     distro_version: Optional[str] = None
     glibc_version: Optional[str] = None
     nvidia_driver_version: Optional[str] = None
-    system_ram_gb: Optional[float] = None
+    system_ram_gib: Optional[float] = None
     gpu_name: Optional[str] = None
     gpu_vram_mib: Optional[int] = None
     isaacsim_version: Optional[str] = None
     isaaclab_version: Optional[str] = None
+    isaaclab_repo_path: Optional[str] = None
     isaaclab_git_commit: Optional[str] = None
 
 
@@ -69,13 +71,14 @@ def _read_linux_os_release() -> Tuple[Optional[str], Optional[str]]:
     return vals.get("ID"), vals.get("VERSION_ID")
 
 
-def _read_system_ram_gb() -> Optional[float]:
+def _read_system_ram_gib() -> Optional[float]:
     meminfo = Path("/proc/meminfo")
     if meminfo.exists():
         for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
             if line.startswith("MemTotal:"):
-                kb = int(line.split()[1])
-                return round(kb / (1024.0 * 1024.0), 2)
+                # /proc/meminfo reports MemTotal in KiB (1024 bytes); convert to GiB (1024^3 bytes).
+                kib = int(line.split()[1])
+                return round(kib / (1024.0 * 1024.0), 4)
     return None
 
 
@@ -88,6 +91,25 @@ def _read_nvidia_driver_version() -> Optional[str]:
             timeout=5,
         ).strip()
         return out.splitlines()[0].strip() if out else None
+    except Exception:
+        return None
+
+
+def _read_isaaclab_git_commit(repo_path: Optional[Path | str]) -> Optional[str]:
+    """Reads the actual checked-out Git HEAD commit directly from `repo_path`."""
+    if repo_path is None:
+        return None
+    rp = Path(repo_path)
+    if not rp.is_dir():
+        return None
+    try:
+        sha = subprocess.check_output(
+            ["git", "-C", str(rp), "rev-parse", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+        return sha if len(sha) == 40 else None
     except Exception:
         return None
 
@@ -110,7 +132,7 @@ def _read_pkg_version(dist_names: Tuple[str, ...], mod_names: Tuple[str, ...]) -
     return None
 
 
-def collect_host_snapshot() -> HostSystemSnapshot:
+def collect_host_snapshot(isaaclab_repo_path: Optional[Path | str] = None) -> HostSystemSnapshot:
     os_name = platform.system()
     distro_id, distro_version = _read_linux_os_release() if os_name == "Linux" else (None, None)
     libc_name, libc_ver = platform.libc_ver()
@@ -127,29 +149,35 @@ def collect_host_snapshot() -> HostSystemSnapshot:
     except Exception:
         pass
 
+    repo_resolved = Path(isaaclab_repo_path) if isaaclab_repo_path is not None else (Path.home() / "IsaacLab")
     du = shutil.disk_usage(os.getcwd())
     return HostSystemSnapshot(
         os_name=os_name,
         machine=platform.machine(),
         python_version=platform.python_version(),
         cpu_cores=int(os.cpu_count() or 1),
-        disk_free_gb=round(du.free / (1024**3), 2),
+        disk_free_gib=round(du.free / (1024**3), 2),
         distro_id=distro_id,
         distro_version=distro_version,
         glibc_version=glibc_version,
         nvidia_driver_version=_read_nvidia_driver_version(),
-        system_ram_gb=_read_system_ram_gb(),
+        system_ram_gib=_read_system_ram_gib(),
         gpu_name=gpu_name,
         gpu_vram_mib=gpu_vram_mib,
         isaacsim_version=_read_pkg_version(("isaacsim",), ("isaacsim",)),
         isaaclab_version=_read_pkg_version(("isaaclab",), ("isaaclab", "omni.isaac.lab")),
-        isaaclab_git_commit=os.environ.get("ISAACLAB_GIT_COMMIT"),
+        isaaclab_repo_path=str(repo_resolved),
+        isaaclab_git_commit=_read_isaaclab_git_commit(repo_resolved),
     )
 
 
-def evaluate_runtime_compatibility(snapshot: Optional[HostSystemSnapshot] = None) -> Dict[str, Any]:
+def evaluate_runtime_compatibility(
+    snapshot: Optional[HostSystemSnapshot] = None,
+    *,
+    isaaclab_repo_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
     """Fail-closed evaluation of all Isaac Sim 5.1.0 / Isaac Lab v2.3.2 host requirements."""
-    snap = snapshot or collect_host_snapshot()
+    snap = snapshot or collect_host_snapshot(isaaclab_repo_path=isaaclab_repo_path)
     blockers: List[str] = []
     warnings: List[str] = []
 
@@ -190,13 +218,13 @@ def evaluate_runtime_compatibility(snapshot: Optional[HostSystemSnapshot] = None
             f"GPU VRAM {snap.gpu_vram_mib} MiB meets 16 GiB minimum but is below 24 GiB dual-RGB-D target."
         )
 
-    if snap.system_ram_gb is None:
-        blockers.append(f"System RAM is missing/unverified (requires >= {MIN_SYSTEM_RAM_GB} GB).")
-    elif snap.system_ram_gb < MIN_SYSTEM_RAM_GB:
-        blockers.append(f"System RAM {snap.system_ram_gb} GB < minimum {MIN_SYSTEM_RAM_GB} GB.")
+    if snap.system_ram_gib is None:
+        blockers.append(f"System RAM is missing/unverified (requires >= {MIN_SYSTEM_RAM_GIB} GiB).")
+    elif snap.system_ram_gib < MIN_SYSTEM_RAM_GIB:
+        blockers.append(f"System RAM {snap.system_ram_gib} GiB < minimum {MIN_SYSTEM_RAM_GIB} GiB.")
 
-    if snap.disk_free_gb < MIN_DISK_FREE_GB:
-        blockers.append(f"Free disk {snap.disk_free_gb} GB < minimum {MIN_DISK_FREE_GB} GB.")
+    if snap.disk_free_gib < MIN_DISK_FREE_GIB:
+        blockers.append(f"Free disk {snap.disk_free_gib} GiB < minimum {MIN_DISK_FREE_GIB} GiB.")
 
     if snap.isaacsim_version != PINNED_ISAACSIM_VERSION:
         blockers.append(
@@ -214,7 +242,8 @@ def evaluate_runtime_compatibility(snapshot: Optional[HostSystemSnapshot] = None
 
     if snap.isaaclab_git_commit != PINNED_ISAACLAB_COMMIT:
         blockers.append(
-            f"isaaclab_git_commit {snap.isaaclab_git_commit!r} != pinned {PINNED_ISAACLAB_COMMIT!r}."
+            f"isaaclab_git_commit {snap.isaaclab_git_commit!r} (at {snap.isaaclab_repo_path!r}) "
+            f"!= pinned {PINNED_ISAACLAB_COMMIT!r}."
         )
 
     return {
@@ -226,5 +255,13 @@ def evaluate_runtime_compatibility(snapshot: Optional[HostSystemSnapshot] = None
     }
 
 
+def main() -> int:
+    parser = argparse.ArgumentParser(description="HOROS PROBE-1 Isaac Lab Runtime Preflight")
+    parser.add_argument("--isaaclab-repo", type=Path, default=None, help="Path to local IsaacLab git clone")
+    args = parser.parse_args()
+    print(json.dumps(evaluate_runtime_compatibility(isaaclab_repo_path=args.isaaclab_repo), indent=2))
+    return 0
+
+
 if __name__ == "__main__":
-    print(json.dumps(evaluate_runtime_compatibility(), indent=2))
+    raise SystemExit(main())

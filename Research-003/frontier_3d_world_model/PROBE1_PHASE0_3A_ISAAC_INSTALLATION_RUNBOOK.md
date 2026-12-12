@@ -36,9 +36,8 @@ git checkout 37ddf626871758333d6ed89cf64ad702aef127d0
 
 ```bash
 pip install numpy h5py pytest
-export ISAACLAB_GIT_COMMIT=37ddf626871758333d6ed89cf64ad702aef127d0
 cd /path/to/horos-probe-1
-PYTHONPATH=Research-003/src python -m probe1_3d.runtime_preflight
+PYTHONPATH=Research-003/src python -m probe1_3d.runtime_preflight --isaaclab-repo ~/IsaacLab
 PYTHONPATH=Research-003/src pytest Research-003/tests -v
 ```
 `runtime_preflight` must report `"status": "READY_FOR_SMOKE_TEST"` before any smoke test is executed.

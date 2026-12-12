@@ -248,8 +248,22 @@ def build_isaac_lab_scene_descriptor(
     }
 
 
+def _require_finite_float(mapping: Dict[str, Any], key: str, *, context: str) -> float:
+    import math
+
+    if key not in mapping:
+        raise ValueError(f"{context} missing required field {key!r}.")
+    try:
+        val = float(mapping[key])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{context}.{key} must be numeric, got {mapping[key]!r}.") from exc
+    if not math.isfinite(val):
+        raise ValueError(f"{context}.{key} must be finite (no NaN/Inf), got {val!r}.")
+    return val
+
+
 def validate_static_scene_descriptor(desc: Dict[str, Any]) -> Dict[str, Any]:
-    """Validates all required static Isaac Lab scene components, physical ranges, and matrices."""
+    """Validates all required static Isaac Lab scene components, physical ranges, SO(3), and finiteness."""
     required_keys = (
         "isaac_lab_version",
         "isaac_sim_version",
@@ -269,32 +283,33 @@ def validate_static_scene_descriptor(desc: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("Robot articulation must have 7 DoF.")
 
     peg = desc["peg_rigid_body"]
-    if (
-        float(peg.get("mass_kg", 0.0)) <= 0.0
-        or float(peg.get("length_m", 0.0)) <= 0.0
-        or float(peg.get("diameter_m", 0.0)) <= 0.0
-    ):
-        raise ValueError("Peg rigid body mass_kg, length_m, and diameter_m must be positive.")
+    peg_mass = _require_finite_float(peg, "mass_kg", context="peg_rigid_body")
+    peg_len = _require_finite_float(peg, "length_m", context="peg_rigid_body")
+    peg_diam = _require_finite_float(peg, "diameter_m", context="peg_rigid_body")
+    peg_rad = _require_finite_float(peg, "radius_m", context="peg_rigid_body")
+    if peg_mass <= 0.0 or peg_len <= 0.0 or peg_diam <= 0.0 or peg_rad <= 0.0:
+        raise ValueError("Peg rigid body mass_kg, length_m, diameter_m, and radius_m must be positive.")
+    if abs(peg_rad - (peg_diam * 0.5)) > 1e-9:
+        raise ValueError(f"Peg radius_m ({peg_rad}) != diameter_m / 2 ({peg_diam * 0.5}).")
 
     hole = desc["hole_fixture"]
-    if (
-        float(hole.get("clearance_mm", 0.0)) <= 0.0
-        or float(hole.get("hole_depth_m", 0.0)) <= 0.0
-        or float(hole.get("inner_radius_m", 0.0)) <= 0.0
-    ):
+    clearance = _require_finite_float(hole, "clearance_mm", context="hole_fixture")
+    hole_depth = _require_finite_float(hole, "hole_depth_m", context="hole_fixture")
+    inner_rad = _require_finite_float(hole, "inner_radius_m", context="hole_fixture")
+    if clearance <= 0.0 or hole_depth <= 0.0 or inner_rad <= 0.0:
         raise ValueError("Hole fixture clearance_mm, hole_depth_m, and inner_radius_m must be positive.")
 
     mat = desc["physics_material"]
-    sf = float(mat.get("static_friction", -1.0))
-    df = float(mat.get("dynamic_friction", -1.0))
-    rest = float(mat.get("restitution", -1.0))
-    c_off = float(mat.get("contact_offset_m", -1.0))
-    r_off = float(mat.get("rest_offset_m", -1.0))
+    sf = _require_finite_float(mat, "static_friction", context="physics_material")
+    df = _require_finite_float(mat, "dynamic_friction", context="physics_material")
+    rest = _require_finite_float(mat, "restitution", context="physics_material")
+    c_off = _require_finite_float(mat, "contact_offset_m", context="physics_material")
+    r_off = _require_finite_float(mat, "rest_offset_m", context="physics_material")
     if not (0.0 <= sf <= 5.0 and 0.0 <= df <= 5.0 and df <= sf):
         raise ValueError(f"Invalid friction coefficients: static={sf}, dynamic={df}.")
     if not (0.0 <= rest <= 1.0):
         raise ValueError(f"Invalid restitution {rest}; expected [0.0, 1.0].")
-    if c_off <= 0.0 or r_off < 0.0:
+    if c_off <= 0.0 or r_off < 0.0 or r_off >= c_off:
         raise ValueError(f"Invalid contact/rest offsets: contact={c_off}, rest={r_off}.")
 
     for cam_name in ("wrist_rgbd", "workspace_rgbd"):
@@ -304,19 +319,39 @@ def validate_static_scene_descriptor(desc: Dict[str, Any]) -> Dict[str, Any]:
         res = cam.get("resolution", [])
         if len(res) != 2 or int(res[0]) <= 0 or int(res[1]) <= 0:
             raise ValueError(f"Invalid camera resolution on {cam_name!r}: {res}.")
+        min_d = _require_finite_float(cam, "min_depth_m", context=f"cameras.{cam_name}")
+        max_d = _require_finite_float(cam, "max_depth_m", context=f"cameras.{cam_name}")
+        if min_d <= 0.0 or max_d <= min_d:
+            raise ValueError(f"Invalid depth range on {cam_name!r}: [{min_d}, {max_d}].")
         k_mat = np.asarray(cam["intrinsics"], dtype=np.float64)
         t_mat = np.asarray(cam["extrinsics"], dtype=np.float64)
-        if k_mat.shape != (3, 3) or not np.all(np.isfinite(k_mat)) or k_mat[0, 0] <= 0 or k_mat[1, 1] <= 0:
+        if (
+            k_mat.shape != (3, 3)
+            or not np.all(np.isfinite(k_mat))
+            or k_mat[0, 0] <= 0
+            or k_mat[1, 1] <= 0
+            or k_mat[0, 2] < 0
+            or k_mat[1, 2] < 0
+        ):
             raise ValueError(f"Invalid intrinsics matrix on {cam_name!r}.")
         if t_mat.shape != (4, 4) or not np.all(np.isfinite(t_mat)):
             raise ValueError(f"Invalid extrinsics matrix on {cam_name!r}.")
         if not np.allclose(t_mat[3, :], [0.0, 0.0, 0.0, 1.0], atol=1e-6):
             raise ValueError(f"Extrinsics bottom row must be [0,0,0,1] on {cam_name!r}.")
-        if abs(float(np.linalg.det(t_mat[:3, :3])) - 1.0) > 1e-3:
-            raise ValueError(f"Extrinsics rotation must be SO(3) (det=1) on {cam_name!r}.")
+        rot = t_mat[:3, :3]
+        if not np.allclose(rot.T @ rot, np.eye(3), atol=1e-5):
+            raise ValueError(f"Extrinsics rotation is not orthogonal (R.T @ R != I) on {cam_name!r}.")
+        if abs(float(np.linalg.det(rot)) - 1.0) > 1e-5:
+            raise ValueError(f"Extrinsics rotation must have det(R) == +1 (no reflections) on {cam_name!r}.")
 
-    if desc["wrench_interface"].get("num_axes") != 6:
+    wrench = desc["wrench_interface"]
+    if wrench.get("frame") not in ("panda_link8", "peg_link"):
+        raise ValueError(f"Invalid wrench_interface frame: {wrench.get('frame')!r}.")
+    if wrench.get("num_axes") != 6:
         raise ValueError("Wrench interface must have num_axes == 6.")
+    if list(wrench.get("units", [])) != ["N", "N", "N", "N*m", "N*m", "N*m"]:
+        raise ValueError(f"Invalid wrench_interface units: {wrench.get('units')!r}.")
+
     if tuple(desc["tactile_sensor"].get("taxel_grid_shape", ())) != (8, 8):
         raise ValueError("Expected (8, 8) tactile grid shape.")
     return {"static_scene_valid": True, "live_physics_validated": False}

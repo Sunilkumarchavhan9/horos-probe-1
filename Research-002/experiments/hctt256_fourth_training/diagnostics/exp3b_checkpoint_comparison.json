@@ -1,0 +1,140 @@
+{
+  "baseline_v1": "v1_best",
+  "baseline_exp3a": "exp3a_best",
+  "candidate": "exp3b_best",
+  "candidate_last": "exp3b_last",
+  "comparisons": {
+    "exp3b_best_vs_v1_best": {
+      "compliant_prelift": {
+        "state_mse_pct_improvement": {
+          "H_1": -96.25,
+          "H_3": -63.96,
+          "H_5": -33.76,
+          "H_10": -24.53,
+          "H_20": -60.81
+        },
+        "wrench_mse_pct_improvement": {
+          "H_1": 21.56,
+          "H_3": -8.33,
+          "H_5": -10.74,
+          "H_10": -2.32,
+          "H_20": -6.03
+        },
+        "contact_macro_f1_present_delta": 0.0013,
+        "sliding_f1_delta": 0.0047,
+        "impact_f1_delta": 0.0,
+        "friction_r2_delta": 0.0807,
+        "ood_auroc_delta": 0.0429
+      },
+      "peg_in_hole": {
+        "state_mse_pct_improvement": {
+          "H_1": 2.17,
+          "H_3": -10.74,
+          "H_5": -0.44,
+          "H_10": 5.12,
+          "H_20": -7.15
+        },
+        "wrench_mse_pct_improvement": {
+          "H_1": 32.13,
+          "H_3": -14.24,
+          "H_5": -1.72,
+          "H_10": 20.29,
+          "H_20": 5.62
+        },
+        "contact_macro_f1_present_delta": 0.0218,
+        "sliding_f1_delta": -0.2103,
+        "impact_f1_delta": 0.1916,
+        "friction_r2_delta": 0.0981,
+        "ood_auroc_delta": 0.1006
+      }
+    },
+    "exp3b_best_vs_exp3a_best": {
+      "compliant_prelift": {
+        "state_mse_pct_improvement": {
+          "H_1": 19.54,
+          "H_3": 84.32,
+          "H_5": 79.18,
+          "H_10": 76.05,
+          "H_20": 15.88
+        },
+        "wrench_mse_pct_improvement": {
+          "H_1": 65.94,
+          "H_3": 43.09,
+          "H_5": 28.94,
+          "H_10": 21.13,
+          "H_20": 32.85
+        },
+        "contact_macro_f1_present_delta": 0.0204,
+        "sliding_f1_delta": 0.0029,
+        "impact_f1_delta": 0.0769,
+        "friction_r2_delta": 0.1076,
+        "ood_auroc_delta": -0.0055
+      },
+      "peg_in_hole": {
+        "state_mse_pct_improvement": {
+          "H_1": 10.98,
+          "H_3": 11.29,
+          "H_5": 20.45,
+          "H_10": 25.86,
+          "H_20": -10.49
+        },
+        "wrench_mse_pct_improvement": {
+          "H_1": 31.73,
+          "H_3": 22.87,
+          "H_5": 35.05,
+          "H_10": 43.13,
+          "H_20": 5.98
+        },
+        "contact_macro_f1_present_delta": 0.0718,
+        "sliding_f1_delta": 0.0875,
+        "impact_f1_delta": 0.1982,
+        "friction_r2_delta": 0.1353,
+        "ood_auroc_delta": -0.0353
+      }
+    },
+    "exp3b_last_vs_exp3b_best": {
+      "compliant_prelift": {
+        "state_mse_pct_improvement": {
+          "H_1": 1.74,
+          "H_3": 6.28,
+          "H_5": 4.65,
+          "H_10": 3.78,
+          "H_20": 11.95
+        },
+        "wrench_mse_pct_improvement": {
+          "H_1": 2.45,
+          "H_3": 1.88,
+          "H_5": 0.86,
+          "H_10": 0.52,
+          "H_20": 1.16
+        },
+        "contact_macro_f1_present_delta": -0.0001,
+        "sliding_f1_delta": 0.0,
+        "impact_f1_delta": 0.0,
+        "friction_r2_delta": -0.001,
+        "ood_auroc_delta": -0.0012
+      },
+      "peg_in_hole": {
+        "state_mse_pct_improvement": {
+          "H_1": -5.36,
+          "H_3": -3.25,
+          "H_5": -7.21,
+          "H_10": -12.78,
+          "H_20": 0.65
+        },
+        "wrench_mse_pct_improvement": {
+          "H_1": -12.45,
+          "H_3": -6.65,
+          "H_5": -17.36,
+          "H_10": -28.12,
+          "H_20": 1.29
+        },
+        "contact_macro_f1_present_delta": -0.0274,
+        "sliding_f1_delta": -0.0017,
+        "impact_f1_delta": -0.1414,
+        "friction_r2_delta": 0.0092,
+        "ood_auroc_delta": -0.0011
+      }
+    }
+  }
+}

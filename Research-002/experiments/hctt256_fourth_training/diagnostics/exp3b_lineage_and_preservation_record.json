@@ -1,0 +1,55 @@
+{
+  "record_type": "IMMUTABLE_EXPERIMENT_LINEAGE_AND_PRESERVATION_RECORD",
+  "experiment_id": "hctt256_stage3_exp3b_conservative_lr_v1",
+  "status": "FROZEN_RESEARCH_BASELINE",
+  "disposition": "IMPROVED_OVER_EXP3A_BUT_REGRESSIONS_REMAIN",
+  "lineage": {
+    "parent_experiment_id": "hctt256_stage3_first_training_v1",
+    "parent_checkpoint_path": "Research-002/experiments/hctt256_first_training/checkpoints/v1/best.pt",
+    "parent_checkpoint_sha256": "66abf7558a2f48039696393ba58aa302bcde1f35fa1dcdce016f723d71c91221",
+    "prior_experiment_id": "hctt256_stage3_exp3a_unit_invariant_state_scaling_v2",
+    "prior_best_checkpoint_sha256": "59f3b5a644dd385179d1dec4b7c00b29d3cc062e1cd0a0a263a75040a7c9d278",
+    "prior_last_checkpoint_sha256": "a155d61810271db4c82202f203714e9d0fa6f4c060ac7a9e877de6d5aac240fb",
+    "frozen_config_path": "Research-002/experiments/hctt256_fourth_training/design/exp3b_frozen_config.json",
+    "frozen_config_raw_sha256": "b973b3e4f3ad686eeff0c83887c6d770acfc294c351188c19b77473ff69d2de1",
+    "candidate_config_sha256": "ad40688d7c919c67fb728c6dfd1a133cd503f0bf8b42969cf861b2d8abad73b1",
+    "resolved_runtime_config_sha256": "c8284a18a43a46513e250e455bba812ae40f39c4b405fc1c4f574ebdd7f05e3b",
+    "objective_sha256": "9e51f86b800c23bb30667c30a0037422076aa51c734b22056157b1557bc6641b",
+    "authorization_id": "AUTH-HCTT256-STAGE3-EXP3B-CONSERVATIVE-LR-01",
+    "authorization_consumed": true,
+    "authorization_consumed_at_utc": "2026-12-11T17:37:06.635864Z"
+  },
+  "exp3b_checkpoints": {
+    "best": {
+      "path": "Research-002/experiments/hctt256_fourth_training/checkpoints/exp3b_v1/best.pt",
+      "sha256": "7167d72c015abd30e7f4d4d107e9c6e9a06bb583cca0fb5d3444f9063f6be4bf",
+      "epoch": 35,
+      "global_step": 23030,
+      "internal_val_loss": 0.6395894502528319
+    },
+    "last": {
+      "path": "Research-002/experiments/hctt256_fourth_training/checkpoints/exp3b_v1/last.pt",
+      "sha256": "168c4646ccea44db88d0ad505b866ec2f01e38c543f5d872d251f454166119ba",
+      "epoch": 40,
+      "global_step": 26320,
+      "internal_val_loss": 0.6679137524665345
+    }
+  },
+  "unresolved_regressions_vs_v1": [
+    "compliant_prelift_state_mse_all_horizons_higher_than_v1",
+    "peg_in_hole_sliding_f1_0.2851_vs_0.4954",
+    "peg_in_hole_state_mse_h3_h5_h20_higher_than_v1",
+    "peg_in_hole_constant_mass_rmse_0.0613_vs_0.0040",
+    "trust_and_conformal_outputs_uncalibrated"
+  ],
+  "preserved_reports": [
+    "Research-002/experiments/hctt256_fourth_training/diagnostics/exp3b_stage3_scientific_evaluation.json",
+    "Research-002/experiments/hctt256_fourth_training/diagnostics/exp3b_checkpoint_comparison.json",
+    "Research-002/experiments/hctt256_fourth_training/diagnostics/exp3b_parameter_drift_analysis.json",
+    "Research-002/experiments/hctt256_fourth_training/diagnostics/exp3b_targeted_physical_error_analysis.json",
+    "Research-002/experiments/hctt256_fourth_training/reports/exp3b_stage3_scientific_evaluation.md",
+    "Research-002/experiments/hctt256_fourth_training/reports/exp3b_failure_analysis.md",
+    "Research-002/experiments/hctt256_fourth_training/reports/exp3b_experiment_disposition.md",
+    "Research-002/experiments/hctt256_fourth_training/reports/exp3b_targeted_physical_error_analysis.md"
+  ]
+}

@@ -31,6 +31,11 @@ PINNED_ISAACSIM_VERSION = "5.1.0"
 PINNED_ISAACLAB_PREFIX = "2.3."
 PINNED_ISAACLAB_COMMIT = "37ddf626871758333d6ed89cf64ad702aef127d0"
 
+# Explicitly excluded datacenter GPUs lacking RT cores required by Isaac Sim 5.1.0
+UNSUPPORTED_NON_RT_GPUS = ("A100", "H100", "H200", "B100", "B200", "V100", "P100", "A30")
+# Positively identified RT-capable NVIDIA GPU families (RTX / L-series Ada)
+SUPPORTED_RT_GPU_RE = re.compile(r"\b(RTX\s*\w+|L40S?|L4)\b", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class HostSystemSnapshot:
@@ -82,29 +87,63 @@ def _read_system_ram_gib() -> Optional[float]:
     return None
 
 
-def _read_nvidia_driver_version() -> Optional[str]:
+def _read_nvidia_gpu_info() -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    """Collects (driver_version, gpu_name, gpu_vram_mib) directly via nvidia-smi."""
     try:
         out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+            ["nvidia-smi", "--query-gpu=driver_version,name,memory.total", "--format=csv,noheader,nounits"],
             stderr=subprocess.DEVNULL,
             text=True,
             timeout=5,
         ).strip()
-        return out.splitlines()[0].strip() if out else None
+        if not out:
+            return None, None, None
+        parts = [p.strip() for p in out.splitlines()[0].split(",")]
+        drv = parts[0] if len(parts) > 0 and parts[0] else None
+        name = parts[1] if len(parts) > 1 and parts[1] else None
+        vram = int(float(parts[2])) if len(parts) > 2 and parts[2] else None
+        return drv, name, vram
     except Exception:
-        return None
+        return None, None, None
+
+
+def _is_rt_capable_gpu(gpu_name: Optional[str]) -> Tuple[bool, Optional[str]]:
+    if not gpu_name or not gpu_name.strip():
+        return False, "GPU model is missing/unverified; positively identified RT-capable NVIDIA GPU required."
+    upper = gpu_name.upper()
+    for tok in UNSUPPORTED_NON_RT_GPUS:
+        if re.search(rf"\b{re.escape(tok)}\b", upper):
+            return False, (
+                f"Unsupported non-RT GPU {gpu_name!r}; Isaac Sim 5.1 requires RT cores "
+                f"(e.g., RTX 4090 or L40S)."
+            )
+    if not SUPPORTED_RT_GPU_RE.search(gpu_name):
+        return False, (
+            f"Unverified/unsupported GPU capability for {gpu_name!r}; "
+            f"cannot confirm RT-core support."
+        )
+    return True, None
 
 
 def _read_isaaclab_git_commit(repo_path: Optional[Path | str]) -> Optional[str]:
-    """Reads the actual checked-out Git HEAD commit directly from `repo_path`."""
+    """Reads HEAD SHA only if `repo_path` is itself a Git repository root."""
     if repo_path is None:
         return None
     rp = Path(repo_path)
     if not rp.is_dir():
         return None
     try:
+        rp_resolved = rp.resolve()
+        toplevel = subprocess.check_output(
+            ["git", "-C", str(rp_resolved), "rev-parse", "--show-toplevel"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+        if not toplevel or Path(toplevel).resolve() != rp_resolved:
+            return None
         sha = subprocess.check_output(
-            ["git", "-C", str(rp), "rev-parse", "HEAD"],
+            ["git", "-C", str(rp_resolved), "rev-parse", "HEAD"],
             stderr=subprocess.DEVNULL,
             text=True,
             timeout=5,
@@ -138,16 +177,16 @@ def collect_host_snapshot(isaaclab_repo_path: Optional[Path | str] = None) -> Ho
     libc_name, libc_ver = platform.libc_ver()
     glibc_version = libc_ver if libc_name == "glibc" and libc_ver else None
 
-    gpu_name: Optional[str] = None
-    gpu_vram_mib: Optional[int] = None
-    try:
-        import torch
+    drv_ver, gpu_name, gpu_vram_mib = _read_nvidia_gpu_info()
+    if gpu_name is None or gpu_vram_mib is None:
+        try:
+            import torch
 
-        if torch.cuda.is_available():
-            gpu_name = str(torch.cuda.get_device_name(0))
-            gpu_vram_mib = int(torch.cuda.get_device_properties(0).total_memory // (1024 * 1024))
-    except Exception:
-        pass
+            if torch.cuda.is_available():
+                gpu_name = gpu_name or str(torch.cuda.get_device_name(0))
+                gpu_vram_mib = gpu_vram_mib or int(torch.cuda.get_device_properties(0).total_memory // (1024 * 1024))
+        except Exception:
+            pass
 
     repo_resolved = Path(isaaclab_repo_path) if isaaclab_repo_path is not None else (Path.home() / "IsaacLab")
     du = shutil.disk_usage(os.getcwd())
@@ -160,7 +199,7 @@ def collect_host_snapshot(isaaclab_repo_path: Optional[Path | str] = None) -> Ho
         distro_id=distro_id,
         distro_version=distro_version,
         glibc_version=glibc_version,
-        nvidia_driver_version=_read_nvidia_driver_version(),
+        nvidia_driver_version=drv_ver,
         system_ram_gib=_read_system_ram_gib(),
         gpu_name=gpu_name,
         gpu_vram_mib=gpu_vram_mib,
@@ -206,6 +245,10 @@ def evaluate_runtime_compatibility(
         blockers.append("NVIDIA driver version is missing/unverified (requires >= 580.65.06).")
     elif (drv_parts + (0, 0, 0))[:3] < MIN_NVIDIA_DRIVER:
         blockers.append(f"NVIDIA driver {snap.nvidia_driver_version} < minimum 580.65.06.")
+
+    rt_ok, rt_err = _is_rt_capable_gpu(snap.gpu_name)
+    if not rt_ok and rt_err is not None:
+        blockers.append(rt_err)
 
     if snap.gpu_vram_mib is None:
         blockers.append("GPU VRAM is missing/unverified (requires >= 16384 MiB).")

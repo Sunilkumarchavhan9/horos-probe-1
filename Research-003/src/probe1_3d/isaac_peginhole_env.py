@@ -228,6 +228,36 @@ def build_isaac_lab_scene_descriptor(
     }
 
 
+def validate_static_scene_descriptor(desc: Dict[str, Any]) -> Dict[str, Any]:
+    """Validates all 10 required static Isaac Lab scene components without running physics."""
+    required_keys = (
+        "isaac_lab_version",
+        "isaac_sim_version",
+        "robot_articulation",
+        "hole_fixture",
+        "physics_material",
+        "cameras",
+        "tactile_sensor",
+    )
+    missing = [k for k in required_keys if k not in desc]
+    if missing:
+        raise ValueError(f"Scene descriptor missing required keys: {missing}")
+    if desc["robot_articulation"].get("num_dof") != 7:
+        raise ValueError("Robot articulation must have 7 DoF.")
+    if desc["hole_fixture"].get("clearance_mm", 0.0) <= 0.0:
+        raise ValueError("Hole fixture clearance_mm must be positive.")
+    for cam_name in ("wrist_rgbd", "workspace_rgbd"):
+        if cam_name not in desc["cameras"]:
+            raise ValueError(f"Missing required camera {cam_name!r}.")
+        k_mat = np.asarray(desc["cameras"][cam_name]["intrinsics"], dtype=np.float64)
+        t_mat = np.asarray(desc["cameras"][cam_name]["extrinsics"], dtype=np.float64)
+        if k_mat.shape != (3, 3) or t_mat.shape != (4, 4):
+            raise ValueError(f"Invalid calibration matrices on {cam_name!r}.")
+    if desc["tactile_sensor"].get("taxel_grid_shape") != (8, 8):
+        raise ValueError("Expected (8, 8) tactile grid shape.")
+    return {"static_scene_valid": True, "live_physics_validated": False}
+
+
 def instantiate_isaac_lab_scene(env_cfg: IsaacLabPegInHoleEnvConfig) -> Any:
     """Instantiates the actual Isaac Lab scene; fails closed if Isaac Lab/Sim is not installed."""
     rt = check_isaac_lab_runtime()

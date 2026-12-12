@@ -1,0 +1,20 @@
+{
+  "manifest_version": "PROBE1_PHASE0_3A2_1_REPRODUCIBILITY_V1",
+  "branch": "research/probe1-phase0-3a2-preflight-integrity",
+  "base_commit": "f583e31052f08e50cb8c274c9c3f3961ec94ba0b",
+  "test_results": {
+    "command": "pytest Research-003/tests -v",
+    "passed": 35,
+    "failed": 0,
+    "duration_s": 2.18
+  },
+  "file_sha256": {
+    "Research-003/src/probe1_3d/runtime_preflight.py": "9684b1de83962fb4bd5d2bffbb2f552d6fcd485ba218578de95dc91d364a3a7f",
+    "Research-003/src/probe1_3d/isaac_peginhole_env.py": "b009bf4cdd59c04ddcba4c4702389b265a4df3738be8ccc2254678a0bd722a82",
+    "Research-003/tests/test_phase03a_runtime_preflight.py": "f5fde5b53e61d480166b5c7b66dad2ac2cee1a1d0a9e2bc11dfdf0f0b37a4c32",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_ISAAC_INSTALLATION_RUNBOOK.md": "7c2e1c9002eaa9eaf848666cdd57ba6e84260371c8e4c2dcbfebe181f336ef16",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_DEPENDENCY_LOCK.json": "9f92f35810ce1a57eb44af1cba3c9dec4e89412f761ca892724ba3923e15ceab",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A2_REVIEW_CLOSURE_REPORT.md": "ce63b47517f60ef4f8c596c7437097be0961aae1fcf2fd42443c22d99e700fe3",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A2_EXIT_REVIEW.md": "a50a0653f723c740ee4febe18cdbdca6de469fc3c5360a3a324a006e2e946fc9"
+  }
+}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import asdict, dataclass
 import importlib
 import importlib.metadata
@@ -24,11 +25,16 @@ MIN_GLIBC_VERSION = (2, 35)
 MIN_NVIDIA_DRIVER = (580, 65, 6)
 MIN_GPU_VRAM_MIB = 16384
 RECOMMENDED_GPU_VRAM_MIB = 24576
-MIN_SYSTEM_RAM_GB = 32.0
-MIN_DISK_FREE_GB = 50.0
+MIN_SYSTEM_RAM_GIB = 32.0
+MIN_DISK_FREE_GIB = 50.0
 PINNED_ISAACSIM_VERSION = "5.1.0"
 PINNED_ISAACLAB_PREFIX = "2.3."
 PINNED_ISAACLAB_COMMIT = "37ddf626871758333d6ed89cf64ad702aef127d0"
+
+# Explicitly excluded datacenter GPUs lacking RT cores required by Isaac Sim 5.1.0
+UNSUPPORTED_NON_RT_GPUS = ("A100", "H100", "H200", "B100", "B200", "V100", "P100", "A30")
+# Positively identified RT-capable NVIDIA GPU families (RTX / L-series Ada)
+SUPPORTED_RT_GPU_RE = re.compile(r"\b(RTX\s*\w+|L40S?|L4)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -37,16 +43,17 @@ class HostSystemSnapshot:
     machine: str
     python_version: str
     cpu_cores: int
-    disk_free_gb: float
+    disk_free_gib: float
     distro_id: Optional[str] = None
     distro_version: Optional[str] = None
     glibc_version: Optional[str] = None
     nvidia_driver_version: Optional[str] = None
-    system_ram_gb: Optional[float] = None
+    system_ram_gib: Optional[float] = None
     gpu_name: Optional[str] = None
     gpu_vram_mib: Optional[int] = None
     isaacsim_version: Optional[str] = None
     isaaclab_version: Optional[str] = None
+    isaaclab_repo_path: Optional[str] = None
     isaaclab_git_commit: Optional[str] = None
 
 
@@ -69,25 +76,79 @@ def _read_linux_os_release() -> Tuple[Optional[str], Optional[str]]:
     return vals.get("ID"), vals.get("VERSION_ID")
 
 
-def _read_system_ram_gb() -> Optional[float]:
+def _read_system_ram_gib() -> Optional[float]:
     meminfo = Path("/proc/meminfo")
     if meminfo.exists():
         for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
             if line.startswith("MemTotal:"):
-                kb = int(line.split()[1])
-                return round(kb / (1024.0 * 1024.0), 2)
+                # /proc/meminfo reports MemTotal in KiB (1024 bytes); convert to GiB (1024^3 bytes).
+                kib = int(line.split()[1])
+                return round(kib / (1024.0 * 1024.0), 4)
     return None
 
 
-def _read_nvidia_driver_version() -> Optional[str]:
+def _read_nvidia_gpu_info() -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    """Collects (driver_version, gpu_name, gpu_vram_mib) directly via nvidia-smi."""
     try:
         out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+            ["nvidia-smi", "--query-gpu=driver_version,name,memory.total", "--format=csv,noheader,nounits"],
             stderr=subprocess.DEVNULL,
             text=True,
             timeout=5,
         ).strip()
-        return out.splitlines()[0].strip() if out else None
+        if not out:
+            return None, None, None
+        parts = [p.strip() for p in out.splitlines()[0].split(",")]
+        drv = parts[0] if len(parts) > 0 and parts[0] else None
+        name = parts[1] if len(parts) > 1 and parts[1] else None
+        vram = int(float(parts[2])) if len(parts) > 2 and parts[2] else None
+        return drv, name, vram
+    except Exception:
+        return None, None, None
+
+
+def _is_rt_capable_gpu(gpu_name: Optional[str]) -> Tuple[bool, Optional[str]]:
+    if not gpu_name or not gpu_name.strip():
+        return False, "GPU model is missing/unverified; positively identified RT-capable NVIDIA GPU required."
+    upper = gpu_name.upper()
+    for tok in UNSUPPORTED_NON_RT_GPUS:
+        if re.search(rf"\b{re.escape(tok)}\b", upper):
+            return False, (
+                f"Unsupported non-RT GPU {gpu_name!r}; Isaac Sim 5.1 requires RT cores "
+                f"(e.g., RTX 4090 or L40S)."
+            )
+    if not SUPPORTED_RT_GPU_RE.search(gpu_name):
+        return False, (
+            f"Unverified/unsupported GPU capability for {gpu_name!r}; "
+            f"cannot confirm RT-core support."
+        )
+    return True, None
+
+
+def _read_isaaclab_git_commit(repo_path: Optional[Path | str]) -> Optional[str]:
+    """Reads HEAD SHA only if `repo_path` is itself a Git repository root."""
+    if repo_path is None:
+        return None
+    rp = Path(repo_path)
+    if not rp.is_dir():
+        return None
+    try:
+        rp_resolved = rp.resolve()
+        toplevel = subprocess.check_output(
+            ["git", "-C", str(rp_resolved), "rev-parse", "--show-toplevel"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+        if not toplevel or Path(toplevel).resolve() != rp_resolved:
+            return None
+        sha = subprocess.check_output(
+            ["git", "-C", str(rp_resolved), "rev-parse", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+        return sha if len(sha) == 40 else None
     except Exception:
         return None
 
@@ -110,46 +171,52 @@ def _read_pkg_version(dist_names: Tuple[str, ...], mod_names: Tuple[str, ...]) -
     return None
 
 
-def collect_host_snapshot() -> HostSystemSnapshot:
+def collect_host_snapshot(isaaclab_repo_path: Optional[Path | str] = None) -> HostSystemSnapshot:
     os_name = platform.system()
     distro_id, distro_version = _read_linux_os_release() if os_name == "Linux" else (None, None)
     libc_name, libc_ver = platform.libc_ver()
     glibc_version = libc_ver if libc_name == "glibc" and libc_ver else None
 
-    gpu_name: Optional[str] = None
-    gpu_vram_mib: Optional[int] = None
-    try:
-        import torch
+    drv_ver, gpu_name, gpu_vram_mib = _read_nvidia_gpu_info()
+    if gpu_name is None or gpu_vram_mib is None:
+        try:
+            import torch
 
-        if torch.cuda.is_available():
-            gpu_name = str(torch.cuda.get_device_name(0))
-            gpu_vram_mib = int(torch.cuda.get_device_properties(0).total_memory // (1024 * 1024))
-    except Exception:
-        pass
+            if torch.cuda.is_available():
+                gpu_name = gpu_name or str(torch.cuda.get_device_name(0))
+                gpu_vram_mib = gpu_vram_mib or int(torch.cuda.get_device_properties(0).total_memory // (1024 * 1024))
+        except Exception:
+            pass
 
+    repo_resolved = Path(isaaclab_repo_path) if isaaclab_repo_path is not None else (Path.home() / "IsaacLab")
     du = shutil.disk_usage(os.getcwd())
     return HostSystemSnapshot(
         os_name=os_name,
         machine=platform.machine(),
         python_version=platform.python_version(),
         cpu_cores=int(os.cpu_count() or 1),
-        disk_free_gb=round(du.free / (1024**3), 2),
+        disk_free_gib=round(du.free / (1024**3), 2),
         distro_id=distro_id,
         distro_version=distro_version,
         glibc_version=glibc_version,
-        nvidia_driver_version=_read_nvidia_driver_version(),
-        system_ram_gb=_read_system_ram_gb(),
+        nvidia_driver_version=drv_ver,
+        system_ram_gib=_read_system_ram_gib(),
         gpu_name=gpu_name,
         gpu_vram_mib=gpu_vram_mib,
         isaacsim_version=_read_pkg_version(("isaacsim",), ("isaacsim",)),
         isaaclab_version=_read_pkg_version(("isaaclab",), ("isaaclab", "omni.isaac.lab")),
-        isaaclab_git_commit=os.environ.get("ISAACLAB_GIT_COMMIT"),
+        isaaclab_repo_path=str(repo_resolved),
+        isaaclab_git_commit=_read_isaaclab_git_commit(repo_resolved),
     )
 
 
-def evaluate_runtime_compatibility(snapshot: Optional[HostSystemSnapshot] = None) -> Dict[str, Any]:
+def evaluate_runtime_compatibility(
+    snapshot: Optional[HostSystemSnapshot] = None,
+    *,
+    isaaclab_repo_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
     """Fail-closed evaluation of all Isaac Sim 5.1.0 / Isaac Lab v2.3.2 host requirements."""
-    snap = snapshot or collect_host_snapshot()
+    snap = snapshot or collect_host_snapshot(isaaclab_repo_path=isaaclab_repo_path)
     blockers: List[str] = []
     warnings: List[str] = []
 
@@ -179,6 +246,10 @@ def evaluate_runtime_compatibility(snapshot: Optional[HostSystemSnapshot] = None
     elif (drv_parts + (0, 0, 0))[:3] < MIN_NVIDIA_DRIVER:
         blockers.append(f"NVIDIA driver {snap.nvidia_driver_version} < minimum 580.65.06.")
 
+    rt_ok, rt_err = _is_rt_capable_gpu(snap.gpu_name)
+    if not rt_ok and rt_err is not None:
+        blockers.append(rt_err)
+
     if snap.gpu_vram_mib is None:
         blockers.append("GPU VRAM is missing/unverified (requires >= 16384 MiB).")
     elif snap.gpu_vram_mib < MIN_GPU_VRAM_MIB:
@@ -190,13 +261,13 @@ def evaluate_runtime_compatibility(snapshot: Optional[HostSystemSnapshot] = None
             f"GPU VRAM {snap.gpu_vram_mib} MiB meets 16 GiB minimum but is below 24 GiB dual-RGB-D target."
         )
 
-    if snap.system_ram_gb is None:
-        blockers.append(f"System RAM is missing/unverified (requires >= {MIN_SYSTEM_RAM_GB} GB).")
-    elif snap.system_ram_gb < MIN_SYSTEM_RAM_GB:
-        blockers.append(f"System RAM {snap.system_ram_gb} GB < minimum {MIN_SYSTEM_RAM_GB} GB.")
+    if snap.system_ram_gib is None:
+        blockers.append(f"System RAM is missing/unverified (requires >= {MIN_SYSTEM_RAM_GIB} GiB).")
+    elif snap.system_ram_gib < MIN_SYSTEM_RAM_GIB:
+        blockers.append(f"System RAM {snap.system_ram_gib} GiB < minimum {MIN_SYSTEM_RAM_GIB} GiB.")
 
-    if snap.disk_free_gb < MIN_DISK_FREE_GB:
-        blockers.append(f"Free disk {snap.disk_free_gb} GB < minimum {MIN_DISK_FREE_GB} GB.")
+    if snap.disk_free_gib < MIN_DISK_FREE_GIB:
+        blockers.append(f"Free disk {snap.disk_free_gib} GiB < minimum {MIN_DISK_FREE_GIB} GiB.")
 
     if snap.isaacsim_version != PINNED_ISAACSIM_VERSION:
         blockers.append(
@@ -214,7 +285,8 @@ def evaluate_runtime_compatibility(snapshot: Optional[HostSystemSnapshot] = None
 
     if snap.isaaclab_git_commit != PINNED_ISAACLAB_COMMIT:
         blockers.append(
-            f"isaaclab_git_commit {snap.isaaclab_git_commit!r} != pinned {PINNED_ISAACLAB_COMMIT!r}."
+            f"isaaclab_git_commit {snap.isaaclab_git_commit!r} (at {snap.isaaclab_repo_path!r}) "
+            f"!= pinned {PINNED_ISAACLAB_COMMIT!r}."
         )
 
     return {
@@ -226,5 +298,13 @@ def evaluate_runtime_compatibility(snapshot: Optional[HostSystemSnapshot] = None
     }
 
 
+def main() -> int:
+    parser = argparse.ArgumentParser(description="HOROS PROBE-1 Isaac Lab Runtime Preflight")
+    parser.add_argument("--isaaclab-repo", type=Path, default=None, help="Path to local IsaacLab git clone")
+    args = parser.parse_args()
+    print(json.dumps(evaluate_runtime_compatibility(isaaclab_repo_path=args.isaaclab_repo), indent=2))
+    return 0
+
+
 if __name__ == "__main__":
-    print(json.dumps(evaluate_runtime_compatibility(), indent=2))
+    raise SystemExit(main())

@@ -7,8 +7,8 @@
     "nvidia_driver_min_linux": "580.65.06",
     "gpu_vram_min_mib": 16384,
     "gpu_vram_target_mib": 24576,
-    "ram_min_gb": 32,
-    "disk_free_min_gb": 50
+    "ram_min_gib": 32.0,
+    "disk_free_min_gib": 50.0
   },
   "pinned_simulator": {
     "isaacsim_pip": "isaacsim==5.1.0",

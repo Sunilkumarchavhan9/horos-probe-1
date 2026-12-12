@@ -1,7 +1,7 @@
 # HOROS PROBE-1 — 3D World Model Architecture Specification
 
 **Branch:** `research/probe1-frontier-3d-world-model`  
-**Status:** Design Specification (No Training Authorized)
+**Status:** Planned Architecture Specification (Not Yet Implemented; HCTT-256 Exp 3B remains the frozen 1D reference baseline)
 
 ---
 
@@ -41,4 +41,4 @@
 
 ### Module E — Uncertainty & Physical-Property Heads
 - **Physical-Property Estimation:** $\hat{\mu}$ (friction), $\hat{m}$ (payload mass), and $\hat{k}_c$ (contact stiffness/compliance) supervised with variance-gated regression (preventing zero-variance task collapse observed in HCTT-256 Exp 3B).
-- **Uncertainty & Calibration:** Per-channel aleatoric log-variance for 3D displacements and 6-axis wrench, epistemic ensemble/trust score, and post-training **split-conformal calibration** on a strictly isolated calibration split.
+- **Uncertainty & Calibration:** Per-channel aleatoric log-variance for 3D displacements and 6-axis wrench, epistemic ensemble/trust score, and post-training **split-conformal calibration** on a strictly isolated calibration split (targeting finite-sample marginal coverage $1-\alpha$ under exchangeability, or weighted/adaptive conformal assumptions under distribution shift).

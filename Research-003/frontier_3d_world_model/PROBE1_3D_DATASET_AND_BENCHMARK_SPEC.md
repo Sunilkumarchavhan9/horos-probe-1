@@ -38,4 +38,4 @@ Preserve the strict 5-way split firewall established in PROBE-1:
 | **Contact Mode & Slip** | Macro-F1, `FirstContact` F1, `Sliding` F1, `Impact` F1, mode ECE/Brier | `peg_in_hole` `Sliding` F1 (`0.2851` vs `0.4954` in `v1`) |
 | **Physical System ID** | Friction $\mu$ $R^2$ / RMSE, Mass $m$ $R^2$ / RMSE, cross-task invariance | Constant-mass drift (`0.0613` RMSE in Exp 3B) |
 | **Counterfactual Reasoning** | $\Delta \hat{x}(\text{do}(\mu'))$ & $\Delta \hat{w}(\text{do}(\mu'))$ accuracy vs. paired counterfactual sim rollouts | Causal $\mu$/mass disentanglement |
-| **Uncertainty & Calibration** | OOD AUROC, AURC, uncertainty-error correlation, empirical conformal coverage ($1-\alpha$) | Uncalibrated `UNCALIBRATED_PRETRAINING` state |
+| **Uncertainty & Calibration** | OOD AUROC, AURC, uncertainty-error correlation, empirical split-conformal coverage ($1-\alpha$ under exchangeability / stated shift assumptions) | Uncalibrated `UNCALIBRATED_PRETRAINING` state |

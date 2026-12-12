@@ -29,7 +29,7 @@ Establish verified, reproducible reference baselines on the PROBE-1 benchmarks *
 
 1. **Environment & Pinning:** Each external baseline is reproduced in an isolated environment with pinned commit SHA, dependency lockfile, and deterministic seed (`3402026`).
 2. **Sanity Check on Published Task:** Verify published metric reproduction (within reported tolerance) on at least one official benchmark task before adapting to PROBE-1 splits.
-3. **Fair Input / Evaluation Parity:**
-   - All 3D baselines receive the exact same RGB-D/point-cloud + proprioception inputs on the identical Stage 3/4 episode splits.
-   - Baselines without wrench heads are evaluated on 3D geometric rollout + task success; baselines with wrench/contact heads are evaluated on the full force-grounded suite.
+3. **Fair Input / Evaluation Parity (Stage 3 vs. Benchmark v0.1):**
+   - **Important Data Constraint:** As verified in `PROBE1_DATA_MODALITY_AUDIT.json`, existing Stage 3 episodes (`stage3_production`) contain only 1D/state-vector + 6-axis wrench trajectories (`stage3_episodes_rgbd_compatible: false`) and **cannot** be fed to RGB-D or point-cloud 3D baselines.
+   - 3D baselines (PointWorld, ParticleFormer, ContactWorld, PIN-WM, GWM) will be evaluated **only** on Benchmark v0.1 (`PROBE1_3D_BENCHMARK_V0.1.md`) once RGB-D/point-cloud episodes are generated, while **HCTT-256 Exp 3B** (`exp3b_v1/best.pt`) remains the frozen 1D reference baseline on shared state/wrench/contact/sys-ID metrics.
 4. **No Protected-Split Leakage:** Calibration, test, and blind holdout splits remain locked until a baseline passes read-only validation preflight and receives explicit human evaluation authorization.

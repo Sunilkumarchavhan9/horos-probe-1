@@ -22,7 +22,7 @@
 
 ## Phase 3 — Counterfactual Physical Reasoning & Conformal Calibration
 - Implement factored latent physical parameters $\hat{\theta} = (\hat{\mu}, \hat{m}, \hat{k}_c)$ with variance-gated supervision and counterfactual intervention $\text{do}(\theta \leftarrow \theta')$.
-- Execute split-conformal calibration on the isolated calibration split to move from `UNCALIBRATED_PRETRAINING` to certified coverage.
+- Execute split-conformal calibration on the isolated calibration split to move from `UNCALIBRATED_PRETRAINING` to empirical finite-sample marginal coverage ($1-\alpha$) under stated exchangeability/shift assumptions.
 
 ## Phase 4 — Closed-Loop MPC & Sim2Real Transfer
 - Integrate real-time 3D + wrench rollouts into MPC/CEM planning and evaluate Sim2Real transfer against PIN-WM / PointWorld baselines.

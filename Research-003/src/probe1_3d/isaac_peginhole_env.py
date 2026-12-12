@@ -195,7 +195,7 @@ def build_isaac_lab_scene_descriptor(
     env_cfg: IsaacLabPegInHoleEnvConfig,
     material: Optional[PhysicsMaterialConfig] = None,
 ) -> Dict[str, Any]:
-    """Builds the static Isaac Lab v2.3 / Isaac Sim 5.1 scene descriptor without faking physics."""
+    """Builds the complete static Isaac Lab v2.3 / Isaac Sim 5.1 scene descriptor without faking physics."""
     mat = material or PhysicsMaterialConfig()
     return {
         "isaac_lab_version": env_cfg.isaac_lab_version,
@@ -204,56 +204,120 @@ def build_isaac_lab_scene_descriptor(
             "name": "panda",
             "upstream_commit": FRANKA_PINNED_COMMIT,
             "num_dof": 7,
+            "base_frame": "panda_link0",
+            "flange_frame": "panda_link8",
             "tool_link": "peg_link",
+        },
+        "peg_rigid_body": {
+            "link_name": "peg_link",
+            "attachment_frame": "panda_link8",
+            "mass_kg": env_cfg.geometry.peg_mass_kg,
+            "length_m": env_cfg.geometry.peg_length_m,
+            "diameter_m": env_cfg.geometry.peg_diameter_m,
+            "radius_m": env_cfg.geometry.peg_radius_m,
         },
         "hole_fixture": {
             "clearance_mm": env_cfg.geometry.clearance_mm,
             "hole_depth_m": env_cfg.geometry.hole_depth_m,
+            "inner_radius_m": env_cfg.geometry.hole_radius_m,
             "collision_approximation": "mesh_decomposition",
         },
         "physics_material": asdict(mat),
         "cameras": {
             "wrist_rgbd": {
                 "resolution": [env_cfg.wrist_camera.width, env_cfg.wrist_camera.height],
+                "min_depth_m": env_cfg.wrist_camera.min_depth_m,
+                "max_depth_m": env_cfg.wrist_camera.max_depth_m,
                 "intrinsics": env_cfg.wrist_camera.intrinsics_matrix().tolist(),
                 "extrinsics": env_cfg.wrist_camera.extrinsics_matrix().tolist(),
             },
             "workspace_rgbd": {
                 "resolution": [env_cfg.workspace_camera.width, env_cfg.workspace_camera.height],
+                "min_depth_m": env_cfg.workspace_camera.min_depth_m,
+                "max_depth_m": env_cfg.workspace_camera.max_depth_m,
                 "intrinsics": env_cfg.workspace_camera.intrinsics_matrix().tolist(),
                 "extrinsics": env_cfg.workspace_camera.extrinsics_matrix().tolist(),
             },
+        },
+        "wrench_interface": {
+            "frame": "panda_link8",
+            "num_axes": 6,
+            "units": ["N", "N", "N", "N*m", "N*m", "N*m"],
         },
         "tactile_sensor": asdict(env_cfg.tactile),
     }
 
 
 def validate_static_scene_descriptor(desc: Dict[str, Any]) -> Dict[str, Any]:
-    """Validates all 10 required static Isaac Lab scene components without running physics."""
+    """Validates all required static Isaac Lab scene components, physical ranges, and matrices."""
     required_keys = (
         "isaac_lab_version",
         "isaac_sim_version",
         "robot_articulation",
+        "peg_rigid_body",
         "hole_fixture",
         "physics_material",
         "cameras",
+        "wrench_interface",
         "tactile_sensor",
     )
     missing = [k for k in required_keys if k not in desc]
     if missing:
         raise ValueError(f"Scene descriptor missing required keys: {missing}")
+
     if desc["robot_articulation"].get("num_dof") != 7:
         raise ValueError("Robot articulation must have 7 DoF.")
-    if desc["hole_fixture"].get("clearance_mm", 0.0) <= 0.0:
-        raise ValueError("Hole fixture clearance_mm must be positive.")
+
+    peg = desc["peg_rigid_body"]
+    if (
+        float(peg.get("mass_kg", 0.0)) <= 0.0
+        or float(peg.get("length_m", 0.0)) <= 0.0
+        or float(peg.get("diameter_m", 0.0)) <= 0.0
+    ):
+        raise ValueError("Peg rigid body mass_kg, length_m, and diameter_m must be positive.")
+
+    hole = desc["hole_fixture"]
+    if (
+        float(hole.get("clearance_mm", 0.0)) <= 0.0
+        or float(hole.get("hole_depth_m", 0.0)) <= 0.0
+        or float(hole.get("inner_radius_m", 0.0)) <= 0.0
+    ):
+        raise ValueError("Hole fixture clearance_mm, hole_depth_m, and inner_radius_m must be positive.")
+
+    mat = desc["physics_material"]
+    sf = float(mat.get("static_friction", -1.0))
+    df = float(mat.get("dynamic_friction", -1.0))
+    rest = float(mat.get("restitution", -1.0))
+    c_off = float(mat.get("contact_offset_m", -1.0))
+    r_off = float(mat.get("rest_offset_m", -1.0))
+    if not (0.0 <= sf <= 5.0 and 0.0 <= df <= 5.0 and df <= sf):
+        raise ValueError(f"Invalid friction coefficients: static={sf}, dynamic={df}.")
+    if not (0.0 <= rest <= 1.0):
+        raise ValueError(f"Invalid restitution {rest}; expected [0.0, 1.0].")
+    if c_off <= 0.0 or r_off < 0.0:
+        raise ValueError(f"Invalid contact/rest offsets: contact={c_off}, rest={r_off}.")
+
     for cam_name in ("wrist_rgbd", "workspace_rgbd"):
         if cam_name not in desc["cameras"]:
             raise ValueError(f"Missing required camera {cam_name!r}.")
-        k_mat = np.asarray(desc["cameras"][cam_name]["intrinsics"], dtype=np.float64)
-        t_mat = np.asarray(desc["cameras"][cam_name]["extrinsics"], dtype=np.float64)
-        if k_mat.shape != (3, 3) or t_mat.shape != (4, 4):
-            raise ValueError(f"Invalid calibration matrices on {cam_name!r}.")
-    if desc["tactile_sensor"].get("taxel_grid_shape") != (8, 8):
+        cam = desc["cameras"][cam_name]
+        res = cam.get("resolution", [])
+        if len(res) != 2 or int(res[0]) <= 0 or int(res[1]) <= 0:
+            raise ValueError(f"Invalid camera resolution on {cam_name!r}: {res}.")
+        k_mat = np.asarray(cam["intrinsics"], dtype=np.float64)
+        t_mat = np.asarray(cam["extrinsics"], dtype=np.float64)
+        if k_mat.shape != (3, 3) or not np.all(np.isfinite(k_mat)) or k_mat[0, 0] <= 0 or k_mat[1, 1] <= 0:
+            raise ValueError(f"Invalid intrinsics matrix on {cam_name!r}.")
+        if t_mat.shape != (4, 4) or not np.all(np.isfinite(t_mat)):
+            raise ValueError(f"Invalid extrinsics matrix on {cam_name!r}.")
+        if not np.allclose(t_mat[3, :], [0.0, 0.0, 0.0, 1.0], atol=1e-6):
+            raise ValueError(f"Extrinsics bottom row must be [0,0,0,1] on {cam_name!r}.")
+        if abs(float(np.linalg.det(t_mat[:3, :3])) - 1.0) > 1e-3:
+            raise ValueError(f"Extrinsics rotation must be SO(3) (det=1) on {cam_name!r}.")
+
+    if desc["wrench_interface"].get("num_axes") != 6:
+        raise ValueError("Wrench interface must have num_axes == 6.")
+    if tuple(desc["tactile_sensor"].get("taxel_grid_shape", ())) != (8, 8):
         raise ValueError("Expected (8, 8) tactile grid shape.")
     return {"static_scene_valid": True, "live_physics_validated": False}
 

@@ -1,0 +1,25 @@
+{
+  "manifest_version": "PROBE1_PHASE0_3A1_REPRODUCIBILITY_V1",
+  "branch": "research/probe1-phase0-3a1-preflight-hardening",
+  "base_commit": "11e7e5cc754b95345a859a5a080d7e3f94a46a96",
+  "pinned_runtime": {
+    "isaacsim": "5.1.0",
+    "isaaclab_tag": "v2.3.2",
+    "isaaclab_commit": "37ddf626871758333d6ed89cf64ad702aef127d0"
+  },
+  "test_results": {
+    "command": "pytest Research-003/tests -v",
+    "passed": 28,
+    "failed": 0,
+    "duration_s": 0.91
+  },
+  "file_sha256": {
+    "Research-003/src/probe1_3d/runtime_preflight.py": "34d5c647da17eb293a052adf2056198adcddea233db17e29d9d85c47de093a81",
+    "Research-003/src/probe1_3d/isaac_peginhole_env.py": "3e692ab56f7d91822f9d410d45ccd12b9f2418ecb22016b221526013afd5f307",
+    "Research-003/tests/test_phase03a_runtime_preflight.py": "907f487e6286cc612fa5df3291e6d3f7ca1e5264573c8e265bc78708dc969b37",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_GPU_DEPLOYMENT_ANALYSIS.md": "be6a462756a598b34035b2d0df24f8b34de8e35bfdc718c476f270e2dd78ba09",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_ISAAC_INSTALLATION_RUNBOOK.md": "37c878f46c66aae680bfa83aceb5c212081b48eb12ecede0967fc658ead5f302",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A1_REVIEW_CLOSURE_REPORT.md": "9ff1434fcbe6a6357d6415216b980bf838ba7ce5d06d1469d0bfc9e171cf2c0c",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A1_EXIT_REVIEW.md": "96464278b5a9c0c850ac73d4dea43094a1cd6487e594feafb987341eabefc1a9"
+  }
+}

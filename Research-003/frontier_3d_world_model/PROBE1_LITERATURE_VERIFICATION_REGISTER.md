@@ -12,7 +12,7 @@
 - **Modalities & 3D Rep:** Input: 1 or few RGB-D frames (standardized `320x180`) + robot FK action sequence; Output: dense per-point 3D displacements (3D point flows) via Point Transformer V3 (up to ~1B params) + frozen DINOv3.
 - **Action Conditioning:** Robot actions mapped via forward kinematics into 3D point flows (embodiment-agnostic).
 - **Contact/Force, Sys-ID, Uncertainty:** No explicit 6-axis wrench head, no explicit $\mu$/mass sys-ID, no conformal uncertainty reported.
-- **Published Results & Compute:** ~0.1 s (10 Hz) MPC inference on Ampere/Hopper GPUs; zero-shot rigid/articulated/deformable manipulation. Requires `flash-attn`; PTv3 ~1B backbone targets >=16–24 GB+ VRAM.
+- **Published Results & Compute:** ~0.1 s per batched forward pass on Ampere/Hopper GPUs; demonstrated MPC planning takes a few seconds without closed-loop replanning. Zero-shot rigid/articulated/deformable manipulation. Requires `flash-attn`; PTv3 ~1B backbone targets >=16–24 GB+ VRAM.
 - **Stated Limitations:** Occlusion under single/few-view RGB-D; VRAM/latency scaling with point density; drift on OOD materials/dynamics.
 
 ## 2. ContactWM
@@ -34,7 +34,7 @@
 
 ## 4. ParticleFormer
 - **Title & Authors:** *ParticleFormer: A 3D Point Cloud World Model for Multi-Object, Multi-Material Robotic Manipulation* — Suning Huang, Qianzhong Chen, Xiaohan Zhang, Jiankai Sun, Mac Schwager (Stanford & RAI Institute).
-- **Publication / Links:** CoRL 2025, [arXiv:2506.23126](https://arxiv.org/abs/2506.23126) | Site: [particleformer.github.io](https://particleformer.github.io/).
+- **Publication / Links:** CoRL 2025, [arXiv:2506.23126](https://arxiv.org/abs/2506.23126) | Site: [suninghuang19.github.io/particleformer_page/](https://suninghuang19.github.io/particleformer_page/).
 - **License / Code / Checkpoints:** Managed via authors' lab release; check project site for repo/weights/license.
 - **Modalities & 3D Rep:** Input: stereo/RGB-D point clouds + robot actions; Output: multi-step 3D point-cloud trajectories via Transformer + Chamfer/Hausdorff loss for MPC.
 - **Contact/Force, Sys-ID, Uncertainty:** Multi-material (rigid, deformable, granular) point dynamics; no 6-axis wrench head, $\mu$/mass sys-ID, or conformal uncertainty reported.

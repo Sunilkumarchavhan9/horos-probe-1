@@ -1,0 +1,605 @@
+{
+  "v1_best": {
+    "compliant_prelift": {
+      "per_channel_h1_mse": [
+        0.000227,
+        4e-06,
+        0.00041,
+        0.000108,
+        0.0,
+        0.000411,
+        1e-06,
+        0.000109,
+        0.000402,
+        6e-06,
+        6.6e-05,
+        0.000408,
+        0.027825,
+        0.02622,
+        0.027562,
+        0.027485,
+        1e-06,
+        1e-06,
+        1e-06,
+        1e-06,
+        0.0,
+        0.0,
+        0.000307
+      ],
+      "per_channel_h20_mse": [
+        0.000995,
+        2e-06,
+        0.018424,
+        0.000859,
+        1.2e-05,
+        0.018201,
+        1e-05,
+        0.000824,
+        0.0181,
+        9e-06,
+        0.000867,
+        0.01841,
+        0.004342,
+        0.003966,
+        0.002509,
+        0.00738,
+        8e-05,
+        2e-05,
+        1.4e-05,
+        1.3e-05,
+        0.0,
+        1.1e-05,
+        0.028744
+      ],
+      "h1_by_mode": {
+        "Free": {
+          "count": 50,
+          "h1_state_mse": 0.079954,
+          "h1_wrench_mse": 1e-06
+        },
+        "Sticking": {
+          "count": 659,
+          "h1_state_mse": 0.000129,
+          "h1_wrench_mse": 0.008298
+        },
+        "Sliding": {
+          "count": 256,
+          "h1_state_mse": 0.000239,
+          "h1_wrench_mse": 0.00926
+        },
+        "Impact": {
+          "count": 35,
+          "h1_state_mse": 0.020187,
+          "h1_wrench_mse": 0.00022
+        }
+      },
+      "h1_transition_vs_steady": {
+        "transition_count": 105,
+        "transition_h1_state_mse": 0.044854,
+        "steady_h1_state_mse": 0.000157,
+        "transition_h1_wrench_mse": 0.002951,
+        "steady_h1_wrench_mse": 0.008421
+      },
+      "h1_by_action_norm": {
+        "low_act_q25_state_mse": 0.000174,
+        "high_act_q75_state_mse": 0.012813,
+        "low_act_q25_wrench_mse": 0.010379,
+        "high_act_q75_wrench_mse": 0.003535
+      },
+      "sliding_confusion_counts": {
+        "Free": 0,
+        "FirstContact": 0,
+        "Sticking": 271,
+        "Sliding": 3163,
+        "Impact": 0
+      },
+      "sliding_act_norm": {
+        "correct_mean": 0.0768,
+        "wrong_mean": 0.0589
+      },
+      "pred_mass_summary": {
+        "mean": 0.466768,
+        "std": 0.101008,
+        "min": 0.343741,
+        "max": 0.703376,
+        "corr_with_pred_mu": -0.2522
+      }
+    },
+    "peg_in_hole": {
+      "per_channel_h1_mse": [
+        0.005864,
+        0.003854,
+        0.00605,
+        37.768174,
+        20.081245,
+        22.105054,
+        6e-05,
+        8.1e-05,
+        9.3e-05,
+        0.400947,
+        0.176789,
+        0.301149,
+        0.000204,
+        0.000346,
+        0.002099
+      ],
+      "per_channel_h20_mse": [
+        0.130174,
+        0.081813,
+        0.440687,
+        2.158056,
+        1.237029,
+        139.483468,
+        0.001715,
+        0.001106,
+        0.001926,
+        0.383687,
+        0.03946,
+        0.028015,
+        0.002238,
+        0.002438,
+        0.004705
+      ],
+      "h1_by_mode": {
+        "Free": {
+          "count": 802,
+          "h1_state_mse": 2.728722,
+          "h1_wrench_mse": 0.042564
+        },
+        "FirstContact": {
+          "count": 53,
+          "h1_state_mse": 0.75963,
+          "h1_wrench_mse": 0.020236
+        },
+        "Sticking": {
+          "count": 621,
+          "h1_state_mse": 3.550238,
+          "h1_wrench_mse": 0.040604
+        },
+        "Sliding": {
+          "count": 21,
+          "h1_state_mse": 70.895738,
+          "h1_wrench_mse": 1.394863
+        },
+        "Impact": {
+          "count": 3,
+          "h1_state_mse": 720.998871,
+          "h1_wrench_mse": 14.291377
+        }
+      },
+      "h1_transition_vs_steady": {
+        "transition_count": 152,
+        "transition_h1_state_mse": 26.83666,
+        "steady_h1_state_mse": 2.971831,
+        "transition_h1_wrench_mse": 0.496058,
+        "steady_h1_wrench_mse": 0.042425
+      },
+      "h1_by_action_norm": {
+        "low_act_q25_state_mse": 0.009167,
+        "high_act_q75_state_mse": 10.771101,
+        "low_act_q25_wrench_mse": 0.001536,
+        "high_act_q75_wrench_mse": 0.175251
+      },
+      "sliding_confusion_counts": {
+        "Free": 89,
+        "FirstContact": 18,
+        "Sticking": 107,
+        "Sliding": 135,
+        "Impact": 10
+      },
+      "sliding_act_norm": {
+        "correct_mean": 0.9534,
+        "wrong_mean": 0.9627
+      },
+      "pred_mass_summary": {
+        "mean": 0.348653,
+        "std": 0.003813,
+        "min": 0.310421,
+        "max": 0.370931,
+        "corr_with_pred_mu": 0.1528
+      }
+    }
+  },
+  "exp3a_best": {
+    "compliant_prelift": {
+      "per_channel_h1_mse": [
+        0.000455,
+        2e-06,
+        0.000443,
+        0.000531,
+        2e-06,
+        0.000449,
+        3e-06,
+        0.000543,
+        0.000434,
+        5e-06,
+        0.000525,
+        0.000441,
+        0.067659,
+        0.065978,
+        0.066266,
+        0.068044,
+        2e-06,
+        2e-06,
+        1e-06,
+        3e-06,
+        2e-06,
+        1e-06,
+        0.000283
+      ],
+      "per_channel_h20_mse": [
+        0.005857,
+        1.2e-05,
+        0.021666,
+        0.005054,
+        2.9e-05,
+        0.021254,
+        2.2e-05,
+        0.00518,
+        0.021586,
+        3.2e-05,
+        0.005808,
+        0.022122,
+        0.023923,
+        0.025746,
+        0.025717,
+        0.02834,
+        8.9e-05,
+        6e-06,
+        1.9e-05,
+        6.9e-05,
+        1.2e-05,
+        1.4e-05,
+        0.024084
+      ],
+      "h1_by_mode": {
+        "Free": {
+          "count": 50,
+          "h1_state_mse": 0.137056,
+          "h1_wrench_mse": 8.5e-05
+        },
+        "Sticking": {
+          "count": 659,
+          "h1_state_mse": 0.000922,
+          "h1_wrench_mse": 0.017818
+        },
+        "Sliding": {
+          "count": 256,
+          "h1_state_mse": 0.000257,
+          "h1_wrench_mse": 0.024664
+        },
+        "Impact": {
+          "count": 35,
+          "h1_state_mse": 0.122952,
+          "h1_wrench_mse": 0.000319
+        }
+      },
+      "h1_transition_vs_steady": {
+        "transition_count": 105,
+        "transition_h1_state_mse": 0.1063,
+        "steady_h1_state_mse": 0.000746,
+        "transition_h1_wrench_mse": 0.005885,
+        "steady_h1_wrench_mse": 0.019501
+      },
+      "h1_by_action_norm": {
+        "low_act_q25_state_mse": 0.000179,
+        "high_act_q75_state_mse": 0.031667,
+        "low_act_q25_wrench_mse": 0.019863,
+        "high_act_q75_wrench_mse": 0.015021
+      },
+      "sliding_confusion_counts": {
+        "Free": 0,
+        "FirstContact": 0,
+        "Sticking": 200,
+        "Sliding": 3234,
+        "Impact": 0
+      },
+      "sliding_act_norm": {
+        "correct_mean": 0.0765,
+        "wrong_mean": 0.0574
+      },
+      "pred_mass_summary": {
+        "mean": 0.461005,
+        "std": 0.098246,
+        "min": 0.344845,
+        "max": 0.698895,
+        "corr_with_pred_mu": -0.2668
+      }
+    },
+    "peg_in_hole": {
+      "per_channel_h1_mse": [
+        0.007308,
+        0.003994,
+        0.007385,
+        44.50458,
+        21.797614,
+        21.600693,
+        0.000118,
+        8.4e-05,
+        8e-05,
+        0.451531,
+        0.192461,
+        0.286452,
+        0.00017,
+        0.000357,
+        0.001432
+      ],
+      "per_channel_h20_mse": [
+        0.149499,
+        0.082769,
+        0.476165,
+        5.800336,
+        2.107772,
+        130.548855,
+        0.001629,
+        0.001393,
+        0.001565,
+        0.402664,
+        0.023009,
+        0.030172,
+        0.001602,
+        0.002067,
+        0.002492
+      ],
+      "h1_by_mode": {
+        "Free": {
+          "count": 802,
+          "h1_state_mse": 3.516863,
+          "h1_wrench_mse": 0.048503
+        },
+        "FirstContact": {
+          "count": 53,
+          "h1_state_mse": 0.780571,
+          "h1_wrench_mse": 0.019721
+        },
+        "Sticking": {
+          "count": 621,
+          "h1_state_mse": 3.456885,
+          "h1_wrench_mse": 0.039366
+        },
+        "Sliding": {
+          "count": 21,
+          "h1_state_mse": 73.852816,
+          "h1_wrench_mse": 1.539304
+        },
+        "Impact": {
+          "count": 3,
+          "h1_state_mse": 775.298767,
+          "h1_wrench_mse": 11.696311
+        }
+      },
+      "h1_transition_vs_steady": {
+        "transition_count": 152,
+        "transition_h1_state_mse": 31.31489,
+        "steady_h1_state_mse": 3.060506,
+        "transition_h1_wrench_mse": 0.56867,
+        "steady_h1_wrench_mse": 0.033655
+      },
+      "h1_by_action_norm": {
+        "low_act_q25_state_mse": 0.013032,
+        "high_act_q75_state_mse": 11.834203,
+        "low_act_q25_wrench_mse": 0.002517,
+        "high_act_q75_wrench_mse": 0.173223
+      },
+      "sliding_confusion_counts": {
+        "Free": 63,
+        "FirstContact": 45,
+        "Sticking": 101,
+        "Sliding": 42,
+        "Impact": 108
+      },
+      "sliding_act_norm": {
+        "correct_mean": 0.9534,
+        "wrong_mean": 0.9599
+      },
+      "pred_mass_summary": {
+        "mean": 0.36651,
+        "std": 0.018327,
+        "min": 0.299907,
+        "max": 0.393932,
+        "corr_with_pred_mu": 0.6161
+      }
+    }
+  },
+  "exp3b_best": {
+    "compliant_prelift": {
+      "per_channel_h1_mse": [
+        0.000827,
+        1e-06,
+        0.000429,
+        0.000895,
+        0.0,
+        0.000428,
+        2e-06,
+        0.000828,
+        0.00042,
+        0.0,
+        0.000871,
+        0.000429,
+        0.052467,
+        0.053659,
+        0.052972,
+        0.054481,
+        1e-06,
+        1e-06,
+        1e-06,
+        1e-06,
+        0.0,
+        0.0,
+        0.000206
+      ],
+      "per_channel_h20_mse": [
+        0.002051,
+        7e-06,
+        0.019865,
+        0.001453,
+        2e-06,
+        0.019767,
+        8e-06,
+        0.001382,
+        0.020044,
+        0.0,
+        0.001548,
+        0.019828,
+        0.023443,
+        0.02403,
+        0.022967,
+        0.027026,
+        2e-06,
+        2e-06,
+        7e-06,
+        2e-06,
+        3.3e-05,
+        2e-05,
+        0.01557
+      ],
+      "h1_by_mode": {
+        "Free": {
+          "count": 50,
+          "h1_state_mse": 0.182395,
+          "h1_wrench_mse": 0.000863
+        },
+        "Sticking": {
+          "count": 659,
+          "h1_state_mse": 0.000229,
+          "h1_wrench_mse": 0.006066
+        },
+        "Sliding": {
+          "count": 256,
+          "h1_state_mse": 0.000235,
+          "h1_wrench_mse": 0.008223
+        },
+        "Impact": {
+          "count": 35,
+          "h1_state_mse": 0.005343,
+          "h1_wrench_mse": 0.000266
+        }
+      },
+      "h1_transition_vs_steady": {
+        "transition_count": 105,
+        "transition_h1_state_mse": 0.088689,
+        "steady_h1_state_mse": 0.00023,
+        "transition_h1_wrench_mse": 0.00357,
+        "steady_h1_wrench_mse": 0.006459
+      },
+      "h1_by_action_norm": {
+        "low_act_q25_state_mse": 0.000167,
+        "high_act_q75_state_mse": 0.02544,
+        "low_act_q25_wrench_mse": 0.007942,
+        "high_act_q75_wrench_mse": 0.003113
+      },
+      "sliding_confusion_counts": {
+        "Free": 0,
+        "FirstContact": 0,
+        "Sticking": 170,
+        "Sliding": 3264,
+        "Impact": 0
+      },
+      "sliding_act_norm": {
+        "correct_mean": 0.0761,
+        "wrong_mean": 0.0629
+      },
+      "pred_mass_summary": {
+        "mean": 0.464478,
+        "std": 0.111283,
+        "min": 0.322922,
+        "max": 0.747212,
+        "corr_with_pred_mu": -0.1025
+      }
+    },
+    "peg_in_hole": {
+      "per_channel_h1_mse": [
+        0.002931,
+        0.001834,
+        0.009249,
+        31.354332,
+        14.919799,
+        32.31612,
+        4.9e-05,
+        2e-05,
+        4.6e-05,
+        0.278412,
+        0.118022,
+        0.096234,
+        9.5e-05,
+        0.000224,
+        0.000457
+      ],
+      "per_channel_h20_mse": [
+        0.076031,
+        0.052076,
+        0.446853,
+        3.91407,
+        2.432767,
+        146.948466,
+        0.000707,
+        0.00046,
+        0.000374,
+        0.364186,
+        0.024342,
+        0.02371,
+        0.00014,
+        0.000705,
+        0.00111
+      ],
+      "h1_by_mode": {
+        "Free": {
+          "count": 802,
+          "h1_state_mse": 1.898993,
+          "h1_wrench_mse": 0.003989
+        },
+        "FirstContact": {
+          "count": 53,
+          "h1_state_mse": 0.823746,
+          "h1_wrench_mse": 0.016038
+        },
+        "Sticking": {
+          "count": 621,
+          "h1_state_mse": 5.169586,
+          "h1_wrench_mse": 0.026078
+        },
+        "Sliding": {
+          "count": 21,
+          "h1_state_mse": 60.765479,
+          "h1_wrench_mse": 2.292786
+        },
+        "Impact": {
+          "count": 3,
+          "h1_state_mse": 618.914647,
+          "h1_wrench_mse": 7.199251
+        }
+      },
+      "h1_transition_vs_steady": {
+        "transition_count": 152,
+        "transition_h1_state_mse": 23.072489,
+        "steady_h1_state_mse": 3.266145,
+        "transition_h1_wrench_mse": 0.483819,
+        "steady_h1_wrench_mse": 0.012203
+      },
+      "h1_by_action_norm": {
+        "low_act_q25_state_mse": 0.04704,
+        "high_act_q75_state_mse": 10.499336,
+        "low_act_q25_wrench_mse": 0.001711,
+        "high_act_q75_wrench_mse": 0.118275
+      },
+      "sliding_confusion_counts": {
+        "Free": 45,
+        "FirstContact": 63,
+        "Sticking": 101,
+        "Sliding": 67,
+        "Impact": 83
+      },
+      "sliding_act_norm": {
+        "correct_mean": 0.9534,
+        "wrong_mean": 0.9605
+      },
+      "pred_mass_summary": {
+        "mean": 0.343942,
+        "std": 0.061046,
+        "min": 0.241099,
+        "max": 0.729142,
+        "corr_with_pred_mu": 0.4502
+      }
+    }
+  }
+}

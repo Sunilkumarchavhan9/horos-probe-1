@@ -20,7 +20,7 @@
 ## 2. Key Gate Findings
 
 1. **Stage 3 Data Is Not RGB-D Compatible (`stage3_episodes_rgbd_compatible: false`):** Existing `stage3_production` `.npz` files contain only 23D/15D state vectors, 5D/6D actions, and 6-axis wrenches. There are zero RGB-D images, point clouds, camera matrices, or URDF/mesh assets in the repository.
-2. **Local GPU (`RTX 4050 6 GB`) Scope:** Sufficient for HCTT-256 Exp 3B (frozen 1D baseline) and lightweight ContactWorld JEPA inference (`1.6M–5.4M` params), but **insufficient** for PointWorld (~1B PTv3), GWM (Mast3R + 3D VAE + DiT), or PIN-WM (2DGS + differentiable physics).
+2. **Local GPU (`RTX 4050 6 GB`) Scope:** Verified sufficient for HCTT-256 Exp 3B (frozen 1D baseline, `1,555 MiB` VRAM), **insufficient** for PointWorld (~1B PTv3), GWM (Mast3R + 3D VAE + DiT), or PIN-WM (2DGS + differentiable physics), and **unmeasured / formally blocked** for ContactWorld (estimated ~2–6 GB leaves zero headroom on `6141 MiB`, upstream repo has no `LICENSE`, and `eval_planner.py` requires Linux-only `isaacgym`).
 3. **Recommended Next Gate (Requires Separate Human Approval):**
-   - **Option A (Hardware + Benchmark v0.1 Generation):** Provision >=24 GB / 40–80 GB GPU + Isaac Lab v2.3 / Isaac Sim 5.1 asset pipeline to generate Benchmark v0.1 `peg_in_hole` RGB-D + paired counterfactual episodes.
-   - **Option B (Local 6 GB First Step):** Reproduce lightweight ContactWorld JEPA baseline on its public Zarr dataset locally while preparing Isaac Lab URDF/camera assets.
+   - **Option A (Hardware + Benchmark v0.1 Generation):** Provision >=24 GB / 40–80 GB Linux GPU + Isaac Lab v2.3 / Isaac Sim 5.1 to generate Benchmark v0.1 `peg_in_hole` RGB-D + paired counterfactual episodes.
+   - **Option B (License & Isolated Linux Env):** Resolve `PokuangZhou/ContactWorld` licensing with upstream authors and run offline `eval_rollout.py` + `eval_planner.py` in an isolated Linux/mamba environment.

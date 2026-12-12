@@ -14,10 +14,14 @@
 - **Cameras (2 synchronized views):**
   1. **Wrist-mounted RGB-D:** `320 x 180` (compatible with PointWorld) + `640 x 480` native, capturing peg tip and hole rim during approach/insertion.
   2. **Workspace front-quarter RGB-D:** `320 x 180` / `640 x 480`, fixed extrinsic $T_{\text{cam}}^{\text{base}}$ and pinhole intrinsics $K$ logged per episode.
-- **Frequency & Synchronization:** Control/physics step `dt = 0.01 s` (`100 Hz`); synchronized observation logging at `20 Hz` (`50 ms` or `100 Hz` sub-sampled windows) with exact monotonic timestamps and zero-order hold verification.
+- **Frequency & Horizon Clock Alignment:**
+  - **Control clock:** `100 Hz` ($\Delta t_{\text{ctrl}} = 0.01\text{ s}$).
+  - **Observation clock:** `20 Hz` ($\Delta t_{\text{obs}} = 0.05\text{ s}$, exactly `5` control sub-steps per observation frame).
+  - **Prediction Horizon $H$:** Defined in **observation frames**, $H \in \{1, 3, 5, 10, 20\}$ (corresponding to `0.05 s`, `0.15 s`, `0.25 s`, `0.50 s`, and `1.00 s` ahead).
+  - **Action Alignment:** Each observation transition $k \to k+1$ is conditioned on the `5` intervening control sub-actions $a_{k,0:5} \in \mathbb{R}^{5 \times 6}$ executed between $t_k$ and $t_{k+1}$.
 
 ## 3. Action Sequence & Ground-Truth Audit Targets (Excluded from Model Inputs)
-- **Action Format:** 6-DoF end-effector delta pose / velocity command $a_t \in \mathbb{R}^6$ (`dx, dy, dz, droll, dpitch, dyaw`) over horizon $H \in \{1, 3, 5, 10, 20\}$.
+- **Action Format (Single Canonical Representation):** `action_representation = "ee_delta_pose_world_m_rad_per_10ms"`, a 6-DoF end-effector delta pose command $\Delta x = [\Delta p_x, \Delta p_y, \Delta p_z, \Delta \theta_x, \Delta \theta_y, \Delta \theta_z] \in \mathbb{R}^6$ per `10 ms` control sub-step, in **meters** (`m`) and **radians** (`rad`, XYZ Euler delta) expressed in the **world/base frame $\mathcal{W}$**. Over horizon $H$ observation frames, the action tensor has shape `(H, 5, 6)`.
 - **Observable Inputs (Model-Accessible):** RGB-D frames $(I_t, D_t)$, $(K, T_{\text{cam}}^{\text{base}})$, $(q_t, \dot{q}_t)$, 6-axis wrist wrench $w_t \in \mathbb{R}^6$, and future actions $a_{t:t+H}$.
 - **Privileged Simulator Ground Truth (Evaluation/Audit Only — NEVER Model Inputs):**
   - Ground-truth peg/hole 3D poses & dense 3D surface point trajectories,
@@ -28,11 +32,10 @@
 - **Ordinary Interaction Trajectories:**
   - Friction $\mu \in [0.15, 0.85]$, radial clearance $c \in [0.1\text{ mm}, 1.0\text{ mm}]$, peg mass $m \in [0.20\text{ kg}, 1.20\text{ kg}]$, initial lateral offset $\in [0, 3.0\text{ mm}]$, tilt $\in [0^\circ, 5^\circ]$.
   - Failure & recovery strata: `nominal_insertion`, `rim_impact_bounce`, `sliding_search_recovery`, `jamming_wedging_backoff`.
-- **Paired Counterfactual Scenarios:**
-  - Identical initial state $(q_0, T_0^{\text{peg}}, D_0, I_0)$ and identical action sequence $a_{0:T}$ replayed in simulation under controlled single-factor perturbations:
-    - $\text{do}(\mu \leftarrow \mu_{\text{low}}=0.20)$ vs $\text{do}(\mu \leftarrow \mu_{\text{high}}=0.80)$,
-    - $\text{do}(m \leftarrow 0.25\text{ kg})$ vs $\text{do}(m \leftarrow 1.00\text{ kg})$,
-    - $\text{do}(c \leftarrow 0.15\text{ mm})$ vs $\text{do}(c \leftarrow 0.60\text{ mm})$.
+- **Paired Counterfactual Scenarios (Initialization Rules):**
+  - Hold initial robot joint state $q_0$, end-effector/peg pose $T_0^{\text{peg}}$, and control action sequence $a_{0:T}$ fixed across paired episodes, grouped under a shared `counterfactual_pair_id`.
+  - **Geometry-preserving interventions ($\mu$, $m$):** Share identical initial RGB-D observations $(I_0, D_0)$ when peg and hole geometry are unchanged.
+  - **Geometry-altering interventions (clearance $c$):** Render each clearance variant ($c = 0.15\text{ mm}$ vs. $c = 0.60\text{ mm}$) **separately** so $(I_0, D_0)$ accurately reflects the intervened hole geometry.
 
 ## 5. Split Design & Evaluation Metrics
 - **Splits (Seed-Isolated):** `train` (70%), `val` (10%), `calib` (10% — conformal calibration only), `test` (10% — locked single-use evaluation).

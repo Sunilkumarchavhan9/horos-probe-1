@@ -1,0 +1,28 @@
+{
+  "manifest_version": "PROBE1_PHASE0_2_REPRODUCIBILITY_V1",
+  "branch": "research/probe1-phase0-2-benchmark-readiness",
+  "isaac_lab_version": "2.3",
+  "isaac_sim_version": "5.1",
+  "frozen_1d_reference": {
+    "experiment_id": "hctt256_stage3_exp3b_conservative_lr_v1",
+    "checkpoint": "Research-002/experiments/hctt256_fourth_training/checkpoints/exp3b_v1/best.pt",
+    "sha256": "7167d72c015abd30e7f4d4d107e9c6e9a06bb583cca0fb5d3444f9063f6be4bf"
+  },
+  "external_baseline": {
+    "repo": "PokuangZhou/ContactWorld",
+    "pinned_commit": "8d0d0edff44f2bb28b58d96e3cf638088589e789",
+    "status": "FORMALLY_BLOCKED"
+  },
+  "file_sha256": {
+    "Research-003/src/probe1_3d/__init__.py": "dbaacaf5ae9f997c055fd830c5cf879c630f7baf29c0b0340f896c851ccd5812",
+    "Research-003/src/probe1_3d/sim_assets.py": "1e6ff5e1f40a4d893ff60640e4484f536e8f71262c5802b61919731a9c0f0e36",
+    "Research-003/src/probe1_3d/isaac_peginhole_env.py": "a762d51b6683d13c1463c1ae41e7c3777d5da21b67b977f12bcd9111681e3fbd",
+    "Research-003/src/probe1_3d/dataset_schema.py": "2a544b13c5c6ae5008e4e07c04c1f72d8da41dd69ac09e438b9cc57543e183ed",
+    "Research-003/src/probe1_3d/hctt_adapter.py": "22cd9f00014e1053163bda91c4a7316b5ad68dacaa3ad3547b9a9561ce5e1fe6",
+    "Research-003/tests/test_phase02_benchmark_infra.py": "7e99dcb6ce2bb77b676e8edd3959d8ae7e39fe885afaf42cdd4ba127402666a5",
+    "Research-003/frontier_3d_world_model/PROBE1_3D_BENCHMARK_V0.1.md": "98314ac8a3033e330843316f482a62a0e64d610151baae53ce4bfb0cba502c5c",
+    "Research-003/frontier_3d_world_model/PROBE1_BASELINE_COMPUTE_FEASIBILITY.md": "f9ce91ff6916f1dcb8ee9ad613b0f6407ed229112793722b105f4f4a913e5d73",
+    "Research-003/frontier_3d_world_model/PROBE1_LITERATURE_VERIFICATION_REGISTER.md": "c20e790bd4b2929844f630084f62b9c48d39f44dd478dd0691e5dfa245fba62e",
+    "Research-003/frontier_3d_world_model/PROBE1_CONTACTWORLD_REPRODUCTION_REPORT.md": "c06f716972565272d8b1f7c29495711e85c296497368de27bd1ee7256710c841"
+  }
+}

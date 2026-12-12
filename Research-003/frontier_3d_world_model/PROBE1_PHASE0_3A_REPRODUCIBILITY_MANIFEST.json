@@ -1,0 +1,44 @@
+{
+  "manifest_version": "PROBE1_PHASE0_3A_REPRODUCIBILITY_V1",
+  "branch": "research/probe1-phase0-3a-runtime-qualification",
+  "base_commit": "97fb9adb888faea30323183ee40945965964959c",
+  "pinned_runtime": {
+    "isaacsim": "5.1.0",
+    "isaaclab_tag": "v2.3.2",
+    "isaaclab_commit": "37ddf626871758333d6ed89cf64ad702aef127d0"
+  },
+  "pinned_robot_asset": {
+    "repo": "https://github.com/frankaemika/franka_ros",
+    "commit": "ddd2fffd9de44b02ad15b4bbb2bfa2cec4d60d98",
+    "license": "Apache-2.0"
+  },
+  "local_host_audit": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "numpy": "2.5.2",
+    "h5py": "3.16.0",
+    "pytest": "9.0.2",
+    "gpu": "NVIDIA GeForce RTX 4050 Laptop GPU (6141 MiB)",
+    "nvidia_driver": "617.42",
+    "isaac_lab_installed": false
+  },
+  "test_results": {
+    "command": "pytest Research-003/tests -v",
+    "passed": 13,
+    "failed": 0,
+    "duration_s": 1.36
+  },
+  "file_sha256": {
+    "Research-003/src/probe1_3d/runtime_preflight.py": "64eedad03761b10d81b401ba214ef2e3ff3834cea2f57abaf476452076dd37f5",
+    "Research-003/src/probe1_3d/isaac_peginhole_env.py": "82ea7e2b1a57070c81b77c74a538eccc59cccb1c5a41dbd1dfb7439a44192cac",
+    "Research-003/tests/test_phase03a_runtime_preflight.py": "799b65e3edb6e361dc59458002fbc48584af566db61e4240d1446faa9aceb395",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_RUNTIME_REQUIREMENTS.md": "8fbeda3da52234055e315360b97ca1cc4784ba184d432d5ca6596fd526b120a1",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_GPU_DEPLOYMENT_ANALYSIS.md": "81429c145c3bb6f86695f9c4e90f37b69af7f67b9b6d57875f2ed3b8d58f1f04",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_ISAAC_INSTALLATION_RUNBOOK.md": "9c7150b538b9dc2da059e18c7456080413ba25345e8e0f950b617f28585f53fa",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_DEPENDENCY_LOCK.json": "7762b35490ccda7de600c4042e7a31c5106e95c55b0c031de17d6f331885654a",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_FRANKA_ASSET_INTEGRATION.md": "8fb8af771c27d712af9315cad919a4b5e381546441cae7f85f54c512e072a917",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_SCENE_VALIDATION_REPORT.md": "b77e4012166fe0bce9a8d5d2b7b16372901ff7093323a61b0ec3f7c42915f803",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_SMOKE_TEST_PROTOCOL.md": "9315cc6ba7df73c7b3a9541a7c218b27cf856db2adf003c05d43cef4503cbe15",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_3A_EXIT_REVIEW.md": "155f9fa512ecb84bd80aaca52a2b6fd09cc3def4100c0298a7570d7f3e415e65"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "lock_version": "PROBE1_PHASE0_3A_DEPENDENCY_LOCK_V1",
+  "target_platform": {
+    "os": "Ubuntu 22.04 LTS x86_64",
+    "glibc_min": "2.35",
+    "python": "3.11.x",
+    "nvidia_driver_min_linux": "580.65.06",
+    "gpu_vram_min_mib": 16384,
+    "gpu_vram_target_mib": 24576,
+    "ram_min_gb": 32,
+    "disk_free_min_gb": 50
+  },
+  "pinned_simulator": {
+    "isaacsim_pip": "isaacsim==5.1.0",
+    "isaacsim_index": "https://pypi.nvidia.com",
+    "isaaclab_repo": "https://github.com/isaac-sim/IsaacLab.git",
+    "isaaclab_tag": "v2.3.2",
+    "isaaclab_commit": "37ddf626871758333d6ed89cf64ad702aef127d0"
+  },
+  "pinned_assets": {
+    "franka_ros_repo": "https://github.com/frankaemika/franka_ros",
+    "franka_ros_commit": "ddd2fffd9de44b02ad15b4bbb2bfa2cec4d60d98",
+    "franka_license": "Apache-2.0"
+  },
+  "probe1_3d_cpu_dependencies": {
+    "numpy": ">=1.26,<3.0",
+    "h5py": ">=3.11,<4.0",
+    "pytest": ">=8.0"
+  }
+}

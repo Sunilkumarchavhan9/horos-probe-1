@@ -32,16 +32,17 @@ from probe1_3d.isaac_peginhole_env import (  # noqa: E402
 )
 from probe1_3d.sim_assets import (  # noqa: E402
     PegFixtureGeometrySpec,
-    build_7dof_peg_robot_urdf,
+    build_franka_panda_peg_urdf,
     generate_cylinder_obj,
     generate_hole_fixture_obj,
+    validate_obj_mesh_watertight,
     validate_urdf_structure,
 )
 
 
 def test_urdf_and_mesh_assets_valid():
     spec = PegFixtureGeometrySpec()
-    urdf = build_7dof_peg_robot_urdf(peg_length_m=spec.peg_length_m, peg_diameter_m=spec.peg_diameter_m)
+    urdf = build_franka_panda_peg_urdf(peg_length_m=spec.peg_length_m, peg_diameter_m=spec.peg_diameter_m)
     info = validate_urdf_structure(urdf)
     assert info["valid"] is True
     assert info["num_revolute_joints"] == 7
@@ -50,7 +51,8 @@ def test_urdf_and_mesh_assets_valid():
     hole_obj, hole_stats = generate_hole_fixture_obj(spec.hole_radius_m, spec.hole_radius_m + 0.015, spec.hole_depth_m, spec.radial_segments)
     assert peg_stats["num_vertices"] > 0 and peg_stats["num_faces"] > 0
     assert hole_stats["num_vertices"] > 0 and hole_stats["num_faces"] > 0
-    assert "v " in peg_obj and "f " in hole_obj
+    assert validate_obj_mesh_watertight(peg_obj)["watertight"] is True
+    assert validate_obj_mesh_watertight(hole_obj)["watertight"] is True
 
 
 def test_cameras_tactile_and_episode_recorder():
@@ -172,9 +174,9 @@ def test_hctt_15d_non_privileged_adapter():
     }
     s15 = adapter.convert_step(obs)
     assert s15.shape == (15,)
-    assert np.allclose(s15[:3], [2.0, -1.0, 15.0], atol=1e-4)
+    assert np.allclose(s15[:3], [2.0, -1.0, 75.0], atol=1e-4)  # 15 mm EE + 60 mm peg tip along +Z
     assert np.allclose(s15[3:6], [10.0, 0.0, -20.0], atol=1e-4)
-    assert np.allclose(s15[9:15], [0.5, -0.2, 3.0, 0.01, 0.0, 0.0], atol=1e-5)
+    assert np.allclose(s15[9:15], [0.5, -0.2, 3.0, 0.01 + 0.06 * (-0.2), 0.0 - 0.06 * 0.5, 0.0], atol=1e-5)
 
     obs_leaked = dict(obs, peg_pose_se3=np.eye(4))
     with pytest.raises(ValueError, match="Privileged"):

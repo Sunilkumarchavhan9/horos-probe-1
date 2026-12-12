@@ -11,11 +11,12 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import hashlib
+import importlib
 import json
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
-from .sim_assets import PegFixtureGeometrySpec
+from .sim_assets import FRANKA_PINNED_COMMIT, PegFixtureGeometrySpec
 
 
 ACTION_REPRESENTATION_ID = "ee_delta_pose_world_m_rad_per_10ms"
@@ -161,6 +162,81 @@ def assert_no_privileged_keys(obs_dict: Dict[str, Any]) -> None:
     leaked = PRIVILEGED_KEYS & set(obs_dict.keys())
     if leaked:
         raise ValueError(f"Privileged ground-truth keys forbidden in observable inputs: {sorted(leaked)}")
+
+
+@dataclass(frozen=True)
+class PhysicsMaterialConfig:
+    static_friction: float = 0.50
+    dynamic_friction: float = 0.45
+    restitution: float = 0.05
+    contact_offset_m: float = 0.001
+    rest_offset_m: float = 0.0
+
+
+def check_isaac_lab_runtime() -> Dict[str, Any]:
+    """Detects whether Isaac Sim 5.1 / Isaac Lab 2.3 are installed in the active Python environment."""
+    found = {}
+    for mod in ("isaacsim", "isaaclab", "omni.isaac.lab"):
+        try:
+            m = importlib.import_module(mod)
+            found[mod] = getattr(m, "__version__", "installed")
+        except Exception:
+            found[mod] = None
+    available = any(v is not None for v in found.values())
+    return {
+        "isaac_lab_available": available,
+        "modules": found,
+        "target_isaac_lab_version": "2.3",
+        "target_isaac_sim_version": "5.1",
+    }
+
+
+def build_isaac_lab_scene_descriptor(
+    env_cfg: IsaacLabPegInHoleEnvConfig,
+    material: Optional[PhysicsMaterialConfig] = None,
+) -> Dict[str, Any]:
+    """Builds the static Isaac Lab v2.3 / Isaac Sim 5.1 scene descriptor without faking physics."""
+    mat = material or PhysicsMaterialConfig()
+    return {
+        "isaac_lab_version": env_cfg.isaac_lab_version,
+        "isaac_sim_version": env_cfg.isaac_sim_version,
+        "robot_articulation": {
+            "name": "panda",
+            "upstream_commit": FRANKA_PINNED_COMMIT,
+            "num_dof": 7,
+            "tool_link": "peg_link",
+        },
+        "hole_fixture": {
+            "clearance_mm": env_cfg.geometry.clearance_mm,
+            "hole_depth_m": env_cfg.geometry.hole_depth_m,
+            "collision_approximation": "mesh_decomposition",
+        },
+        "physics_material": asdict(mat),
+        "cameras": {
+            "wrist_rgbd": {
+                "resolution": [env_cfg.wrist_camera.width, env_cfg.wrist_camera.height],
+                "intrinsics": env_cfg.wrist_camera.intrinsics_matrix().tolist(),
+                "extrinsics": env_cfg.wrist_camera.extrinsics_matrix().tolist(),
+            },
+            "workspace_rgbd": {
+                "resolution": [env_cfg.workspace_camera.width, env_cfg.workspace_camera.height],
+                "intrinsics": env_cfg.workspace_camera.intrinsics_matrix().tolist(),
+                "extrinsics": env_cfg.workspace_camera.extrinsics_matrix().tolist(),
+            },
+        },
+        "tactile_sensor": asdict(env_cfg.tactile),
+    }
+
+
+def instantiate_isaac_lab_scene(env_cfg: IsaacLabPegInHoleEnvConfig) -> Any:
+    """Instantiates the actual Isaac Lab scene; fails closed if Isaac Lab/Sim is not installed."""
+    rt = check_isaac_lab_runtime()
+    if not rt["isaac_lab_available"]:
+        raise RuntimeError(
+            "Isaac Lab v2.3 / Isaac Sim 5.1 runtime is not installed in this environment; "
+            "refusing to substitute synthetic physics."
+        )
+    raise NotImplementedError("Isaac Lab InteractiveScene instantiation requires live Isaac Sim app context.")
 
 
 class DeterministicEpisodeRecorder:

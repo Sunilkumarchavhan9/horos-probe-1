@@ -114,8 +114,54 @@ def assign_grouped_splits(
     return assigned
 
 
+MODEL_INPUT_ALLOWLIST = frozenset({
+    "timestamps_s",
+    "wrist_rgb",
+    "wrist_depth",
+    "workspace_rgb",
+    "workspace_depth",
+    "camera_calibration",
+    "q",
+    "dq",
+    "ee_pose_se3",
+    "ee_twist",
+    "wrench_6d",
+    "taxel_forces_3d",
+    "control_subactions",
+    "wrist_rgb_shape",
+    "wrist_depth_shape",
+    "workspace_rgb_shape",
+    "workspace_depth_shape",
+})
+
+
+def _recursive_find_forbidden_keys(obj: Any, forbidden: frozenset[str], path: str = "") -> List[str]:
+    hits: List[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            cur = f"{path}.{k}" if path else str(k)
+            if str(k) in forbidden:
+                hits.append(cur)
+            hits.extend(_recursive_find_forbidden_keys(v, forbidden, cur))
+    elif isinstance(obj, (list, tuple)):
+        for idx, item in enumerate(obj):
+            hits.extend(_recursive_find_forbidden_keys(item, forbidden, f"{path}[{idx}]"))
+    return hits
+
+
+def validate_manifest_records(records: Sequence[EpisodeManifestRecord]) -> None:
+    """Rejects duplicate episode IDs and invalid schema versions."""
+    seen_ids: set[str] = set()
+    for rec in records:
+        if rec.schema_version != DATASET_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported schema_version={rec.schema_version!r}.")
+        if rec.episode_id in seen_ids:
+            raise ValueError(f"Duplicate episode_id detected in manifest: {rec.episode_id!r}.")
+        seen_ids.add(rec.episode_id)
+
+
 class SplitFirewall:
-    """Enforces strict access control over calib and test splits."""
+    """Enforces strict access control, allowlisting, recursive privileged-key rejection, and hash checks."""
 
     def __init__(self, *, allow_calib: bool = False, allow_test: bool = False) -> None:
         self.allow_calib = bool(allow_calib)
@@ -129,9 +175,36 @@ class SplitFirewall:
         if split_name == "test" and not self.allow_test:
             raise PermissionError("Access to 'test' split is blocked by SplitFirewall.")
 
-    def filter_inputs_for_model(self, episode_payload: Dict[str, Any], *, split_name: str) -> Dict[str, Any]:
+    def filter_inputs_for_model(
+        self,
+        episode_payload: Dict[str, Any],
+        *,
+        split_name: str,
+        expected_obs_sha256: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        import numpy as np
+        from .isaac_peginhole_env import PRIVILEGED_KEYS
+
         self.assert_split_access_permitted(split_name)
-        from .isaac_peginhole_env import assert_no_privileged_keys
         obs = dict(episode_payload["observables"])
-        assert_no_privileged_keys(obs)
+
+        # 1. Recursive privileged-key check across nested dicts/lists
+        priv_hits = _recursive_find_forbidden_keys(obs, PRIVILEGED_KEYS)
+        if priv_hits:
+            raise ValueError(f"Privileged keys detected in nested observables: {priv_hits}")
+
+        # 2. Explicit model-input allowlist check
+        unknown_keys = set(obs.keys()) - MODEL_INPUT_ALLOWLIST
+        if unknown_keys:
+            raise ValueError(f"Unapproved/unknown keys rejected by model-input allowlist: {sorted(unknown_keys)}")
+
+        # 3. Array payload metadata validation (finite, non-empty)
+        for k, v in obs.items():
+            if isinstance(v, np.ndarray):
+                if v.size == 0 or not np.all(np.isfinite(v)):
+                    raise ValueError(f"Invalid or non-finite array payload for key {k!r}.")
+
+        # 4. Optional hash verification before consumption
+        if expected_obs_sha256 is not None and episode_payload.get("obs_payload_sha256") != expected_obs_sha256:
+            raise ValueError("Observables SHA-256 hash mismatch before model consumption.")
         return obs

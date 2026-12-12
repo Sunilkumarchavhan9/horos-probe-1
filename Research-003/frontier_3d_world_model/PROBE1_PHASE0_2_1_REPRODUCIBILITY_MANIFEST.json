@@ -1,0 +1,47 @@
+{
+  "manifest_version": "PROBE1_PHASE0_2_1_REPRODUCIBILITY_V1",
+  "branch": "research/probe1-phase0-2-1-physical-interface-validation",
+  "base_commit": "b872dedb32c427b97869f8118754684d6eb4bde5",
+  "franka_asset": {
+    "repo": "https://github.com/frankaemika/franka_ros",
+    "commit": "ddd2fffd9de44b02ad15b4bbb2bfa2cec4d60d98",
+    "license": "Apache-2.0"
+  },
+  "dependencies": {
+    "python": "3.12.10",
+    "numpy": "2.5.2",
+    "h5py": "3.16.0",
+    "pytest": "9.0.2",
+    "torch": "2.14.1+cu126"
+  },
+  "hardware_and_simulator": {
+    "gpu": "NVIDIA GeForce RTX 4050 Laptop GPU (6141 MiB)",
+    "isaac_lab_2_3_installed": false,
+    "isaac_sim_5_1_installed": false,
+    "contactworld_status": "FORMALLY_BLOCKED"
+  },
+  "test_results": {
+    "command": "pytest Research-003/tests -v",
+    "passed": 10,
+    "failed": 0,
+    "duration_s": 0.81
+  },
+  "file_sha256": {
+    ".github/workflows/research-003-tests.yml": "d5406ff9610e7e7456a42421692083b45b45aa600129d2dccbf46138df288d68",
+    "Research-003/src/probe1_3d/__init__.py": "dbaacaf5ae9f997c055fd830c5cf879c630f7baf29c0b0340f896c851ccd5812",
+    "Research-003/src/probe1_3d/sim_assets.py": "229f83c0a0a5669c6fd14adce8d25b100dff8ed316de22a2a0e953127ee06373",
+    "Research-003/src/probe1_3d/isaac_peginhole_env.py": "ebfb0f54b2b4680dcf3ad6ef18fe6c0d7e856a2aaa4edfc36d74060375981164",
+    "Research-003/src/probe1_3d/dataset_schema.py": "3ed946293a247909ba4f9b091e681181d586fc9832284ae699e3ddf9305899d7",
+    "Research-003/src/probe1_3d/data_storage.py": "bdae2fc8200ca2c88e7cffdde3e639f8639ba0fdd1f5c87fa5cd0bccc46a3d50",
+    "Research-003/src/probe1_3d/hctt_adapter.py": "fc0a22056a48b07b8893f10f33025d708f1d31719787358a69624ae6a770ee3f",
+    "Research-003/tests/test_phase02_benchmark_infra.py": "d5d1aad5495f067cc2a3f2aa4667b17b6b93a708f5de303c24ba868857a51e15",
+    "Research-003/tests/test_phase021_physical_interfaces.py": "100e82a11243210b9c7c39cf5165e97e996e2d09e24a26217b5cabb9166d46ef",
+    "Research-003/frontier_3d_world_model/PROBE1_HCTT15D_COMPATIBILITY_AUDIT.md": "42f603a75b43f685e7fd095a74d1565599928a2431c9b83ea74114e6d6f6344c",
+    "Research-003/frontier_3d_world_model/PROBE1_HCTT15D_COMPATIBILITY_REPORT.json": "88897f6b52d9dee0e070aca2d4e2603c036f226c6847a731910f80f9d211ccc7",
+    "Research-003/frontier_3d_world_model/PROBE1_ROBOT_ASSET_VALIDATION.md": "0cf86e8287ab7c2804876132e362573ccab1058ac68d4fdb4a55486e32e315b6",
+    "Research-003/frontier_3d_world_model/PROBE1_SIMULATOR_INTEGRATION_REPORT.md": "1afdc125451afc1e46adc6d010e4c98700e82cd798b0ccd1da940f844bfb1434",
+    "Research-003/frontier_3d_world_model/PROBE1_DATA_STORAGE_SPEC.md": "4e9a016864196f0d4e2c79ced495712e8fb3c389bc9322def7fe57e592c9a121",
+    "Research-003/frontier_3d_world_model/PROBE1_DATA_FIREWALL_AUDIT.md": "d47188a3b65d3389b5e3c2c2f13ed202c6031d50a5312260129bb97f74f1280e",
+    "Research-003/frontier_3d_world_model/PROBE1_PHASE0_2_1_EXIT_REVIEW.md": "86761a1e4f2a7ef9902aefb96073bbd13ad95949af69f2877778f521c4f5ff03"
+  }
+}

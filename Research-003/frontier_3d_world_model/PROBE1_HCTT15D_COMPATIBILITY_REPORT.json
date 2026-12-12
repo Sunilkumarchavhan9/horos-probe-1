@@ -1,0 +1,14 @@
+{
+  "audit_version": "PROBE1_HCTT15D_COMPATIBILITY_V0.2.1",
+  "frozen_reference_checkpoint": "Research-002/experiments/hctt256_fourth_training/checkpoints/exp3b_v1/best.pt",
+  "frozen_reference_sha256": "7167d72c015abd30e7f4d4d107e9c6e9a06bb583cca0fb5d3444f9063f6be4bf",
+  "state_and_wrench_contract": "MATHEMATICALLY_ADAPTED",
+  "action_unit_conversion": "MATHEMATICALLY_ADAPTED_M_RAD_TO_MM_DEG",
+  "full_benchmark_v01_compatibility": "INCOMPATIBLE_REFERENCE_FOR_VARYING_MASS_AND_RGBD",
+  "reasons": [
+    "Stage 3 peg_in_hole training data had constant mass_kg=0.35 whereas Benchmark v0.1 varies mass in [0.20, 1.20] kg.",
+    "HCTT-256 Exp 3B accepts 15D state + 6D action only and cannot ingest Benchmark v0.1 RGB-D or 64x3 tactile tensors.",
+    "Original PegInHoleEnv uses peg-centered [mm, deg] deltas (50 Hz default / 100 Hz Stage 3) rather than 7-DoF Panda FK."
+  ],
+  "adapter_class": "Research-003/src/probe1_3d/hctt_adapter.py::HCTT15DNonPrivilegedAdapter"
+}

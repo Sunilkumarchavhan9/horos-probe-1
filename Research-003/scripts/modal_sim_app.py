@@ -74,6 +74,10 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         isaaclab_repo: str = "/opt/IsaacLab",
         output_dir: str = MODAL_SMOKE_TEST_REPORT_DIR,
         accept_nvidia_eula: bool = False,
+        approve_remote_image_build: bool = False,
+        approve_gpu_provisioning: bool = False,
+        approve_paid_job_execution: bool = False,
+        approve_remote_artifact_write: bool = False,
         approver_identity: str = "",
     ) -> Dict[str, Any]:
         """Execute Phase 0.3B smoke test on Modal L40S only after explicit approval."""
@@ -82,13 +86,14 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
 
         gate = HumanApprovalGate(
             nvidia_eula_accepted=accept_nvidia_eula,
-            approve_remote_image_build=True,
-            approve_gpu_provisioning=True,
-            approve_paid_job_execution=True,
-            approve_remote_artifact_write=True,
+            approve_remote_image_build=approve_remote_image_build,
+            approve_gpu_provisioning=approve_gpu_provisioning,
+            approve_paid_job_execution=approve_paid_job_execution,
+            approve_remote_artifact_write=approve_remote_artifact_write,
             approver_identity=approver_identity,
         )
-        gate.require_for_action("paid_execute")
+        for action in ("gpu_provision", "paid_execute", "remote_write"):
+            gate.require_for_action(action)
 
         os.environ["ACCEPT_EULA"] = "Y"
         os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"
@@ -187,6 +192,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             isaaclab_repo=job_cfg.isaaclab_repo,
             output_dir=job_cfg.output_dir,
             accept_nvidia_eula=gate.nvidia_eula_accepted,
+            approve_remote_image_build=gate.approve_remote_image_build,
+            approve_gpu_provisioning=gate.approve_gpu_provisioning,
+            approve_paid_job_execution=gate.approve_paid_job_execution,
+            approve_remote_artifact_write=gate.approve_remote_artifact_write,
             approver_identity=gate.approver_identity or "",
         )
     print(json.dumps(redact_secrets(result), indent=2))

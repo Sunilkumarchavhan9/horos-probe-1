@@ -198,7 +198,13 @@ class ModalJobConfig:
     def __post_init__(self) -> None:
         if not self.job_id.strip():
             raise ValueError("job_id must be non-empty.")
-        if self.job_kind not in ("smoke_test", "phase03f_qualification", "physics_pass", "rgbd_replay"):
+        if self.job_kind not in (
+            "smoke_test",
+            "phase03f_qualification",
+            "phase03g_qualification",
+            "physics_pass",
+            "rgbd_replay",
+        ):
             raise ValueError(f"Unsupported job_kind: {self.job_kind!r}")
         if self.max_duration_seconds <= 0 or self.max_duration_seconds > MODAL_TIMEOUT_SECONDS:
             raise ValueError(
@@ -269,6 +275,20 @@ def plan_or_validate_modal_job(
     infra = infra_cfg or ModalSimInfraConfig()
     effective_dry_run = bool(job_cfg.dry_run or infra.dry_run)
 
+    cost_and_timeout_limitations = {
+        "estimated_runtime_compute_cost_usd": job_cfg.estimated_max_cost_usd(),
+        "configured_spend_estimate_limit_usd": job_cfg.max_spend_usd,
+        "is_hard_billing_cap": False,
+        "cold_image_build_excluded": True,
+        "subprocess_timeout_seconds": job_cfg.max_duration_seconds,
+        "modal_container_timeout_seconds": infra.timeout_seconds,
+        "note": (
+            "Estimated runtime compute cost is NOT a hard Modal billing cap; cold image "
+            "build cost is excluded, and subprocess_timeout_seconds does not cover image build "
+            "or container startup/teardown."
+        ),
+    }
+
     if effective_dry_run:
         return redact_secrets(
             {
@@ -282,6 +302,7 @@ def plan_or_validate_modal_job(
                 "infra_config": asdict(infra),
                 "pinned_versions": infra.pinned_versions(),
                 "volume_mounts": infra.volume_mounts(),
+                "cost_and_timeout_limitations": cost_and_timeout_limitations,
                 "attestation": build_runtime_gpu_attestation(
                     gpu_name=None,
                     gpu_vram_mib=None,
@@ -304,5 +325,6 @@ def plan_or_validate_modal_job(
             "infra_config": asdict(infra),
             "pinned_versions": infra.pinned_versions(),
             "volume_mounts": infra.volume_mounts(),
+            "cost_and_timeout_limitations": cost_and_timeout_limitations,
         }
     )

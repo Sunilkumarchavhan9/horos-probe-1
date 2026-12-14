@@ -122,7 +122,25 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         os.environ["ACCEPT_EULA"] = "Y"
         os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"
 
-        if job_kind == "phase03f_qualification":
+        if job_kind == "phase03g_qualification":
+            cmd = [
+                sys.executable,
+                "Research-003/scripts/run_phase03g_qualification.py",
+                "--isaaclab-repo",
+                isaaclab_repo,
+                "--output-dir",
+                output_dir,
+                "--execute",
+                "--accept-nvidia-eula",
+                "--approve-remote-image-build",
+                "--approve-gpu-provisioning",
+                "--approve-paid-job-execution",
+                "--approve-remote-artifact-write",
+                "--approver",
+                approver_identity,
+            ]
+            report_filename = "phase03g_qualification_report.json"
+        elif job_kind == "phase03f_qualification":
             cmd = [
                 sys.executable,
                 "Research-003/scripts/run_phase03f_qualification.py",
@@ -152,13 +170,24 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
                 "--execute",
             ]
             report_filename = "phase03b_smoke_test_report.json"
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=max_duration_seconds,
-            check=False,
-        )
+
+        timed_out = False
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=max_duration_seconds,
+                check=False,
+            )
+            returncode = proc.returncode
+            stdout_text = proc.stdout
+            stderr_text = proc.stderr
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            returncode = 124
+            stdout_text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+            stderr_text = f"Subprocess timed out after {max_duration_seconds}s: {exc}"
         sim_outputs_volume.commit()
         kit_cache_volume.commit()
 
@@ -219,9 +248,12 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         return redact_secrets(
             {
                 "job_id": job_id,
-                "returncode": proc.returncode,
-                "stdout": proc.stdout,
-                "stderr": proc.stderr,
+                "job_kind": job_kind,
+                "returncode": returncode,
+                "timed_out": timed_out,
+                "stdout": stdout_text,
+                "stderr": stderr_text,
+                "report_path": str(Path(output_dir) / report_filename),
                 "attestation": attestation,
             }
         )
@@ -232,7 +264,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--job-id", default="phase03b-smoke-dry-run")
     parser.add_argument(
         "--job-kind",
-        choices=("smoke_test", "phase03f_qualification", "physics_pass", "rgbd_replay"),
+        choices=("smoke_test", "phase03f_qualification", "phase03g_qualification", "physics_pass", "rgbd_replay"),
         default="smoke_test",
     )
     parser.add_argument("--max-duration-seconds", type=int, default=900)

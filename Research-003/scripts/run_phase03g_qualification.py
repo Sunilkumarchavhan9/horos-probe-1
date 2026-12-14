@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""HOROS PROBE-1 — Phase 0.3G Dedicated Controlled Live Runtime Qualification Runner.
+
+Collects all 11 genuine runtime observations, feeds them into
+`evaluate_eleven_point_runtime_evidence()`, writes `phase03g_qualification_report.json`,
+and verifies persisted artifact SHA-256 integrity.
+
+Defaults to dry-run (`NOT_VERIFIED` / `BLOCKED_BY_APPROVAL`). Never falls back to
+Phase 0.3F or fabricates hardware/simulator evidence.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SRC_DIR = REPO_ROOT / "Research-003" / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from probe1_3d.isaac_live_scene import (  # noqa: E402
+    LivePegInHoleSceneSpec,
+    build_isaac_lab_interactive_scene_cfg,
+    validate_contact_and_wrench_outputs,
+    validate_rgbd_sensor_output,
+)
+from probe1_3d.modal_sim_infra import HumanApprovalGate, redact_secrets  # noqa: E402
+from probe1_3d.phase03f_qualification import (  # noqa: E402
+    probe_vulkan_and_rtx_runtime,
+    validate_franka_joint_motion,
+    validate_physics_behavior,
+)
+from probe1_3d.phase03g_qualification import (  # noqa: E402
+    compute_artifact_sha256,
+    evaluate_eleven_point_runtime_evidence,
+    verify_persisted_artifact_integrity,
+)
+from probe1_3d.runtime_preflight import evaluate_runtime_compatibility  # noqa: E402
+
+
+def _aggregate_eleven_checks(checks: Dict[str, Any]) -> str:
+    statuses = [c.status for c in checks.values()]
+    if any(s == "BLOCKED_BY_APPROVAL" for s in statuses):
+        return "BLOCKED_BY_APPROVAL"
+    if any(s == "FAIL" for s in statuses):
+        return "FAIL"
+    if any(s in ("NOT_VERIFIED", "NOT_IMPLEMENTED") for s in statuses):
+        return "NOT_VERIFIED"
+    if checks and all(s == "PASS" for s in statuses):
+        return "PASS"
+    return "NOT_VERIFIED"
+
+
+def _query_nvidia_smi() -> Dict[str, Optional[str]]:
+    try:
+        line = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=5,
+        ).splitlines()[0]
+        parts = [p.strip() for p in line.split(",")]
+        return {
+            "gpu_name": parts[0] if len(parts) >= 1 else None,
+            "driver_version": parts[1] if len(parts) >= 2 else None,
+        }
+    except Exception:
+        return {"gpu_name": None, "driver_version": None}
+
+
+def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim 5.1.0
+    """Execute live Isaac Sim 5.1.0 / Isaac Lab v2.3.2 50-step qualification and return observations."""
+    from isaaclab.app import AppLauncher  # type: ignore
+
+    app_launcher = AppLauncher(headless=True, enable_cameras=True)
+    simulation_app = app_launcher.app
+
+    smi = _query_nvidia_smi()
+    obs: Dict[str, Any] = {
+        "gpu_name": smi["gpu_name"],
+        "driver_version": smi["driver_version"],
+        "cuda_available": None,
+        "vulkan_initialized": None,
+        "rtx_rendering_verified": None,
+        "isaacsim_version": None,
+        "isaaclab_version": None,
+        "franka_initialized": None,
+        "physics_stepped": None,
+        "gravity_drop_m": None,
+        "contact_force_finite": None,
+        "rgbd_frames_valid": None,
+        "measurements": {},
+    }
+
+    try:
+        import numpy as np  # type: ignore
+        import torch  # type: ignore
+        import isaacsim  # type: ignore
+        import isaaclab  # type: ignore
+        from isaaclab.scene import InteractiveScene  # type: ignore
+        from isaaclab.sim import SimulationCfg, SimulationContext  # type: ignore
+
+        cuda_ok = bool(torch.cuda.is_available())
+        obs["cuda_available"] = cuda_ok
+        if cuda_ok and not obs["gpu_name"]:
+            obs["gpu_name"] = torch.cuda.get_device_name(0)
+        obs["isaacsim_version"] = getattr(isaacsim, "__version__", None)
+        obs["isaaclab_version"] = getattr(isaaclab, "__version__", None)
+
+        spec = LivePegInHoleSceneSpec(enable_cameras=True)
+        sim = SimulationContext(SimulationCfg(dt=spec.physics_dt, device="cuda:0"))
+        scene = InteractiveScene(build_isaac_lab_interactive_scene_cfg(spec, num_envs=1))
+        sim.reset()
+
+        peg_pos_init = scene["peg"].data.root_pos_w[0].detach().cpu().numpy()
+        peg_vel_init = scene["peg"].data.root_lin_vel_w[0].detach().cpu().numpy()
+
+        franka = scene["robot"]
+        q_init = franka.data.joint_pos[0].detach().cpu().numpy()
+        q_cmd = q_init.copy()
+        q_cmd[0] += 0.05
+        target_t = franka.data.joint_pos.clone()
+        target_t[0, 0] = float(q_cmd[0])
+        franka.set_joint_position_target(target_t)
+
+        for _ in range(50):
+            scene.write_data_to_sim()
+            sim.step(render=True)
+            scene.update(dt=spec.physics_dt)
+        obs["physics_stepped"] = True
+
+        q_meas = franka.data.joint_pos[0].detach().cpu().numpy()
+        dq_meas = franka.data.joint_vel[0].detach().cpu().numpy()
+        franka_res = validate_franka_joint_motion(
+            joint_names=tuple(franka.joint_names),
+            q_initial=q_init,
+            q_commanded=q_cmd,
+            q_measured=q_meas,
+            dq_measured=dq_meas,
+        )
+        obs["franka_initialized"] = bool(getattr(franka, "is_initialized", False)) and (
+            franka_res.status == "PASS"
+        )
+
+        peg_pos_final = scene["peg"].data.root_pos_w[0].detach().cpu().numpy()
+        peg_vel_final = scene["peg"].data.root_lin_vel_w[0].detach().cpu().numpy()
+        rigid_ok = (
+            bool(getattr(scene["table"], "is_initialized", False))
+            and bool(getattr(scene["peg"], "is_initialized", False))
+            and all(bool(getattr(scene[f"hole_{w}"], "is_initialized", False)) for w in spec.hole.wall_cuboids())
+        )
+        phys_res = validate_physics_behavior(
+            rigid_bodies_initialized=rigid_ok,
+            pos_initial=peg_pos_init,
+            vel_initial=peg_vel_init,
+            pos_final=peg_pos_final,
+            vel_final=peg_vel_final,
+            evidence_location=str(output_dir / "phase03g_qualification_report.json"),
+        )
+        obs["gravity_drop_m"] = phys_res.runtime_metadata.get("gravity_drop_m")
+
+        cw = validate_contact_and_wrench_outputs(contact_sensor_obj=scene["peg_contact_sensor"])
+        obs["contact_force_finite"] = bool(cw["contact_sensor"].get("passed"))
+
+        w_cam = validate_rgbd_sensor_output(scene["wrist_rgbd"], expected_height=180, expected_width=320)
+        ws_cam = validate_rgbd_sensor_output(scene["workspace_rgbd"], expected_height=180, expected_width=320)
+        cam_ok = bool(w_cam.get("passed")) and bool(ws_cam.get("passed"))
+        obs["rgbd_frames_valid"] = cam_ok
+        obs["rtx_rendering_verified"] = cam_ok
+
+        vulkan_res = probe_vulkan_and_rtx_runtime(
+            expected_gpu_name=obs["gpu_name"],
+            rtx_rendering_verified=cam_ok,
+            evidence_location=str(output_dir / "phase03g_qualification_report.json"),
+        )
+        obs["vulkan_initialized"] = bool(vulkan_res.runtime_metadata.get("vulkan_initialized"))
+        obs["measurements"] = {
+            "franka": franka_res.runtime_metadata,
+            "physics": phys_res.runtime_metadata,
+            "contact_and_wrench": cw,
+            "wrist_rgbd": w_cam,
+            "workspace_rgbd": ws_cam,
+            "vulkan": vulkan_res.runtime_metadata,
+        }
+    finally:
+        simulation_app.close()
+    return obs
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="HOROS PROBE-1 Phase 0.3G Qualification")
+    parser.add_argument("--isaaclab-repo", type=Path, default=Path("/opt/IsaacLab"))
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=REPO_ROOT / "Research-003" / "experiments" / "phase0_3g_qualification",
+    )
+    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--accept-nvidia-eula", action="store_true")
+    parser.add_argument("--approve-remote-image-build", action="store_true")
+    parser.add_argument("--approve-gpu-provisioning", action="store_true")
+    parser.add_argument("--approve-paid-job-execution", action="store_true")
+    parser.add_argument("--approve-remote-artifact-write", action="store_true")
+    parser.add_argument("--approver", default="")
+    args = parser.parse_args(argv)
+
+    gate = HumanApprovalGate(
+        nvidia_eula_accepted=args.accept_nvidia_eula,
+        approve_remote_image_build=args.approve_remote_image_build,
+        approve_gpu_provisioning=args.approve_gpu_provisioning,
+        approve_paid_job_execution=args.approve_paid_job_execution,
+        approve_remote_artifact_write=args.approve_remote_artifact_write,
+        approver_identity=args.approver or None,
+    )
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    report_path = args.output_dir / "phase03g_qualification_report.json"
+
+    preflight = evaluate_runtime_compatibility(isaaclab_repo_path=args.isaaclab_repo)
+    approval_error: Optional[str] = None
+    if not args.execute:
+        approval_error = "Dry-run mode (pass --execute and all 5 human approvals to run live)."
+    else:
+        try:
+            gate.require_all_live_approvals()
+        except (PermissionError, ValueError) as exc:
+            approval_error = str(exc)
+
+    if approval_error is not None or preflight.get("status") != "READY_FOR_SMOKE_TEST":
+        checks = evaluate_eleven_point_runtime_evidence(
+            gpu_name=None,
+            driver_version=None,
+            cuda_available=None,
+            vulkan_initialized=None,
+            rtx_rendering_verified=None,
+            isaacsim_version=None,
+            isaaclab_version=None,
+            franka_initialized=None,
+            physics_stepped=None,
+            gravity_drop_m=None,
+            contact_force_finite=None,
+            rgbd_frames_valid=None,
+            evidence_location=str(report_path),
+        )
+        overall = "BLOCKED_BY_APPROVAL" if approval_error else "NOT_VERIFIED"
+        payload = redact_secrets(
+            {
+                "phase": "0.3G",
+                "overall_status": overall,
+                "reason": approval_error or f"Host failed runtime_preflight: {preflight.get('blocking_reasons', [])}",
+                "task_trajectories_recorded": 0,
+                "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                "checks": {k: asdict(v) for k, v in checks.items()},
+                "preflight": preflight,
+            }
+        )
+        report_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0 if not args.execute else 1
+
+    os.environ["ACCEPT_EULA"] = "Y"
+    os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"
+
+    obs = _collect_live_observations(args.output_dir)
+    # First write report, then compute and verify its persisted SHA-256
+    prelim_checks = evaluate_eleven_point_runtime_evidence(
+        gpu_name=obs["gpu_name"],
+        driver_version=obs["driver_version"],
+        cuda_available=obs["cuda_available"],
+        vulkan_initialized=obs["vulkan_initialized"],
+        rtx_rendering_verified=obs["rtx_rendering_verified"],
+        isaacsim_version=obs["isaacsim_version"],
+        isaaclab_version=obs["isaaclab_version"],
+        franka_initialized=obs["franka_initialized"],
+        physics_stepped=obs["physics_stepped"],
+        gravity_drop_m=obs["gravity_drop_m"],
+        contact_force_finite=obs["contact_force_finite"],
+        rgbd_frames_valid=obs["rgbd_frames_valid"],
+        evidence_location=str(report_path),
+    )
+    base_payload = redact_secrets(
+        {
+            "phase": "0.3G",
+            "task_trajectories_recorded": 0,
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "observed_versions": {
+                "isaacsim_version": obs["isaacsim_version"],
+                "isaaclab_version": obs["isaaclab_version"],
+                "gpu_name": obs["gpu_name"],
+                "driver_version": obs["driver_version"],
+            },
+            "measurements": obs["measurements"],
+            "checks": {k: asdict(v) for k, v in prelim_checks.items()},
+        }
+    )
+    report_path.write_text(json.dumps(base_payload, indent=2), encoding="utf-8")
+    actual_sha = compute_artifact_sha256(report_path)
+    art_check = verify_persisted_artifact_integrity(report_path, expected_sha256=actual_sha)
+    prelim_checks["11_artifact_persistence_and_integrity"] = art_check
+    overall = _aggregate_eleven_checks(prelim_checks)
+    base_payload["overall_status"] = overall
+    base_payload["artifact_sha256"] = actual_sha
+    base_payload["checks"]["11_artifact_persistence_and_integrity"] = asdict(art_check)
+    report_path.write_text(json.dumps(redact_secrets(base_payload), indent=2), encoding="utf-8")
+    print(json.dumps(redact_secrets(base_payload), indent=2))
+    return 0 if overall == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

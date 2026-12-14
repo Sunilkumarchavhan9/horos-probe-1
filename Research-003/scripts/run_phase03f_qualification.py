@@ -184,7 +184,7 @@ def _run_live_phase03f(
         ws_cam = validate_rgbd_sensor_output(scene["workspace_rgbd"], expected_height=180, expected_width=320)
         cam_ok = bool(w_cam.get("passed")) and bool(ws_cam.get("passed"))
         results.append(
-            validate_vulkan_and_rtx_runtime(
+            probe_vulkan_and_rtx_runtime(
                 expected_gpu_name=gpu_name if cuda_ok else None,
                 rtx_rendering_verified=cam_ok,
                 evidence_location=evidence_file,

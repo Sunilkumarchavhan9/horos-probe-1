@@ -270,6 +270,8 @@ class ModalJobConfig:
             "smoke_test",
             "phase03f_qualification",
             "phase03g_qualification",
+            "phase043_smoke_collection",
+            "phase043_pilot_collection",
             "physics_pass",
             "rgbd_replay",
         ):

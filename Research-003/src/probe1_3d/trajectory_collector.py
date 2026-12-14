@@ -13,17 +13,21 @@ import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
 import numpy as np
 
+from probe1_3d.data_storage import MultimodalEpisodePayload, save_episode_hdf5
 from probe1_3d.experiment01_protocol import (
     EXP01_SCHEMA_VERSION,
     Experiment01StepRecord,
     PhysicalContextSpec,
     TrajectoryWindowRef,
+    build_leakage_free_exp01_splits,
     validate_no_split_or_temporal_leakage,
 )
+from probe1_3d.phase03g_qualification import write_detached_sha256_manifest
+from probe1_3d.sim_assets import FRANKA_PINNED_COMMIT
 
 
 @dataclass(frozen=True)
@@ -202,25 +206,370 @@ def validate_exp01_dataset_quality(
     )
 
 
+class SimulationEpisodeBackend(Protocol):
+    """Backend protocol for executing one EpisodeCollectionSpec in simulation."""
+
+    def run_episode(self, ep_spec: EpisodeCollectionSpec, scene_spec: Any) -> Dict[str, Any]:
+        """Run one episode and return raw step telemetry + effective simulator config."""
+
+
+class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.0 / Isaac Lab v2.3.2
+    """Live Isaac Sim 5.1.0 / Isaac Lab v2.3.2 trajectory execution backend."""
+
+    def __init__(self, *, enable_cameras: bool = False) -> None:
+        self.enable_cameras = enable_cameras
+
+    def run_episode(self, ep_spec: EpisodeCollectionSpec, scene_spec: Any) -> Dict[str, Any]:
+        import torch  # type: ignore
+        import isaacsim  # type: ignore
+        import isaaclab  # type: ignore
+        from isaaclab.app import AppLauncher  # type: ignore
+        from isaaclab.scene import InteractiveScene  # type: ignore
+        from isaaclab.sim import SimulationCfg, SimulationContext  # type: ignore
+
+        from probe1_3d.franka_peginhole_controller import (
+            FRANKA_HOME_Q_RAD,
+            FrankaPegInHoleController,
+            NOMINAL_HOLE_CENTER_XY,
+            evaluate_episode_outcome,
+        )
+        from probe1_3d.isaac_live_scene import (
+            build_isaac_lab_interactive_scene_cfg,
+            validate_contact_and_wrench_outputs,
+            validate_rgbd_sensor_output,
+        )
+
+        np.random.seed(ep_spec.random_seed)
+        torch.manual_seed(ep_spec.random_seed)
+        app_launcher = AppLauncher(headless=True, enable_cameras=self.enable_cameras)
+        simulation_app = app_launcher.app
+        try:
+            sim = SimulationContext(SimulationCfg(dt=scene_spec.physics_dt, device="cuda:0"))
+            scene = InteractiveScene(build_isaac_lab_interactive_scene_cfg(scene_spec, num_envs=1))
+            sim.reset()
+
+            franka = scene["robot"]
+            peg = scene["peg"]
+            q_start = FRANKA_HOME_Q_RAD + np.asarray(ep_spec.robot_start_q_offset_rad, dtype=np.float32)
+            joint_pos_t = franka.data.joint_pos.clone()
+            joint_pos_t[0, :7] = torch.tensor(q_start, device=joint_pos_t.device, dtype=joint_pos_t.dtype)
+            franka.write_joint_state_to_sim(joint_pos_t, torch.zeros_like(franka.data.joint_vel))
+
+            controller = FrankaPegInHoleController()
+            controller.reset(ep_spec.random_seed)
+            hole_xyz = (NOMINAL_HOLE_CENTER_XY[0], NOMINAL_HOLE_CENTER_XY[1], scene_spec.hole.hole_depth_m)
+
+            steps_raw: List[Dict[str, Any]] = []
+            obj_hist: List[np.ndarray] = []
+            cf_hist: List[Optional[np.ndarray]] = []
+            step_dt = 1.0 / float(ep_spec.control_hz)
+
+            for step_idx in range(ep_spec.num_steps):
+                q_curr = franka.data.joint_pos[0, :7].detach().cpu().numpy().astype(np.float32)
+                dq_curr = franka.data.joint_vel[0, :7].detach().cpu().numpy().astype(np.float32)
+                ee_state = franka.data.body_state_w[0, -1].detach().cpu().numpy().astype(np.float32)
+                ee_pos = ee_state[0:3]
+                ee_quat = ee_state[3:7]
+                ee_vel = ee_state[7:10]
+                obj_pos = peg.data.root_pos_w[0].detach().cpu().numpy().astype(np.float32)
+                obj_quat = peg.data.root_quat_w[0].detach().cpu().numpy().astype(np.float32)
+                obj_lin_vel = peg.data.root_lin_vel_w[0].detach().cpu().numpy().astype(np.float32)
+                obj_ang_vel = peg.data.root_ang_vel_w[0].detach().cpu().numpy().astype(np.float32)
+
+                cw = validate_contact_and_wrench_outputs(contact_sensor_obj=scene["peg_contact_sensor"])
+                contact_force: Optional[np.ndarray] = None
+                if cw["contact_sensor"].get("passed"):
+                    contact_force = scene["peg_contact_sensor"].data.net_forces_w[0, 0].detach().cpu().numpy().astype(np.float32)
+
+                q_target, stage, mode = controller.compute_action(
+                    step_idx=step_idx,
+                    num_steps=ep_spec.num_steps,
+                    q_curr=q_curr,
+                    obj_pos_m=obj_pos,
+                    hole_center_xyz=hole_xyz,
+                    contact_force_n=contact_force,
+                    action_scale=ep_spec.action_scale_m_rad,
+                )
+                cmd_t = franka.data.joint_pos.clone()
+                cmd_t[0, :7] = torch.tensor(q_target, device=cmd_t.device, dtype=cmd_t.dtype)
+                franka.set_joint_position_target(cmd_t)
+
+                for _ in range(scene_spec.decimation):
+                    scene.write_data_to_sim()
+                    sim.step(render=self.enable_cameras)
+                    scene.update(dt=scene_spec.physics_dt)
+
+                rgb_status = "UNAVAILABLE"
+                depth_status = "UNAVAILABLE"
+                if self.enable_cameras:
+                    w_cam = validate_rgbd_sensor_output(scene["wrist_rgbd"])
+                    ws_cam = validate_rgbd_sensor_output(scene["workspace_rgbd"])
+                    if w_cam.get("passed") and ws_cam.get("passed"):
+                        rgb_status = "AVAILABLE"
+                        depth_status = "AVAILABLE"
+
+                avail = {
+                    "joint_efforts_nm": "UNAVAILABLE",
+                    "contact_net_force_n": "AVAILABLE" if contact_force is not None else "UNAVAILABLE",
+                    "wrench_6d": "NOT_IMPLEMENTED",
+                    "tactile_forces": "NOT_IMPLEMENTED",
+                    "rgb": rgb_status,
+                    "depth": depth_status,
+                }
+                steps_raw.append(
+                    {
+                        "timestep": step_idx,
+                        "timestamp_s": float((step_idx + 1) * step_dt),
+                        "joint_positions_rad": q_curr,
+                        "joint_velocities_rad_s": dq_curr,
+                        "ee_pos_m": ee_pos,
+                        "ee_quat_wxyz": ee_quat,
+                        "ee_vel_m_s": ee_vel,
+                        "obj_pos_m": obj_pos,
+                        "obj_quat_wxyz": obj_quat,
+                        "obj_lin_vel_m_s": obj_lin_vel,
+                        "obj_ang_vel_rad_s": obj_ang_vel,
+                        "action_type": "joint_pos_target_rad",
+                        "action_values": q_target,
+                        "task_stage": stage,
+                        "operational_mode": mode,
+                        "contact_net_force_n": contact_force,
+                        "sensor_availability": avail,
+                    }
+                )
+                obj_hist.append(obj_pos)
+                cf_hist.append(contact_force)
+
+            success, term_reason, fail_cat, rec_outcome = evaluate_episode_outcome(
+                obj_pos_history=obj_hist,
+                hole_center_xyz=hole_xyz,
+                hole_depth_m=scene_spec.hole.hole_depth_m,
+                clearance_m=scene_spec.hole.hole_radius_m - scene_spec.peg.radius_m,
+                contact_forces=cf_hist,
+            )
+            eff_peg_init = scene_spec.peg.init_pos_xyz
+            effective_cfg = {
+                "object_mass_kg": float(scene_spec.peg.mass_kg),
+                "static_friction": float(scene_spec.material.static_friction),
+                "dynamic_friction": float(scene_spec.material.dynamic_friction),
+                "peg_radius_m": float(scene_spec.peg.radius_m),
+                "peg_length_m": float(scene_spec.peg.length_m),
+                "hole_radius_m": float(scene_spec.hole.hole_radius_m),
+                "initial_alignment_offset_m": (
+                    float(eff_peg_init[0] - NOMINAL_HOLE_CENTER_XY[0]),
+                    float(eff_peg_init[1] - NOMINAL_HOLE_CENTER_XY[1]),
+                ),
+            }
+            sim_ver = f"isaacsim={getattr(isaacsim, '__version__', 'unknown')};isaaclab={getattr(isaaclab, '__version__', 'unknown')}"
+            return {
+                "simulation_version": sim_ver,
+                "effective_config": effective_cfg,
+                "steps": steps_raw,
+                "success": success,
+                "termination_reason": term_reason,
+                "failure_category": fail_cat,
+                "recovery_outcome": rec_outcome,
+            }
+        finally:
+            simulation_app.close()
+
+
+def bundle_to_hdf5_payload(
+    bundle: Experiment01EpisodeBundle,
+    *,
+    group_id: str,
+    stratum: str = "train",
+) -> MultimodalEpisodePayload:
+    """Convert an Experiment01EpisodeBundle into a MultimodalEpisodePayload for HDF5."""
+    timestamps = np.array([s.timestamp_s for s in bundle.steps], dtype=np.float64)
+    q = np.stack([s.joint_positions_rad for s in bundle.steps], axis=0).astype(np.float32)
+    dq = np.stack([s.joint_velocities_rad_s for s in bundle.steps], axis=0).astype(np.float32)
+    ee_pos = np.stack([s.ee_pos_m for s in bundle.steps], axis=0).astype(np.float32)
+    ee_quat = np.stack([s.ee_quat_wxyz for s in bundle.steps], axis=0).astype(np.float32)
+    ee_vel = np.stack([s.ee_vel_m_s for s in bundle.steps], axis=0).astype(np.float32)
+    actions = np.stack([s.action_values for s in bundle.steps], axis=0).astype(np.float32)
+    subactions = actions[:, None, :]
+
+    observables: Dict[str, np.ndarray] = {
+        "timestamps_s": timestamps,
+        "joint_positions_rad": q,
+        "joint_velocities_rad_s": dq,
+        "ee_pos_m": ee_pos,
+        "ee_quat_wxyz": ee_quat,
+        "ee_vel_m_s": ee_vel,
+        "action_values": actions,
+        "control_subactions": subactions,
+    }
+    privileged_targets: Dict[str, np.ndarray] = {
+        "obj_pos_m": np.stack([s.obj_pos_m for s in bundle.steps], axis=0).astype(np.float32),
+        "obj_quat_wxyz": np.stack([s.obj_quat_wxyz for s in bundle.steps], axis=0).astype(np.float32),
+        "obj_lin_vel_m_s": np.stack([s.obj_lin_vel_m_s for s in bundle.steps], axis=0).astype(np.float32),
+        "obj_ang_vel_rad_s": np.stack([s.obj_ang_vel_rad_s for s in bundle.steps], axis=0).astype(np.float32),
+        "operational_mode": np.array([s.operational_mode for s in bundle.steps], dtype=np.int32),
+    }
+    if all(s.contact_net_force_n is not None for s in bundle.steps):
+        privileged_targets["contact_net_force_n"] = np.stack(
+            [s.contact_net_force_n for s in bundle.steps if s.contact_net_force_n is not None],
+            axis=0,
+        ).astype(np.float32)
+
+    return MultimodalEpisodePayload(
+        episode_id=bundle.episode_id,
+        group_id=group_id,
+        seed=bundle.random_seed,
+        task="peg_in_hole",
+        stratum=stratum,
+        asset_revision=FRANKA_PINNED_COMMIT,
+        simulator_version=bundle.simulation_version,
+        camera_calibration={"cameras_enabled": False},
+        observables=observables,
+        privileged_targets=privileged_targets,
+    )
+
+
 def collect_franka_peginhole_trajectories(
     specs: Sequence[EpisodeCollectionSpec],
     *,
     output_dir: Path,
     execute_live: bool = False,
     nvidia_eula_accepted: bool = False,
+    enable_cameras: bool = False,
+    sim_backend: Optional[SimulationEpisodeBackend] = None,
 ) -> Dict[str, Any]:
     """Fail-closed live Isaac Sim trajectory collector (never fabricates trajectories)."""
     if not execute_live or not nvidia_eula_accepted:
         raise PermissionError(
             "Live trajectory collection blocked: requires explicit execute_live=True and nvidia_eula_accepted=True."
         )
-    for mod in ("isaacsim", "isaaclab"):
-        try:
-            importlib.import_module(mod)
-        except Exception as exc:
-            raise RuntimeError(
-                f"Isaac Sim 5.1.0 / Isaac Lab v2.3.2 runtime unavailable ({mod}): refusing to fabricate trajectories."
-            ) from exc
-    raise NotImplementedError(
-        "Live Isaac Sim trajectory collection loop executes only after Phase 0.3G L40S qualification passes."
+    if sim_backend is None:
+        for mod in ("isaacsim", "isaaclab"):
+            try:
+                importlib.import_module(mod)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Isaac Sim 5.1.0 / Isaac Lab v2.3.2 runtime unavailable ({mod}): refusing to fabricate trajectories."
+                ) from exc
+        sim_backend = IsaacLabEpisodeBackend(enable_cameras=enable_cameras)
+
+    from probe1_3d.franka_peginhole_controller import (
+        episode_spec_to_scene_spec,
+        verify_effective_simulator_config,
     )
+
+    out_dir = Path(output_dir)
+    episodes_dir = out_dir / "episodes"
+    episodes_dir.mkdir(parents=True, exist_ok=True)
+
+    bundles: List[Experiment01EpisodeBundle] = []
+    manifest_records: List[Dict[str, Any]] = []
+    config_verifications: List[Dict[str, Any]] = []
+
+    for ep_spec in specs:
+        scene_spec = episode_spec_to_scene_spec(ep_spec, enable_cameras=enable_cameras)
+        raw = sim_backend.run_episode(ep_spec, scene_spec)
+        ver = verify_effective_simulator_config(ep_spec.physical_context, raw["effective_config"])
+        config_verifications.append({"episode_id": ep_spec.episode_id, **ver})
+
+        step_records = tuple(
+            Experiment01StepRecord(
+                timestep=int(st["timestep"]),
+                timestamp_s=float(st["timestamp_s"]),
+                joint_positions_rad=np.asarray(st["joint_positions_rad"], dtype=np.float32),
+                joint_velocities_rad_s=np.asarray(st["joint_velocities_rad_s"], dtype=np.float32),
+                ee_pos_m=np.asarray(st["ee_pos_m"], dtype=np.float32),
+                ee_quat_wxyz=np.asarray(st["ee_quat_wxyz"], dtype=np.float32),
+                ee_vel_m_s=np.asarray(st["ee_vel_m_s"], dtype=np.float32),
+                obj_pos_m=np.asarray(st["obj_pos_m"], dtype=np.float32),
+                obj_quat_wxyz=np.asarray(st["obj_quat_wxyz"], dtype=np.float32),
+                obj_lin_vel_m_s=np.asarray(st["obj_lin_vel_m_s"], dtype=np.float32),
+                obj_ang_vel_rad_s=np.asarray(st["obj_ang_vel_rad_s"], dtype=np.float32),
+                action_type=str(st["action_type"]),
+                action_values=np.asarray(st["action_values"], dtype=np.float32),
+                action_duration_s=ep_spec.action_duration_s,
+                control_hz=ep_spec.control_hz,
+                task_stage=str(st["task_stage"]),
+                operational_mode=int(st["operational_mode"]),
+                joint_efforts_nm=None,
+                contact_net_force_n=(
+                    np.asarray(st["contact_net_force_n"], dtype=np.float32)
+                    if st.get("contact_net_force_n") is not None
+                    else None
+                ),
+                wrench_6d=None,
+                tactile_forces=None,
+                sensor_availability=dict(st["sensor_availability"]),
+            )
+            for st in raw["steps"]
+        )
+        bundle = Experiment01EpisodeBundle(
+            episode_id=ep_spec.episode_id,
+            trajectory_id=ep_spec.trajectory_id,
+            simulation_version=str(raw["simulation_version"]),
+            environment_config_hash=ep_spec.environment_config_hash(),
+            random_seed=ep_spec.random_seed,
+            physical_context=ep_spec.physical_context,
+            steps=step_records,
+            termination_reason=str(raw["termination_reason"]),
+            success=bool(raw["success"]),
+            failure_category=raw.get("failure_category"),
+            recovery_outcome=raw.get("recovery_outcome"),
+        )
+        bundles.append(bundle)
+
+        payload = bundle_to_hdf5_payload(bundle, group_id=ep_spec.environment_config_hash())
+        h5_path = episodes_dir / f"{bundle.episode_id}.h5"
+        rec = save_episode_hdf5(h5_path, payload)
+        manifest_records.append({**asdict(rec), "hdf5_path": str(h5_path), "success": bundle.success, "termination_reason": bundle.termination_reason})
+
+    # Build leakage-free group splits and validate dataset quality before training
+    windows = [
+        TrajectoryWindowRef(
+            window_id=f"{b.episode_id}_w0",
+            episode_id=b.episode_id,
+            trajectory_id=b.trajectory_id,
+            environment_config_hash=b.environment_config_hash,
+            obs_start_step=0,
+            obs_end_step=min(2, max(0, len(b.steps) - 2)),
+            pred_start_step=min(3, max(1, len(b.steps) - 1)),
+            pred_end_step=max(1, len(b.steps) - 1),
+        )
+        for b in bundles
+    ]
+    unique_cfgs = sorted({w.environment_config_hash for w in windows})
+    if len(unique_cfgs) >= 3:
+        n_test = max(1, len(unique_cfgs) // 6)
+        n_val = max(1, len(unique_cfgs) // 6)
+        test_cfgs = set(unique_cfgs[-n_test:])
+        val_cfgs = set(unique_cfgs[-(n_test + n_val) : -n_test])
+        splits = build_leakage_free_exp01_splits(
+            windows, val_configs=val_cfgs, held_out_test_configs=test_cfgs
+        )
+    else:
+        splits = {"train": windows, "validation": [], "test": []}
+    quality_report = validate_exp01_dataset_quality(bundles, splits)
+
+    manifest_path = out_dir / "collection_manifest.json"
+    manifest_obj = {
+        "schema_version": EXP01_SCHEMA_VERSION,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "num_episodes": len(bundles),
+        "quality_report": asdict(quality_report),
+        "config_verifications": config_verifications,
+        "episodes": manifest_records,
+    }
+    manifest_path.write_text(json.dumps(manifest_obj, indent=2, sort_keys=True), encoding="utf-8")
+    manifest_sidecar = out_dir / "collection_manifest.manifest.json"
+    write_detached_sha256_manifest(
+        report_path=manifest_path,
+        manifest_path=manifest_sidecar,
+    )
+
+    return {
+        "episodes": bundles,
+        "episode_manifest_records": manifest_records,
+        "quality_report": quality_report,
+        "splits": splits,
+        "manifest_path": str(manifest_path),
+        "manifest_sidecar_path": str(manifest_sidecar),
+        "config_verifications": config_verifications,
+    }

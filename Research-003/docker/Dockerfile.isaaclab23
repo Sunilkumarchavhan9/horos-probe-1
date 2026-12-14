@@ -1,6 +1,7 @@
 # HOROS PROBE-1 — Pinned Isaac Sim 5.1.0 / Isaac Lab v2.3.2 Runtime Image
 # Target host: Ubuntu 22.04 x86_64 with NVIDIA RTX 4090 (24 GB) or L40S (48 GB)
 # Driver requirement on host: >= 580.65.06 (A100/H100 lack RT cores for RGB-D)
+# NOTE: A successful Dockerfile build does NOT prove Isaac Sim or Modal L40S rendering works.
 
 FROM ubuntu:22.04
 
@@ -14,15 +15,25 @@ ENV DEBIAN_FRONTEND=noninteractive \
     ISAACLAB_PATH=/opt/IsaacLab \
     FRANKA_ROS_PATH=/opt/franka_ros
 
-# System dependencies + Python 3.11 + Vulkan/GL libs for headless Isaac Sim rendering
+# System dependencies + Python 3.11.11 build dependencies + Vulkan/GL libs for headless rendering
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     git \
     build-essential \
-    python3.11 \
-    python3.11-dev \
-    python3.11-venv \
+    pkg-config \
+    libssl-dev \
+    zlib1g-dev \
+    libbz2-dev \
+    libreadline-dev \
+    libsqlite3-dev \
+    libncursesw5-dev \
+    xz-utils \
+    tk-dev \
+    libxml2-dev \
+    libxmlsec1-dev \
+    libffi-dev \
+    liblzma-dev \
     libgl1 \
     libglib2.0-0 \
     libsm6 \
@@ -38,16 +49,32 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     vulkan-tools \
     && rm -rf /var/lib/apt/lists/*
 
-# Isolated Python 3.11 virtual environment
-RUN python3.11 -m venv /opt/isaac_venv
-ENV PATH="/opt/isaac_venv/bin:${PATH}"
+# Pinned official Python 3.11.11 source build with verified SHA-256 checksum
+ARG PYTHON_VERSION=3.11.11
+ARG PYTHON_SOURCE_URL=https://www.python.org/ftp/python/3.11.11/Python-3.11.11.tar.xz
+ARG PYTHON_SOURCE_SHA256=2a9920c7a0cd236de33644ed980a13cbbc21058bfdc528febb6081575ed73be3
+RUN curl -fsSL "${PYTHON_SOURCE_URL}" -o /tmp/Python-${PYTHON_VERSION}.tar.xz && \
+    echo "${PYTHON_SOURCE_SHA256}  /tmp/Python-${PYTHON_VERSION}.tar.xz" | sha256sum -c - && \
+    tar -xf /tmp/Python-${PYTHON_VERSION}.tar.xz -C /tmp && \
+    cd /tmp/Python-${PYTHON_VERSION} && \
+    ./configure --prefix=/opt/python-${PYTHON_VERSION} --enable-shared --with-ensurepip=install && \
+    make -j"$(nproc)" && \
+    make install && \
+    ldconfig /opt/python-${PYTHON_VERSION}/lib && \
+    rm -rf /tmp/Python-${PYTHON_VERSION} /tmp/Python-${PYTHON_VERSION}.tar.xz
 
-RUN python -m pip install --upgrade pip setuptools wheel
+# Isolated Python 3.11.11 virtual environment
+RUN /opt/python-${PYTHON_VERSION}/bin/python3.11 -m venv /opt/isaac_venv
+ENV LD_LIBRARY_PATH="/opt/python-${PYTHON_VERSION}/lib:${LD_LIBRARY_PATH}" \
+    PATH="/opt/isaac_venv/bin:${PATH}"
 
-# Pinned PyTorch (CUDA 12.8) + Isaac Sim 5.1.0
+# Pinned packaging tools (avoid unbounded upgrades)
+RUN python -m pip install "pip==24.3.1" "setuptools==75.6.0" "wheel==0.45.1"
+
+# Pinned PyTorch (CUDA 12.8) + Isaac Sim 5.1.0 + exact scientific dependencies
 RUN pip install "torch==2.7.0" "torchvision==0.22.0" --index-url https://download.pytorch.org/whl/cu128 && \
     pip install "isaacsim[all,extscache]==5.1.0" --extra-index-url https://pypi.nvidia.com && \
-    pip install "numpy>=1.26,<2.0" "h5py>=3.10" "pytest>=8.0"
+    pip install "numpy==1.26.4" "h5py==3.12.1" "pytest==8.3.4"
 
 # Pinned Isaac Lab v2.3.2 (exact commit required by runtime_preflight.py)
 ARG ISAACLAB_COMMIT=37ddf626871758333d6ed89cf64ad702aef127d0

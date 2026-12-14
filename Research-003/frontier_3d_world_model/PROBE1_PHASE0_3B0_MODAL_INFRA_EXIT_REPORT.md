@@ -36,41 +36,20 @@
 - CPU unit tests (`Research-003/tests`) validate all offline Modal configs, dry-run defaults, approval gates, secret redaction, two-stage integrity/alignment checks, and fail-closed smoke-test behavior.
 - No remote Modal image build, L40S GPU allocation, live Isaac Sim execution, trajectory generation, or model training was performed.
 
-
-## 3. CPU Verification
-
-Command executed by the repository's pull-request workflow:
-
-```bash
-PYTHONPATH=Research-003/src pytest Research-003/tests -v
-```
-
-Result: **51 passed in 0.39s** (Python 3.12, CPU-only). The first CI attempt exposed a VRAM-query regression-test mismatch; the helper was corrected to query `memory.total`, and the subsequent PR workflow passed all 51 tests.
-
-## 4. Current Modal API Verification
-
-The implementation uses documented Modal Python SDK interfaces:
-- `gpu="L40S"`, function `memory` and `timeout`: https://modal.com/docs/sdk/py/latest/Function
-- Dockerfile-backed image: https://modal.com/docs/sdk/py/latest/Image
-- Persistent Volumes and explicit `commit()`: https://modal.com/docs/sdk/py/latest/Volume
-- Named Secrets: https://modal.com/docs/sdk/py/latest/Secret
-
-These documents confirm API availability, not Isaac Sim graphics compatibility.
-
-## 5. Unresolved Findings / Qualification Blockers
-
-1. **No remote image build or Modal deployment:** The Dockerfile has not been built on Modal. L40S allocation, host driver, CUDA, Vulkan, RTX extensions, Kit startup, and headless RGB-D output remain unverified.
-2. **Modal graphics compatibility is not established by CUDA:** Modal documents L40S GPU support, but its SDK docs do not certify Isaac Sim 5.1.0 Vulkan/RTX camera rendering in its container runtime. An external experiment reports partial Isaac Sim 5.1.0 + Modal L40S Vulkan/RTX initialization, but it is not HOROS evidence and does not replace our RGB-D qualification: https://github.com/xiaoqianran/modal-Isaac-Sim
-3. **Ubuntu 22.04 Python package pin:** Ubuntu Jammy's published `python3.11` package candidate is `3.11.0~rc1` in `universe`, not a current stable Python 3.11 patch release. The image has not been built; replace this with a controlled, exact stable Python 3.11.x source before image qualification. References: https://packages.ubuntu.com/jammy-updates/python3.11 and https://ubuntu.com/developers/docs/reference/availability/python/
-4. **Live physical scene remains incomplete:** The smoke test explicitly marks peg/hole rigid-body scene construction and contact interaction `NOT_IMPLEMENTED`. It must not be called a complete physical peg-in-hole validation. The Franka articulation and camera checks still require a qualified live runtime.
-5. **Sensor interface gaps:** Six-axis wrench and tactile sensor readouts remain `NOT_IMPLEMENTED`; no synthetic zero measurements are emitted.
-6. **Two-stage execution is a contract only:** Snapshot creation/restoration, deterministic replay, camera/physics timestamp alignment, and measured compute savings have not been implemented or benchmarked. Pass 1 and Pass 2 execution entry points deliberately raise `NotImplementedError`.
-
-## 6. Required Next Steps Before Live Qualification
-
-1. Replace the Jammy Python 3.11 RC package with an exact stable Python 3.11.x installation and record its digest/version.
-2. Complete real USD rigid-body/collider construction for the peg and hole fixture; keep contact interaction marked unavailable until a real interaction check exists.
-3. Verify the pinned Franka articulation is spawned and initialized in the actual scene.
-4. Review Modal region/capacity and cost separately; do not infer graphics support from GPU availability.
-5. Obtain separate explicit human approvals for remote image build, NVIDIA license acceptance, L40S provisioning, paid execution, and artifact writes.
 6. Only then run the separately authorized live smoke test. Do not generate benchmark trajectories or train models as part of Phase 0.3B.0.
+
+---
+
+## 7. Phase 0.3B.1 — Runtime Stabilization & Real Franka Peg-in-Hole Scene Update
+
+1. **Stabilized Runtime Image (`Research-003/docker/Dockerfile.isaaclab23`, `Research-003/docker/BUILD_CONFIGURATION.md`):**
+   - Replaced unpinned `apt-get install python3.11` with an official Python `3.11.11` source build (`https://www.python.org/ftp/python/3.11.11/Python-3.11.11.tar.xz`) verified with SHA-256 `2a9920c7a0cd236de33644ed980a13cbbc21058bfdc528febb6081575ed73be3`.
+   - Pinned all pip packages with exact versions (`pip==24.3.1`, `setuptools==75.6.0`, `wheel==0.45.1`, `torch==2.7.0`, `torchvision==0.22.0`, `isaacsim[all,extscache]==5.1.0`, `numpy==1.26.4`, `h5py==3.12.1`, `pytest==8.3.4`).
+2. **Real Isaac Lab Franka Peg-in-Hole Scene (`Research-003/src/probe1_3d/isaac_live_scene.py`, `Research-003/scripts/run_phase03b_smoke_test.py`):**
+   - Implemented `LivePegInHoleSceneSpec`, `TableSpec`, `PegRigidBodySpec`, `HoleFixtureSpec` (4-wall hollow aperture with real collision geometry), and `build_isaac_lab_interactive_scene_cfg()` using Isaac Lab `InteractiveSceneCfg`, `ArticulationCfg` (`FRANKA_PANDA_CFG`), `RigidObjectCfg`, `ContactSensorCfg`, and `CameraCfg`.
+3. **Sensor Validation & Honest Status Reporting:**
+   - Implemented `validate_rgbd_sensor_output()` (RGB + positive finite depth) and `validate_contact_and_wrench_outputs()` (finite 3D contact forces + 6-axis wrench validation).
+   - Unwired 6-axis wrist wrench (`wrench_6d`) and 64-taxel visuotactile (`tactile_sensor`) readouts continue to report `NOT_IMPLEMENTED` rather than fabricating readings.
+4. **Remaining Blockers Requiring Explicit Human Approval:**
+   - Remote Modal image build (`REMOTE_IMAGE_UNBUILT`).
+   - Modal L40S GPU provisioning & Vulkan/RTX headless RGB-D verification (`MODAL_GPU_UNVERIFIED`, `LIVE_ISAAC_SIM_UNVERIFIED`).

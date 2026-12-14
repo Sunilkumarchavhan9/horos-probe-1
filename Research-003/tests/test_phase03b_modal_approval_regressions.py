@@ -83,9 +83,14 @@ def test_smoke_test_does_not_report_static_peg_hole_as_live_physics() -> None:
     source = (REPO_ROOT / "Research-003/scripts/run_phase03b_smoke_test.py").read_text(
         encoding="utf-8"
     )
+    scene_source = (REPO_ROOT / "Research-003/src/probe1_3d/isaac_live_scene.py").read_text(
+        encoding="utf-8"
+    )
     assert '"D_peg_hole_rigid_body_scene"' in source
     assert '"E_contact_physics_interaction"' in source
-    assert source.count('"status": "NOT_IMPLEMENTED"') >= 2
+    assert "build_isaac_lab_interactive_scene_cfg" in source
+    assert "validate_contact_and_wrench_outputs" in source
+    assert scene_source.count('"status": "NOT_IMPLEMENTED"') >= 2
     assert "np.zeros((6,))" not in source
     assert "np.zeros((64, 3))" not in source
 

@@ -20,7 +20,12 @@ from probe1_3d.sim_assets import FRANKA_PINNED_COMMIT
 PINNED_ISAACSIM_VERSION = "5.1.0"
 PINNED_ISAACLAB_VERSION = "v2.3.2"
 PINNED_TORCH_VERSION = "2.7.0"
-PINNED_PYTHON_VERSION = "3.11"
+PINNED_TORCHVISION_VERSION = "0.22.0"
+PINNED_NUMPY_VERSION = "1.26.4"
+PINNED_H5PY_VERSION = "3.12.1"
+PINNED_PYTEST_VERSION = "8.3.4"
+PINNED_PYTHON_VERSION = "3.11.11"
+PINNED_PYTHON_SOURCE_SHA256 = "2a9920c7a0cd236de33644ed980a13cbbc21058bfdc528febb6081575ed73be3"
 
 MODAL_APP_NAME = "horos-probe1-sim-infra"
 MODAL_GPU_TYPE = "L40S"
@@ -162,7 +167,12 @@ class ModalSimInfraConfig:
             "isaaclab_commit": PINNED_ISAACLAB_COMMIT,
             "franka_commit": FRANKA_PINNED_COMMIT,
             "torch_version": PINNED_TORCH_VERSION,
+            "torchvision_version": PINNED_TORCHVISION_VERSION,
+            "numpy_version": PINNED_NUMPY_VERSION,
+            "h5py_version": PINNED_H5PY_VERSION,
+            "pytest_version": PINNED_PYTEST_VERSION,
             "python_version": PINNED_PYTHON_VERSION,
+            "python_source_sha256": PINNED_PYTHON_SOURCE_SHA256,
         }
 
 

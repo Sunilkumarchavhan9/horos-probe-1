@@ -1,0 +1,379 @@
+"""Real Isaac Sim 5.1.0 / Isaac Lab v2.3.2 Franka Peg-in-Hole physical scene & sensor validation.
+
+Provides:
+- CPU-testable physical specifications for the Franka Panda robot, table, peg rigid body,
+  hollow 4-wall hole fixture with real collision geometry, physics material, RGB-D cameras,
+  and contact/wrench sensors.
+- Lazy Isaac Lab `InteractiveSceneCfg` builder using `ArticulationCfg`, `RigidObjectCfg`,
+  `CameraCfg`, and `ContactSensorCfg` (imported only when Isaac Lab is present).
+- Strict tensor validation for RGB, depth, contact forces, and 6-axis wrench without ever
+  fabricating sensor readings or marking unimplemented sensors (e.g. 64-taxel TacSL) as live.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, Optional, Tuple
+
+import numpy as np
+
+from probe1_3d.isaac_peginhole_env import IsaacLabPegInHoleEnvConfig, PhysicsMaterialConfig
+from probe1_3d.sim_assets import FRANKA_PINNED_COMMIT
+
+
+def _check_finite_positive(name: str, value: float) -> None:
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}.")
+
+
+def _check_finite_nonneg(name: str, value: float) -> None:
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{name} must be finite and >= 0, got {value!r}.")
+
+
+@dataclass(frozen=True)
+class TableSpec:
+    """Physical table supporting the hole fixture and workspace."""
+
+    prim_path: str = "{ENV_REGEX_NS}/Table"
+    size_xyz: Tuple[float, float, float] = (1.0, 1.2, 0.05)
+    center_xyz: Tuple[float, float, float] = (0.50, 0.0, -0.025)
+
+    def __post_init__(self) -> None:
+        for idx, dim in enumerate(self.size_xyz):
+            _check_finite_positive(f"TableSpec.size_xyz[{idx}]", dim)
+        for idx, coord in enumerate(self.center_xyz):
+            if not math.isfinite(coord):
+                raise ValueError(f"TableSpec.center_xyz[{idx}] must be finite, got {coord!r}.")
+
+
+@dataclass(frozen=True)
+class PegRigidBodySpec:
+    """Dynamic rigid-body peg with explicit mass, radius, length, and collision properties."""
+
+    prim_path: str = "{ENV_REGEX_NS}/Peg"
+    mass_kg: float = 0.350
+    radius_m: float = 0.010
+    length_m: float = 0.060
+    init_pos_xyz: Tuple[float, float, float] = (0.50, 0.0, 0.120)
+
+    def __post_init__(self) -> None:
+        _check_finite_positive("PegRigidBodySpec.mass_kg", self.mass_kg)
+        _check_finite_positive("PegRigidBodySpec.radius_m", self.radius_m)
+        _check_finite_positive("PegRigidBodySpec.length_m", self.length_m)
+        for idx, coord in enumerate(self.init_pos_xyz):
+            if not math.isfinite(coord):
+                raise ValueError(f"PegRigidBodySpec.init_pos_xyz[{idx}] must be finite.")
+
+
+@dataclass(frozen=True)
+class HoleFixtureSpec:
+    """Hollow 4-wall hole fixture with physical aperture matching peg_radius + clearance."""
+
+    prim_prefix: str = "{ENV_REGEX_NS}/HoleFixture"
+    center_xy: Tuple[float, float] = (0.50, 0.0)
+    hole_radius_m: float = 0.01045
+    hole_depth_m: float = 0.035
+    outer_half_width_m: float = 0.060
+
+    def __post_init__(self) -> None:
+        _check_finite_positive("HoleFixtureSpec.hole_radius_m", self.hole_radius_m)
+        _check_finite_positive("HoleFixtureSpec.hole_depth_m", self.hole_depth_m)
+        _check_finite_positive("HoleFixtureSpec.outer_half_width_m", self.outer_half_width_m)
+        if self.outer_half_width_m <= self.hole_radius_m:
+            raise ValueError("outer_half_width_m must exceed hole_radius_m.")
+
+    def wall_cuboids(self) -> Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float]]]:
+        """Return (size_xyz, center_xyz) for 4 surrounding walls forming the square-approximated hole."""
+        r = self.hole_radius_m
+        w = self.outer_half_width_m
+        h = self.hole_depth_m
+        cx, cy = self.center_xy
+        wall_t = w - r
+        full_span = 2.0 * w
+        inner_span = 2.0 * r
+        z_mid = 0.5 * h
+        return {
+            "wall_pos_x": ((wall_t, full_span, h), (cx + r + 0.5 * wall_t, cy, z_mid)),
+            "wall_neg_x": ((wall_t, full_span, h), (cx - r - 0.5 * wall_t, cy, z_mid)),
+            "wall_pos_y": ((inner_span, wall_t, h), (cx, cy + r + 0.5 * wall_t, z_mid)),
+            "wall_neg_y": ((inner_span, wall_t, h), (cx, cy - r - 0.5 * wall_t, z_mid)),
+        }
+
+
+@dataclass(frozen=True)
+class LivePegInHoleSceneSpec:
+    """Complete validated specification for the real Isaac Lab Franka peg-in-hole scene."""
+
+    physics_dt: float = 0.002
+    decimation: int = 5
+    robot_prim_path: str = "{ENV_REGEX_NS}/Robot"
+    franka_commit: str = FRANKA_PINNED_COMMIT
+    table: TableSpec = field(default_factory=TableSpec)
+    peg: PegRigidBodySpec = field(default_factory=PegRigidBodySpec)
+    hole: HoleFixtureSpec = field(default_factory=HoleFixtureSpec)
+    material: PhysicsMaterialConfig = field(default_factory=PhysicsMaterialConfig)
+    env_cfg: IsaacLabPegInHoleEnvConfig = field(default_factory=IsaacLabPegInHoleEnvConfig)
+    enable_cameras: bool = True
+
+    def __post_init__(self) -> None:
+        _check_finite_positive("LivePegInHoleSceneSpec.physics_dt", self.physics_dt)
+        if self.decimation <= 0:
+            raise ValueError("decimation must be positive.")
+        if self.hole.hole_radius_m <= self.peg.radius_m:
+            raise ValueError("hole_radius_m must strictly exceed peg.radius_m for positive clearance.")
+        _check_finite_nonneg("material.static_friction", self.material.static_friction)
+        _check_finite_nonneg("material.dynamic_friction", self.material.dynamic_friction)
+        if self.material.dynamic_friction > self.material.static_friction:
+            raise ValueError("dynamic_friction cannot exceed static_friction.")
+        _check_finite_nonneg("material.restitution", self.material.restitution)
+        if not (0.0 <= self.material.restitution <= 1.0):
+            raise ValueError("restitution must be in [0, 1].")
+        _check_finite_positive("material.contact_offset_m", self.material.contact_offset_m)
+        _check_finite_nonneg("material.rest_offset_m", self.material.rest_offset_m)
+        if self.material.contact_offset_m <= self.material.rest_offset_m:
+            raise ValueError("contact_offset_m must exceed rest_offset_m.")
+
+    def summary(self) -> Dict[str, Any]:
+        return {
+            "physics_dt": self.physics_dt,
+            "decimation": self.decimation,
+            "robot_prim_path": self.robot_prim_path,
+            "franka_commit": self.franka_commit,
+            "table": asdict(self.table),
+            "peg": asdict(self.peg),
+            "hole": asdict(self.hole),
+            "hole_walls": list(self.hole.wall_cuboids().keys()),
+            "material": asdict(self.material),
+            "enable_cameras": self.enable_cameras,
+        }
+
+
+def build_isaac_lab_interactive_scene_cfg(
+    spec: LivePegInHoleSceneSpec,
+    *,
+    num_envs: int = 1,
+    env_spacing: float = 2.0,
+) -> Any:
+    """Construct an Isaac Lab InteractiveSceneCfg using real Isaac Lab v2.3.2 APIs."""
+    import isaaclab.sim as sim_utils  # type: ignore
+    from isaaclab.assets import ArticulationCfg, RigidObjectCfg  # type: ignore
+    from isaaclab.scene import InteractiveSceneCfg  # type: ignore
+    from isaaclab.sensors import CameraCfg, ContactSensorCfg  # type: ignore
+    from isaaclab.utils import configclass  # type: ignore
+    from isaaclab_assets.robots.franka import FRANKA_PANDA_CFG  # type: ignore
+
+    phys_mat = sim_utils.RigidBodyMaterialCfg(
+        static_friction=spec.material.static_friction,
+        dynamic_friction=spec.material.dynamic_friction,
+        restitution=spec.material.restitution,
+    )
+    collision_props = sim_utils.CollisionPropertiesCfg(
+        collision_enabled=True,
+        contact_offset=spec.material.contact_offset_m,
+        rest_offset=spec.material.rest_offset_m,
+    )
+
+    robot_cfg: ArticulationCfg = FRANKA_PANDA_CFG.replace(prim_path=spec.robot_prim_path)
+    if getattr(robot_cfg, "spawn", None) is not None:
+        robot_cfg.spawn.activate_contact_sensors = True
+
+    table_cfg = RigidObjectCfg(
+        prim_path=spec.table.prim_path,
+        spawn=sim_utils.CuboidCfg(
+            size=spec.table.size_xyz,
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
+            collision_props=collision_props,
+            physics_material=phys_mat,
+        ),
+        init_state=RigidObjectCfg.InitialStateCfg(pos=spec.table.center_xyz),
+    )
+
+    peg_cfg = RigidObjectCfg(
+        prim_path=spec.peg.prim_path,
+        spawn=sim_utils.CylinderCfg(
+            radius=spec.peg.radius_m,
+            height=spec.peg.length_m,
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(rigid_body_enabled=True),
+            mass_props=sim_utils.MassPropertiesCfg(mass=spec.peg.mass_kg),
+            collision_props=collision_props,
+            physics_material=phys_mat,
+            activate_contact_sensors=True,
+        ),
+        init_state=RigidObjectCfg.InitialStateCfg(pos=spec.peg.init_pos_xyz),
+    )
+
+    walls = spec.hole.wall_cuboids()
+
+    def _wall_cfg(name: str) -> RigidObjectCfg:
+        size_xyz, pos_xyz = walls[name]
+        return RigidObjectCfg(
+            prim_path=f"{spec.hole.prim_prefix}/{name}",
+            spawn=sim_utils.CuboidCfg(
+                size=size_xyz,
+                rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
+                collision_props=collision_props,
+                physics_material=phys_mat,
+            ),
+            init_state=RigidObjectCfg.InitialStateCfg(pos=pos_xyz),
+        )
+
+    peg_contact_cfg = ContactSensorCfg(
+        prim_path=spec.peg.prim_path,
+        update_period=0.0,
+        history_length=1,
+        filter_prim_paths_expr=[f"{spec.hole.prim_prefix}/wall_.*"],
+    )
+
+    @configclass
+    class PegInHoleInteractiveSceneCfg(InteractiveSceneCfg):
+        robot: ArticulationCfg = robot_cfg
+        table: RigidObjectCfg = table_cfg
+        peg: RigidObjectCfg = peg_cfg
+        hole_wall_pos_x: RigidObjectCfg = _wall_cfg("wall_pos_x")
+        hole_wall_neg_x: RigidObjectCfg = _wall_cfg("wall_neg_x")
+        hole_wall_pos_y: RigidObjectCfg = _wall_cfg("wall_pos_y")
+        hole_wall_neg_y: RigidObjectCfg = _wall_cfg("wall_neg_y")
+        peg_contact_sensor: ContactSensorCfg = peg_contact_cfg
+
+    if spec.enable_cameras:
+        PegInHoleInteractiveSceneCfg.wrist_rgbd = CameraCfg(
+            prim_path=f"{spec.robot_prim_path}/panda_hand/wrist_rgbd",
+            height=spec.env_cfg.wrist_camera.height,
+            width=spec.env_cfg.wrist_camera.width,
+            data_types=["rgb", "distance_to_image_plane"],
+        )
+        PegInHoleInteractiveSceneCfg.workspace_rgbd = CameraCfg(
+            prim_path="{ENV_REGEX_NS}/workspace_rgbd",
+            height=spec.env_cfg.workspace_camera.height,
+            width=spec.env_cfg.workspace_camera.width,
+            data_types=["rgb", "distance_to_image_plane"],
+        )
+
+    return PegInHoleInteractiveSceneCfg(num_envs=num_envs, env_spacing=env_spacing)
+
+
+def _to_numpy(tensor_or_arr: Any) -> np.ndarray:
+    if hasattr(tensor_or_arr, "detach"):
+        return tensor_or_arr.detach().cpu().numpy()
+    return np.asarray(tensor_or_arr)
+
+
+def validate_rgbd_sensor_output(
+    camera_obj: Any,
+    *,
+    expected_height: int = 180,
+    expected_width: int = 320,
+) -> Dict[str, Any]:
+    """Validate live RGB and depth camera tensors without fabricating missing buffers."""
+    data = getattr(camera_obj, "data", None)
+    output = getattr(data, "output", None)
+    if output is None or "rgb" not in output or "distance_to_image_plane" not in output:
+        return {
+            "passed": False,
+            "status": "UNAVAILABLE",
+            "reason": "Camera output buffers ('rgb', 'distance_to_image_plane') not populated.",
+        }
+
+    rgb_np = _to_numpy(output["rgb"])
+    depth_np = _to_numpy(output["distance_to_image_plane"])
+
+    rgb_shape_ok = (
+        rgb_np.ndim >= 3
+        and rgb_np.shape[-3:-1] == (expected_height, expected_width)
+        and rgb_np.shape[-1] in (3, 4)
+    )
+    depth_shape = depth_np.shape[:-1] if (depth_np.ndim >= 3 and depth_np.shape[-1] == 1) else depth_np.shape
+    depth_shape_ok = len(depth_shape) >= 2 and depth_shape[-2:] == (expected_height, expected_width)
+
+    rgb_finite = bool(np.isfinite(rgb_np).all()) if rgb_np.size > 0 else False
+    depth_finite = bool(np.isfinite(depth_np).all()) if depth_np.size > 0 else False
+    depth_positive = bool((depth_np > 0.0).all()) if (depth_shape_ok and depth_finite) else False
+
+    passed = bool(rgb_shape_ok and depth_shape_ok and rgb_finite and depth_finite and depth_positive)
+    return {
+        "passed": passed,
+        "status": "PASSED" if passed else "FAILED",
+        "rgb_shape": list(rgb_np.shape),
+        "rgb_dtype": str(rgb_np.dtype),
+        "depth_shape": list(depth_np.shape),
+        "depth_dtype": str(depth_np.dtype),
+        "rgb_finite": rgb_finite,
+        "rgb_shape_valid": bool(rgb_shape_ok),
+        "depth_finite": depth_finite,
+        "depth_shape_valid": bool(depth_shape_ok),
+        "depth_positive": depth_positive,
+        "depth_nonnegative": bool((depth_np >= 0.0).all()) if depth_finite else False,
+        "depth_min": float(depth_np.min()) if depth_np.size else None,
+        "depth_max": float(depth_np.max()) if depth_np.size else None,
+    }
+
+
+def validate_contact_and_wrench_outputs(
+    *,
+    contact_sensor_obj: Any = None,
+    wrench_6d: Any = None,
+    tactile_array: Any = None,
+) -> Dict[str, Any]:
+    """Validate real contact force, 6-axis wrench, and tactile tensors; mark missing ones honestly."""
+    report: Dict[str, Any] = {}
+
+    # 1. Contact sensor (net_forces_w)
+    cs_data = getattr(contact_sensor_obj, "data", None)
+    net_forces = getattr(cs_data, "net_forces_w", None)
+    if net_forces is None:
+        report["contact_sensor"] = {
+            "passed": False,
+            "status": "UNAVAILABLE",
+            "reason": "ContactSensor net_forces_w buffer is not populated.",
+        }
+    else:
+        nf_np = _to_numpy(net_forces)
+        nf_ok = nf_np.ndim >= 2 and nf_np.shape[-1] == 3 and bool(np.isfinite(nf_np).all())
+        report["contact_sensor"] = {
+            "passed": nf_ok,
+            "status": "PASSED" if nf_ok else "FAILED",
+            "shape": list(nf_np.shape),
+            "dtype": str(nf_np.dtype),
+            "finite": bool(np.isfinite(nf_np).all()),
+            "max_force_norm_n": float(np.linalg.norm(nf_np, axis=-1).max()) if nf_ok else None,
+        }
+
+    # 2. Six-axis force/torque wrench
+    if wrench_6d is None:
+        report["wrench_6d"] = {
+            "passed": False,
+            "status": "NOT_IMPLEMENTED",
+            "reason": "6-axis wrist force/torque joint readout is not attached in this scene.",
+        }
+    else:
+        w_np = _to_numpy(wrench_6d)
+        w_ok = w_np.ndim >= 1 and w_np.shape[-1] == 6 and bool(np.isfinite(w_np).all())
+        report["wrench_6d"] = {
+            "passed": w_ok,
+            "status": "PASSED" if w_ok else "FAILED",
+            "shape": list(w_np.shape),
+            "dtype": str(w_np.dtype),
+            "finite": bool(np.isfinite(w_np).all()),
+        }
+
+    # 3. Visuotactile taxel array
+    if tactile_array is None:
+        report["tactile_sensor"] = {
+            "passed": False,
+            "status": "NOT_IMPLEMENTED",
+            "reason": "TacSL / 64-taxel visuotactile sensor is not implemented in Isaac Lab v2.3.2 scene.",
+        }
+    else:
+        t_np = _to_numpy(tactile_array)
+        t_ok = t_np.ndim >= 2 and t_np.shape[-2:] == (64, 3) and bool(np.isfinite(t_np).all())
+        report["tactile_sensor"] = {
+            "passed": t_ok,
+            "status": "PASSED" if t_ok else "FAILED",
+            "shape": list(t_np.shape),
+            "dtype": str(t_np.dtype),
+            "finite": bool(np.isfinite(t_np).all()),
+        }
+
+    return report

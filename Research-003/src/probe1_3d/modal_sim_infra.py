@@ -257,8 +257,10 @@ def plan_or_validate_modal_job(
             }
         )
 
-    # Non-dry-run path: enforce all explicit human approvals before touching Modal.
-    job_cfg.approval.require_for_action("paid_execute")
+    # All distinct approvals are checked before app.run() can build an image,
+    # resolve persistent volumes, allocate a GPU, or write remote artifacts.
+    for action in ("image_build", "gpu_provision", "paid_execute", "remote_write"):
+        job_cfg.approval.require_for_action(action)
     return redact_secrets(
         {
             "status": "AUTHORIZED_FOR_MODAL_DISPATCH",

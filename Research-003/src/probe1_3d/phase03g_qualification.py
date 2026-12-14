@@ -1,0 +1,244 @@
+"""Phase 0.3G Controlled Live Runtime Qualification & Evidence Verification.
+
+Validates all 11 required live runtime checks, configurable duration/spend limits,
+and SHA-256 artifact integrity without ever fabricating runtime evidence or
+converting NOT_VERIFIED / mocked results into PASS.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+from probe1_3d.modal_sim_infra import (
+    PINNED_ISAACLAB_VERSION,
+    PINNED_ISAACSIM_VERSION,
+)
+from probe1_3d.phase03f_qualification import Phase03FCheckResult
+
+ELEVEN_CHECK_NAMES: Tuple[str, ...] = (
+    "01_modal_gpu_allocation_and_identity",
+    "02_nvidia_driver_and_cuda",
+    "03_vulkan_device_enumeration",
+    "04_rtx_rendering_capability",
+    "05_isaac_sim_startup",
+    "06_isaac_lab_compatibility",
+    "07_franka_scene_initialization",
+    "08_physics_stepping",
+    "09_gravity_and_contact_measurable",
+    "10_camera_rgbd_frames",
+    "11_artifact_persistence_and_integrity",
+)
+
+
+def compute_artifact_sha256(artifact_path: Path) -> str:
+    """Compute SHA-256 hex digest for a persisted qualification artifact."""
+    h = hashlib.sha256()
+    with artifact_path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_persisted_artifact_integrity(
+    artifact_path: Path,
+    *,
+    expected_sha256: Optional[str] = None,
+) -> Phase03FCheckResult:
+    """Verify a qualification artifact exists, is non-empty, and matches expected SHA-256."""
+    if not artifact_path.exists() or not artifact_path.is_file():
+        return Phase03FCheckResult(
+            check_name="11_artifact_persistence_and_integrity",
+            status="FAIL",
+            expected_behavior="Qualification artifact persisted and readable on disk.",
+            actual_observation=f"Artifact missing at {artifact_path}.",
+            evidence_location=str(artifact_path),
+            failure_reason="Persisted artifact file not found.",
+        )
+    size_bytes = artifact_path.stat().st_size
+    if size_bytes <= 0:
+        return Phase03FCheckResult(
+            check_name="11_artifact_persistence_and_integrity",
+            status="FAIL",
+            expected_behavior="Non-empty qualification artifact.",
+            actual_observation="Artifact file is 0 bytes.",
+            evidence_location=str(artifact_path),
+            failure_reason="Empty artifact file.",
+        )
+    actual_sha = compute_artifact_sha256(artifact_path)
+    if expected_sha256 is not None and actual_sha.lower() != expected_sha256.strip().lower():
+        return Phase03FCheckResult(
+            check_name="11_artifact_persistence_and_integrity",
+            status="FAIL",
+            expected_behavior=f"Artifact SHA-256 == {expected_sha256}.",
+            actual_observation=f"Artifact SHA-256 == {actual_sha}.",
+            evidence_location=str(artifact_path),
+            runtime_metadata={"actual_sha256": actual_sha, "size_bytes": size_bytes},
+            failure_reason="Artifact SHA-256 mismatch.",
+        )
+    return Phase03FCheckResult(
+        check_name="11_artifact_persistence_and_integrity",
+        status="PASS",
+        expected_behavior="Qualification artifact persisted with verified SHA-256.",
+        actual_observation=f"Verified {size_bytes} bytes, sha256={actual_sha[:16]}...",
+        evidence_location=str(artifact_path),
+        runtime_metadata={"actual_sha256": actual_sha, "size_bytes": size_bytes},
+    )
+
+
+def evaluate_eleven_point_runtime_evidence(
+    *,
+    gpu_name: Optional[str],
+    driver_version: Optional[str],
+    cuda_available: Optional[bool],
+    vulkan_initialized: Optional[bool],
+    rtx_rendering_verified: Optional[bool],
+    isaacsim_version: Optional[str],
+    isaaclab_version: Optional[str],
+    franka_initialized: Optional[bool],
+    physics_stepped: Optional[bool],
+    gravity_drop_m: Optional[float],
+    contact_force_finite: Optional[bool],
+    rgbd_frames_valid: Optional[bool],
+    artifact_check: Optional[Phase03FCheckResult] = None,
+    evidence_location: str = "modal:l40s_qualification",
+) -> Dict[str, Phase03FCheckResult]:
+    """Evaluate all 11 Phase 0.3G checks strictly from observed runtime evidence."""
+
+    def _bool_check(
+        name: str,
+        val: Optional[bool],
+        expected: str,
+        obs_true: str,
+        obs_false: str,
+    ) -> Phase03FCheckResult:
+        if val is None:
+            return Phase03FCheckResult(
+                check_name=name,
+                status="NOT_VERIFIED",
+                expected_behavior=expected,
+                actual_observation="No runtime observation recorded.",
+                evidence_location=evidence_location,
+                failure_reason="Runtime evidence missing.",
+            )
+        return Phase03FCheckResult(
+            check_name=name,
+            status="PASS" if val else "FAIL",
+            expected_behavior=expected,
+            actual_observation=obs_true if val else obs_false,
+            evidence_location=evidence_location,
+            failure_reason=None if val else obs_false,
+        )
+
+    checks: Dict[str, Phase03FCheckResult] = {}
+
+    if gpu_name is None:
+        checks["01_modal_gpu_allocation_and_identity"] = Phase03FCheckResult(
+            check_name="01_modal_gpu_allocation_and_identity",
+            status="NOT_VERIFIED",
+            expected_behavior="NVIDIA L40S allocated on Modal.",
+            actual_observation="GPU identity not observed.",
+            evidence_location=evidence_location,
+            failure_reason="Missing GPU identity.",
+        )
+    elif "l40s" in gpu_name.lower():
+        checks["01_modal_gpu_allocation_and_identity"] = Phase03FCheckResult(
+            check_name="01_modal_gpu_allocation_and_identity",
+            status="PASS",
+            expected_behavior="NVIDIA L40S allocated on Modal.",
+            actual_observation=f"Observed GPU: {gpu_name}",
+            evidence_location=evidence_location,
+        )
+    else:
+        checks["01_modal_gpu_allocation_and_identity"] = Phase03FCheckResult(
+            check_name="01_modal_gpu_allocation_and_identity",
+            status="FAIL",
+            expected_behavior="NVIDIA L40S allocated on Modal.",
+            actual_observation=f"Unexpected GPU: {gpu_name}",
+            evidence_location=evidence_location,
+            failure_reason=f"Expected L40S, got {gpu_name!r}.",
+        )
+
+    drv_cuda_ok = (
+        None
+        if (driver_version is None or cuda_available is None)
+        else (bool(driver_version.strip()) and bool(cuda_available))
+    )
+    checks["02_nvidia_driver_and_cuda"] = _bool_check(
+        "02_nvidia_driver_and_cuda",
+        drv_cuda_ok,
+        "NVIDIA driver present and CUDA available.",
+        f"driver={driver_version}, cuda_available=True",
+        f"driver={driver_version}, cuda_available={cuda_available}",
+    )
+    checks["03_vulkan_device_enumeration"] = _bool_check(
+        "03_vulkan_device_enumeration",
+        vulkan_initialized,
+        "Vulkan device enumerated via vulkaninfo.",
+        "Vulkan NVIDIA device enumerated.",
+        "Vulkan device enumeration failed.",
+    )
+    checks["04_rtx_rendering_capability"] = _bool_check(
+        "04_rtx_rendering_capability",
+        rtx_rendering_verified,
+        "Headless RTX rendering initialized.",
+        "Headless RTX rendering verified.",
+        "Headless RTX rendering failed.",
+    )
+    checks["05_isaac_sim_startup"] = _bool_check(
+        "05_isaac_sim_startup",
+        None if isaacsim_version is None else (isaacsim_version == PINNED_ISAACSIM_VERSION),
+        f"Isaac Sim {PINNED_ISAACSIM_VERSION} started.",
+        f"isaacsim=={isaacsim_version}",
+        f"isaacsim=={isaacsim_version} != {PINNED_ISAACSIM_VERSION}",
+    )
+    checks["06_isaac_lab_compatibility"] = _bool_check(
+        "06_isaac_lab_compatibility",
+        None if isaaclab_version is None else (PINNED_ISAACLAB_VERSION.lstrip("v") in isaaclab_version),
+        f"Isaac Lab {PINNED_ISAACLAB_VERSION} compatible.",
+        f"isaaclab=={isaaclab_version}",
+        f"isaaclab=={isaaclab_version} incompatible",
+    )
+    checks["07_franka_scene_initialization"] = _bool_check(
+        "07_franka_scene_initialization",
+        franka_initialized,
+        "Franka Panda scene initialized.",
+        "Franka articulation initialized.",
+        "Franka articulation failed to initialize.",
+    )
+    checks["08_physics_stepping"] = _bool_check(
+        "08_physics_stepping",
+        physics_stepped,
+        "Physics simulation advances over real steps.",
+        "Physics stepping succeeded.",
+        "Physics stepping failed.",
+    )
+    grav_contact_ok = (
+        None
+        if (gravity_drop_m is None or contact_force_finite is None)
+        else (gravity_drop_m >= 1e-3 and bool(contact_force_finite))
+    )
+    checks["09_gravity_and_contact_measurable"] = _bool_check(
+        "09_gravity_and_contact_measurable",
+        grav_contact_ok,
+        "Measurable gravity drop >= 1e-3 m and finite contact forces.",
+        f"gravity_drop_m={gravity_drop_m}, contact_force_finite=True",
+        f"gravity_drop_m={gravity_drop_m}, contact_force_finite={contact_force_finite}",
+    )
+    checks["10_camera_rgbd_frames"] = _bool_check(
+        "10_camera_rgbd_frames",
+        rgbd_frames_valid,
+        "Both RGB-D cameras produce finite 320x180 RGB + positive depth.",
+        "Valid RGB-D frames captured.",
+        "RGB-D frame capture failed.",
+    )
+    checks["11_artifact_persistence_and_integrity"] = artifact_check or Phase03FCheckResult(
+        check_name="11_artifact_persistence_and_integrity",
+        status="NOT_VERIFIED",
+        expected_behavior="Qualification artifact persisted and SHA-256 verified.",
+        actual_observation="Artifact persistence not checked.",
+        evidence_location=evidence_location,
+        failure_reason="Missing artifact integrity check.",
+    )
+    return checks

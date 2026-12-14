@@ -1,0 +1,65 @@
+# HOROS PROBE-1 — Pinned Isaac Sim 5.1.0 / Isaac Lab v2.3.2 Runtime Image
+# Target host: Ubuntu 22.04 x86_64 with NVIDIA RTX 4090 (24 GB) or L40S (48 GB)
+# Driver requirement on host: >= 580.65.06 (A100/H100 lack RT cores for RGB-D)
+
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    ACCEPT_EULA=Y \
+    OMNI_KIT_ACCEPT_EULA=YES \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=all \
+    ISAACLAB_PATH=/opt/IsaacLab \
+    FRANKA_ROS_PATH=/opt/franka_ros
+
+# System dependencies + Python 3.11 + Vulkan/GL libs for headless Isaac Sim rendering
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    build-essential \
+    python3.11 \
+    python3.11-dev \
+    python3.11-venv \
+    libgl1 \
+    libglib2.0-0 \
+    libsm6 \
+    libxext6 \
+    libxrender1 \
+    libgomp1 \
+    libglu1-mesa \
+    libxi6 \
+    libxrandr2 \
+    libxcursor1 \
+    libxinerama1 \
+    libvulkan1 \
+    vulkan-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+# Isolated Python 3.11 virtual environment
+RUN python3.11 -m venv /opt/isaac_venv
+ENV PATH="/opt/isaac_venv/bin:${PATH}"
+
+RUN python -m pip install --upgrade pip setuptools wheel
+
+# Pinned PyTorch (CUDA 12.8) + Isaac Sim 5.1.0
+RUN pip install "torch==2.7.0" "torchvision==0.22.0" --index-url https://download.pytorch.org/whl/cu128 && \
+    pip install "isaacsim[all,extscache]==5.1.0" --extra-index-url https://pypi.nvidia.com && \
+    pip install "numpy>=1.26,<2.0" "h5py>=3.10" "pytest>=8.0"
+
+# Pinned Isaac Lab v2.3.2 (exact commit required by runtime_preflight.py)
+ARG ISAACLAB_COMMIT=37ddf626871758333d6ed89cf64ad702aef127d0
+RUN git clone https://github.com/isaac-sim/IsaacLab.git "${ISAACLAB_PATH}" && \
+    git -C "${ISAACLAB_PATH}" checkout "${ISAACLAB_COMMIT}" && \
+    cd "${ISAACLAB_PATH}" && \
+    ./isaaclab.sh --install
+
+# Pinned franka_ros URDF/mesh reference (exact commit required by sim_assets.py)
+ARG FRANKA_ROS_COMMIT=ddd2fffd9de44b02ad15b4bbb2bfa2cec4d60d98
+RUN git clone https://github.com/frankaemika/franka_ros.git "${FRANKA_ROS_PATH}" && \
+    git -C "${FRANKA_ROS_PATH}" checkout "${FRANKA_ROS_COMMIT}"
+
+WORKDIR /workspace/horos-probe-1
+CMD ["/bin/bash"]

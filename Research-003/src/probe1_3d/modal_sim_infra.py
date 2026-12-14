@@ -190,6 +190,9 @@ class ModalJobConfig:
     isaaclab_repo: str = "/opt/IsaacLab"
     output_dir: str = MODAL_SMOKE_TEST_REPORT_DIR
     dry_run: bool = True
+    max_duration_seconds: int = 900
+    max_spend_usd: Optional[float] = None
+    estimated_hourly_rate_usd: float = 2.30
     approval: HumanApprovalGate = field(default_factory=HumanApprovalGate)
 
     def __post_init__(self) -> None:
@@ -197,6 +200,24 @@ class ModalJobConfig:
             raise ValueError("job_id must be non-empty.")
         if self.job_kind not in ("smoke_test", "phase03f_qualification", "physics_pass", "rgbd_replay"):
             raise ValueError(f"Unsupported job_kind: {self.job_kind!r}")
+        if self.max_duration_seconds <= 0 or self.max_duration_seconds > MODAL_TIMEOUT_SECONDS:
+            raise ValueError(
+                f"max_duration_seconds must be in (0, {MODAL_TIMEOUT_SECONDS}], got {self.max_duration_seconds}."
+            )
+        if self.estimated_hourly_rate_usd <= 0.0:
+            raise ValueError("estimated_hourly_rate_usd must be positive.")
+        if self.max_spend_usd is not None:
+            if self.max_spend_usd <= 0.0:
+                raise ValueError(f"max_spend_usd must be positive, got {self.max_spend_usd}.")
+            est_cost = self.estimated_max_cost_usd()
+            if est_cost > self.max_spend_usd:
+                raise ValueError(
+                    f"Estimated max cost (${est_cost:.4f} USD for {self.max_duration_seconds}s) "
+                    f"exceeds configured max_spend_usd (${self.max_spend_usd:.4f} USD)."
+                )
+
+    def estimated_max_cost_usd(self) -> float:
+        return round((self.max_duration_seconds / 3600.0) * self.estimated_hourly_rate_usd, 4)
 
 
 def build_runtime_gpu_attestation(

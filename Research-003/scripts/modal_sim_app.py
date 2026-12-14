@@ -97,6 +97,7 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         job_kind: str = "smoke_test",
         isaaclab_repo: str = "/opt/IsaacLab",
         output_dir: str = MODAL_SMOKE_TEST_REPORT_DIR,
+        max_duration_seconds: int = 900,
         accept_nvidia_eula: bool = False,
         approve_remote_image_build: bool = False,
         approve_gpu_provisioning: bool = False,
@@ -151,7 +152,13 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
                 "--execute",
             ]
             report_filename = "phase03b_smoke_test_report.json"
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=max_duration_seconds,
+            check=False,
+        )
         sim_outputs_volume.commit()
         kit_cache_volume.commit()
 
@@ -228,6 +235,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         choices=("smoke_test", "phase03f_qualification", "physics_pass", "rgbd_replay"),
         default="smoke_test",
     )
+    parser.add_argument("--max-duration-seconds", type=int, default=900)
+    parser.add_argument("--max-spend-usd", type=float, default=None)
     parser.add_argument("--execute", action="store_true", help="Disable dry-run and dispatch live Modal job.")
     parser.add_argument("--accept-nvidia-eula", action="store_true")
     parser.add_argument("--approve-remote-image-build", action="store_true")
@@ -246,14 +255,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         approve_remote_artifact_write=args.approve_remote_artifact_write,
         approver_identity=args.approver or None,
     )
-    job_cfg = ModalJobConfig(
-        job_id=args.job_id,
-        job_kind=args.job_kind,
-        dry_run=not args.execute,
-        approval=gate,
-    )
-
     try:
+        job_cfg = ModalJobConfig(
+            job_id=args.job_id,
+            job_kind=args.job_kind,
+            dry_run=not args.execute,
+            max_duration_seconds=args.max_duration_seconds,
+            max_spend_usd=args.max_spend_usd,
+            approval=gate,
+        )
         plan = plan_or_validate_modal_job(job_cfg, infra_cfg)
     except (PermissionError, ValueError) as exc:
         print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, indent=2))
@@ -282,6 +292,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             job_kind=job_cfg.job_kind,
             isaaclab_repo=job_cfg.isaaclab_repo,
             output_dir=job_cfg.output_dir,
+            max_duration_seconds=job_cfg.max_duration_seconds,
             accept_nvidia_eula=gate.nvidia_eula_accepted,
             approve_remote_image_build=gate.approve_remote_image_build,
             approve_gpu_provisioning=gate.approve_gpu_provisioning,

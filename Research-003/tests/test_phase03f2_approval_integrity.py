@@ -184,9 +184,15 @@ def test_all_five_approvals_present_allows_mocked_dispatch(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     mod, calls = _load_modal_app_with_mock_sdk(monkeypatch)
-    argv = ["--job-id", "ok-dispatch", "--execute", "--approver", "Sunil Kumar Chavhan"] + list(
-        FLAG_TO_CLI.values()
-    )
+    argv = [
+        "--job-id",
+        "ok-dispatch",
+        "--execute",
+        "--approver",
+        "Sunil Kumar Chavhan",
+        "--eula-accepted-at",
+        "2026-12-14T22:25:00Z",
+    ] + list(FLAG_TO_CLI.values())
     rc = mod.main(argv)
     assert rc == 0
     assert len(calls["app_run"]) == 1

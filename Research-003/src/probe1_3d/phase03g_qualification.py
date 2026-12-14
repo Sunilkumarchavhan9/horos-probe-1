@@ -8,14 +8,18 @@ converting NOT_VERIFIED / mocked results into PASS.
 from __future__ import annotations
 
 import hashlib
+import json
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from probe1_3d.modal_sim_infra import (
     PINNED_ISAACLAB_VERSION,
     PINNED_ISAACSIM_VERSION,
 )
 from probe1_3d.phase03f_qualification import Phase03FCheckResult
+
+MANIFEST_SCHEMA_VERSION = "probe1_phase03g_manifest_v1"
 
 ELEVEN_CHECK_NAMES: Tuple[str, ...] = (
     "01_modal_gpu_allocation_and_identity",
@@ -85,6 +89,173 @@ def verify_persisted_artifact_integrity(
         evidence_location=str(artifact_path),
         runtime_metadata={"actual_sha256": actual_sha, "size_bytes": size_bytes},
     )
+
+
+def write_detached_sha256_manifest(report_path: Path, manifest_path: Path) -> Dict[str, Any]:
+    """Write a detached sidecar SHA-256 manifest for an already-finalized report file."""
+    if not report_path.exists() or not report_path.is_file():
+        raise FileNotFoundError(f"Cannot write manifest; report missing at {report_path}.")
+    size_bytes = report_path.stat().st_size
+    if size_bytes <= 0:
+        raise ValueError(f"Cannot write manifest; report at {report_path} is 0 bytes.")
+    digest = compute_artifact_sha256(report_path)
+    manifest = {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "artifact_filename": report_path.name,
+        "sha256": digest,
+        "size_bytes": size_bytes,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
+
+
+def verify_report_against_detached_manifest(
+    report_path: Path,
+    manifest_path: Path,
+) -> Phase03FCheckResult:
+    """Verify the final persisted report bytes against its detached SHA-256 manifest."""
+    if not report_path.exists() or not report_path.is_file():
+        return Phase03FCheckResult(
+            check_name="11_artifact_persistence_and_integrity",
+            status="FAIL",
+            expected_behavior="Final report and detached manifest exist and match SHA-256.",
+            actual_observation=f"Report missing at {report_path}.",
+            evidence_location=str(report_path),
+            failure_reason="Qualification report file missing.",
+        )
+    if not manifest_path.exists() or not manifest_path.is_file():
+        return Phase03FCheckResult(
+            check_name="11_artifact_persistence_and_integrity",
+            status="FAIL",
+            expected_behavior="Detached SHA-256 manifest exists alongside report.",
+            actual_observation=f"Detached manifest missing at {manifest_path}.",
+            evidence_location=str(manifest_path),
+            failure_reason="Detached manifest file missing.",
+        )
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return Phase03FCheckResult(
+            check_name="11_artifact_persistence_and_integrity",
+            status="FAIL",
+            expected_behavior="Valid JSON detached manifest.",
+            actual_observation=f"Failed to parse manifest: {exc}",
+            evidence_location=str(manifest_path),
+            failure_reason="Corrupted detached manifest JSON.",
+        )
+
+    expected_sha = manifest.get("sha256")
+    expected_size = manifest.get("size_bytes")
+    expected_name = manifest.get("artifact_filename")
+    if (
+        manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION
+        or not isinstance(expected_sha, str)
+        or len(expected_sha) != 64
+        or not isinstance(expected_size, int)
+        or expected_size <= 0
+        or expected_name != report_path.name
+    ):
+        return Phase03FCheckResult(
+            check_name="11_artifact_persistence_and_integrity",
+            status="FAIL",
+            expected_behavior="Well-formed detached manifest matching report filename.",
+            actual_observation=f"Invalid manifest fields: {manifest!r}",
+            evidence_location=str(manifest_path),
+            failure_reason="Invalid detached manifest metadata.",
+        )
+
+    actual_size = report_path.stat().st_size
+    actual_sha = compute_artifact_sha256(report_path)
+    if actual_size != expected_size or actual_sha.lower() != expected_sha.lower():
+        return Phase03FCheckResult(
+            check_name="11_artifact_persistence_and_integrity",
+            status="FAIL",
+            expected_behavior=f"Report matches manifest sha256={expected_sha} ({expected_size} B).",
+            actual_observation=f"Observed sha256={actual_sha} ({actual_size} B).",
+            evidence_location=str(report_path),
+            runtime_metadata={
+                "expected_sha256": expected_sha,
+                "actual_sha256": actual_sha,
+                "expected_size_bytes": expected_size,
+                "actual_size_bytes": actual_size,
+                "manifest_path": str(manifest_path),
+            },
+            failure_reason="Report bytes do not match detached manifest (tampered or truncated).",
+        )
+
+    return Phase03FCheckResult(
+        check_name="11_artifact_persistence_and_integrity",
+        status="PASS",
+        expected_behavior="Final persisted report matches detached SHA-256 manifest.",
+        actual_observation=f"Verified {actual_size} bytes, sha256={actual_sha[:16]}...",
+        evidence_location=str(report_path),
+        runtime_metadata={
+            "sha256": actual_sha,
+            "size_bytes": actual_size,
+            "manifest_path": str(manifest_path),
+            "manifest_schema_version": MANIFEST_SCHEMA_VERSION,
+        },
+    )
+
+
+def persist_and_verify_modal_artifacts(
+    *,
+    output_dir: Path,
+    report_filename: str,
+    manifest_filename: str,
+    commit_fn: Callable[[], None],
+) -> Dict[str, Any]:
+    """Commit Modal volume only after report & manifest exist, then verify post-commit."""
+    report_path = output_dir / report_filename
+    manifest_path = output_dir / manifest_filename
+
+    pre_check = verify_report_against_detached_manifest(report_path, manifest_path)
+    if pre_check.status != "PASS":
+        return {
+            "persisted": False,
+            "verification_status": "FAIL",
+            "report_path": str(report_path),
+            "manifest_path": str(manifest_path),
+            "sha256": None,
+            "size_bytes": None,
+            "reason": f"Pre-commit verification failed: {pre_check.failure_reason}",
+        }
+
+    try:
+        commit_fn()
+    except Exception as exc:
+        return {
+            "persisted": False,
+            "verification_status": "FAIL",
+            "report_path": str(report_path),
+            "manifest_path": str(manifest_path),
+            "sha256": None,
+            "size_bytes": None,
+            "reason": f"Modal volume commit failed: {exc}",
+        }
+
+    post_check = verify_report_against_detached_manifest(report_path, manifest_path)
+    if post_check.status != "PASS":
+        return {
+            "persisted": False,
+            "verification_status": "FAIL",
+            "report_path": str(report_path),
+            "manifest_path": str(manifest_path),
+            "sha256": None,
+            "size_bytes": None,
+            "reason": f"Post-commit verification failed: {post_check.failure_reason}",
+        }
+
+    return {
+        "persisted": True,
+        "verification_status": "PASS",
+        "report_path": str(report_path),
+        "manifest_path": str(manifest_path),
+        "sha256": post_check.runtime_metadata["sha256"],
+        "size_bytes": post_check.runtime_metadata["size_bytes"],
+        "reason": None,
+    }
 
 
 def evaluate_eleven_point_runtime_evidence(

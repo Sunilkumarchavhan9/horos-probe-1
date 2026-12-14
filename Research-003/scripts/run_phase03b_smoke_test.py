@@ -47,7 +47,7 @@ from probe1_3d.sim_assets import (  # noqa: E402
 def _query_nvidia_smi_vram_mib() -> Optional[int]:
     try:
         out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
             text=True,
             timeout=5,
         ).strip()

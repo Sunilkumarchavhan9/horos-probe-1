@@ -158,7 +158,7 @@ def build_isaac_lab_interactive_scene_cfg(
 ) -> Any:
     """Construct an Isaac Lab InteractiveSceneCfg using real Isaac Lab v2.3.2 APIs."""
     import isaaclab.sim as sim_utils  # type: ignore
-    from isaaclab.assets import ArticulationCfg, RigidObjectCfg  # type: ignore
+    from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCfg  # type: ignore
     from isaaclab.scene import InteractiveSceneCfg  # type: ignore
     from isaaclab.sensors import CameraCfg, ContactSensorCfg  # type: ignore
     from isaaclab.utils import configclass  # type: ignore
@@ -226,8 +226,58 @@ def build_isaac_lab_interactive_scene_cfg(
         filter_prim_paths_expr=[f"{spec.hole.prim_prefix}/wall_.*"],
     )
 
+    light_cfg = AssetBaseCfg(
+        prim_path="/World/DomeLight",
+        spawn=sim_utils.DomeLightCfg(intensity=2000.0, color=(0.95, 0.95, 0.95)),
+    )
+
+    wrist_cam_cfg: Optional[CameraCfg] = None
+    workspace_cam_cfg: Optional[CameraCfg] = None
+    if spec.enable_cameras:
+        wrist_cam_cfg = CameraCfg(
+            prim_path=f"{spec.robot_prim_path}/panda_hand/wrist_rgbd",
+            update_period=0.0,
+            height=spec.env_cfg.wrist_camera.height,
+            width=spec.env_cfg.wrist_camera.width,
+            data_types=["rgb", "distance_to_image_plane"],
+            spawn=sim_utils.PinholeCameraCfg(
+                focal_length=24.0,
+                horizontal_aperture=20.955,
+                clipping_range=(
+                    spec.env_cfg.wrist_camera.min_depth_m,
+                    spec.env_cfg.wrist_camera.max_depth_m,
+                ),
+            ),
+            offset=CameraCfg.OffsetCfg(
+                pos=(0.05, 0.0, 0.04),
+                rot=(1.0, 0.0, 0.0, 0.0),
+                convention="ros",
+            ),
+        )
+        workspace_cam_cfg = CameraCfg(
+            prim_path="{ENV_REGEX_NS}/workspace_rgbd",
+            update_period=0.0,
+            height=spec.env_cfg.workspace_camera.height,
+            width=spec.env_cfg.workspace_camera.width,
+            data_types=["rgb", "distance_to_image_plane"],
+            spawn=sim_utils.PinholeCameraCfg(
+                focal_length=24.0,
+                horizontal_aperture=20.955,
+                clipping_range=(
+                    spec.env_cfg.workspace_camera.min_depth_m,
+                    spec.env_cfg.workspace_camera.max_depth_m,
+                ),
+            ),
+            offset=CameraCfg.OffsetCfg(
+                pos=(0.85, 0.0, 0.35),
+                rot=(0.5, 0.5, -0.5, -0.5),
+                convention="ros",
+            ),
+        )
+
     @configclass
     class PegInHoleInteractiveSceneCfg(InteractiveSceneCfg):
+        light: AssetBaseCfg = light_cfg
         robot: ArticulationCfg = robot_cfg
         table: RigidObjectCfg = table_cfg
         peg: RigidObjectCfg = peg_cfg
@@ -236,20 +286,8 @@ def build_isaac_lab_interactive_scene_cfg(
         hole_wall_pos_y: RigidObjectCfg = _wall_cfg("wall_pos_y")
         hole_wall_neg_y: RigidObjectCfg = _wall_cfg("wall_neg_y")
         peg_contact_sensor: ContactSensorCfg = peg_contact_cfg
-
-    if spec.enable_cameras:
-        PegInHoleInteractiveSceneCfg.wrist_rgbd = CameraCfg(
-            prim_path=f"{spec.robot_prim_path}/panda_hand/wrist_rgbd",
-            height=spec.env_cfg.wrist_camera.height,
-            width=spec.env_cfg.wrist_camera.width,
-            data_types=["rgb", "distance_to_image_plane"],
-        )
-        PegInHoleInteractiveSceneCfg.workspace_rgbd = CameraCfg(
-            prim_path="{ENV_REGEX_NS}/workspace_rgbd",
-            height=spec.env_cfg.workspace_camera.height,
-            width=spec.env_cfg.workspace_camera.width,
-            data_types=["rgb", "distance_to_image_plane"],
-        )
+        wrist_rgbd: Optional[CameraCfg] = wrist_cam_cfg
+        workspace_rgbd: Optional[CameraCfg] = workspace_cam_cfg
 
     return PegInHoleInteractiveSceneCfg(num_envs=num_envs, env_spacing=env_spacing)
 

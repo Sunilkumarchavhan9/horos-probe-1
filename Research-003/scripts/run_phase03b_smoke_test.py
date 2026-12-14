@@ -141,13 +141,24 @@ def _execute_live_smoke_test(isaaclab_repo: Path, static_results: Dict[str, Any]
         checks["B_simulation_context"]["physics_step_completed"] = True
 
         franka = scene["robot"]
+        table = scene["table"]
         peg = scene["peg"]
+        hole_walls = {
+            name: scene[f"hole_{name}"]
+            for name in spec.hole.wall_cuboids().keys()
+        }
         wrist_cam = scene["wrist_rgbd"]
         workspace_cam = scene["workspace_rgbd"]
         peg_contact = scene["peg_contact_sensor"]
 
         num_joints = int(getattr(franka, "num_joints", 0))
         franka_initialized = bool(getattr(franka, "is_initialized", False))
+        table_initialized = bool(getattr(table, "is_initialized", False))
+        peg_initialized = bool(getattr(peg, "is_initialized", False))
+        walls_initialized = all(
+            bool(getattr(wall_obj, "is_initialized", False))
+            for wall_obj in hole_walls.values()
+        )
         checks["C_franka_articulation"] = {
             "passed": num_joints >= 7 and franka_initialized,
             "prim_path": spec.robot_prim_path,
@@ -156,12 +167,22 @@ def _execute_live_smoke_test(isaaclab_repo: Path, static_results: Dict[str, Any]
             "pinned_franka_commit": FRANKA_PINNED_COMMIT,
         }
         checks["D_peg_hole_rigid_body_scene"] = {
-            "passed": peg is not None,
+            "passed": bool(table_initialized and peg_initialized and walls_initialized),
+            "table_initialized": table_initialized,
             "peg_prim_path": spec.peg.prim_path,
-            "hole_walls": list(spec.hole.wall_cuboids().keys()),
-            "static_descriptor_validation": static_results["scene_check"],
+            "peg_initialized": peg_initialized,
+            "hole_walls": list(hole_walls.keys()),
+            "hole_walls_initialized": walls_initialized,
         }
-        checks["E_physics_material"] = static_results["scene_check"]
+        sensor_report = validate_contact_and_wrench_outputs(
+            contact_sensor_obj=peg_contact,
+            wrench_6d=None,
+            tactile_array=None,
+        )
+        checks["E_contact_physics_interaction"] = {
+            "passed": bool(sensor_report["contact_sensor"].get("passed")),
+            "contact_sensor": sensor_report["contact_sensor"],
+        }
         checks["F_joint_contract"] = {
             "passed": bool(static_results["urdf_check"].get("valid")) and num_joints >= 7,
             "urdf_revolute_joints": static_results["urdf_check"].get("revolute_joints"),
@@ -172,11 +193,6 @@ def _execute_live_smoke_test(isaaclab_repo: Path, static_results: Dict[str, Any]
         checks["H_workspace_rgbd"] = _validate_camera_frame(workspace_cam, 180, 320)
 
         # Validate contact sensor honestly; mark unwired wrench/tactile as NOT_IMPLEMENTED.
-        sensor_report = validate_contact_and_wrench_outputs(
-            contact_sensor_obj=peg_contact,
-            wrench_6d=None,
-            tactile_array=None,
-        )
         checks["I_contact_wrench_tactile"] = {
             "passed": bool(sensor_report["contact_sensor"].get("passed")),
             **sensor_report,

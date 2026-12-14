@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -51,10 +52,19 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
     kit_cache_volume = modal.Volume.from_name(
         MODAL_KIT_CACHE_VOLUME_NAME, create_if_missing=True
     )
-    ngc_secret = modal.Secret.from_name(MODAL_NGC_SECRET_NAME)
+    # The current Dockerfile uses a public Ubuntu base and public NVIDIA Python
+    # package index, so NGC credentials are not required for this image. Attach
+    # a named Modal Secret only when an operator explicitly enables an NGC flow.
+    ngc_secret = (
+        modal.Secret.from_name(
+            MODAL_NGC_SECRET_NAME,
+            required_keys=["NGC_API_KEY"],
+        )
+        if os.environ.get("HOROS_USE_NGC_RUNTIME_SECRET") == "1"
+        else None
+    )
     sim_image = modal.Image.from_dockerfile(
         str(REPO_ROOT / "Research-003" / "docker" / "Dockerfile.isaaclab23"),
-        add_python="3.11",
     )
 
     @app.function(
@@ -66,7 +76,7 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
             MODAL_SIM_OUTPUTS_MOUNT: sim_outputs_volume,
             MODAL_KIT_CACHE_MOUNT: kit_cache_volume,
         },
-        secrets=[ngc_secret],
+        secrets=[ngc_secret] if ngc_secret is not None else [],
     )
     def run_probe1_smoke_test_remote(
         *,
@@ -112,13 +122,59 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         sim_outputs_volume.commit()
         kit_cache_volume.commit()
 
-        attestation = build_runtime_gpu_attestation(
-            gpu_name=MODAL_GPU_TYPE,
-            gpu_vram_mib=None,
-            nvidia_driver_version=None,
-            cuda_available=True,
-            vulkan_icd_present=Path("/usr/share/vulkan/icd.d").exists(),
-            headless_rgbd_verified=(proc.returncode == 0),
+        # Attest observed runtime facts; never infer CUDA/Vulkan/RGB-D success
+        # merely from the Modal GPU request or process exit code.
+        gpu_name = None
+        gpu_vram_mib = None
+        driver_version = None
+        cuda_available = False
+        try:
+            import torch  # type: ignore
+
+            cuda_available = bool(torch.cuda.is_available())
+            if cuda_available:
+                props = torch.cuda.get_device_properties(0)
+                gpu_name = torch.cuda.get_device_name(0)
+                gpu_vram_mib = int(props.total_memory // (1024 * 1024))
+        except Exception:
+            pass
+        try:
+            gpu_line = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"],
+                text=True,
+                timeout=5,
+            ).splitlines()[0]
+            gpu_parts = [part.strip() for part in gpu_line.split(",")]
+            if len(gpu_parts) >= 3:
+                gpu_name = gpu_name or gpu_parts[0]
+                gpu_vram_mib = gpu_vram_mib or int(float(gpu_parts[1]))
+                driver_version = gpu_parts[2]
+        except Exception:
+            pass
+
+        report_payload: Dict[str, Any] = {}
+        try:
+            report_payload = json.loads(
+                (Path(output_dir) / "phase03b_smoke_test_report.json").read_text(encoding="utf-8")
+            )
+        except Exception:
+            pass
+        report_checks = report_payload.get("checks", {})
+        headless_rgbd_verified = (
+            report_payload.get("status") == "SMOKE_TEST_PASSED"
+            and bool(report_checks.get("G_wrist_rgbd", {}).get("passed"))
+            and bool(report_checks.get("H_workspace_rgbd", {}).get("passed"))
+        )
+        attestation = report_payload.get("attestation") or build_runtime_gpu_attestation(
+            gpu_name=gpu_name,
+            gpu_vram_mib=gpu_vram_mib,
+            nvidia_driver_version=driver_version,
+            cuda_available=cuda_available,
+            vulkan_icd_present=(
+                Path("/usr/share/vulkan/icd.d").exists()
+                or Path("/etc/vulkan/icd.d").exists()
+            ),
+            headless_rgbd_verified=headless_rgbd_verified,
         )
         return redact_secrets(
             {

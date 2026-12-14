@@ -190,7 +190,7 @@ class ModalJobConfig:
     def __post_init__(self) -> None:
         if not self.job_id.strip():
             raise ValueError("job_id must be non-empty.")
-        if self.job_kind not in ("smoke_test", "physics_pass", "rgbd_replay"):
+        if self.job_kind not in ("smoke_test", "phase03f_qualification", "physics_pass", "rgbd_replay"):
             raise ValueError(f"Unsupported job_kind: {self.job_kind!r}")
 
 

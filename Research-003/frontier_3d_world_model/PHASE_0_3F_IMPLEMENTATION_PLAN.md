@@ -7,11 +7,12 @@
 - [ ] `approve_paid_job_execution` (run `run_phase03f_qualification.py --execute`)
 - [ ] `approve_remote_artifact_write` (commit report to `/vol/sim_outputs/smoke_test_reports`)
 
-## 2. Approved Execution Command (Operator-Triggered Only)
+## 2. Approved Execution Command (Operator-Triggered Only via Modal)
 ```powershell
 $env:PYTHONPATH = "Research-003/src"
-python Research-003/scripts/run_phase03f_qualification.py `
-  --isaaclab-repo /opt/IsaacLab `
+python Research-003/scripts/modal_sim_app.py `
+  --job-id phase03f-qual-live-01 `
+  --job-kind phase03f_qualification `
   --execute `
   --accept-nvidia-eula `
   --approve-remote-image-build `

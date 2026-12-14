@@ -35,7 +35,9 @@ from probe1_3d.phase03f_qualification import (  # noqa: E402
     PegGraspPrepSpec,
     Phase03FCheckResult,
     evaluate_phase03f_report,
+    probe_vulkan_and_rtx_runtime,
     validate_franka_joint_motion,
+    validate_physics_behavior,
 )
 from probe1_3d.runtime_preflight import evaluate_runtime_compatibility  # noqa: E402
 
@@ -125,22 +127,14 @@ def _run_live_phase03f(
 
         cuda_ok = bool(torch.cuda.is_available())
         gpu_name = torch.cuda.get_device_name(0) if cuda_ok else "UNAVAILABLE"
-        vulkan_ok = Path("/usr/share/vulkan/icd.d").exists()
-        results.append(
-            Phase03FCheckResult(
-                check_name="runtime_initialization",
-                status="PASS" if (cuda_ok and vulkan_ok) else "FAIL",
-                expected_behavior="Isaac Sim 5.1.0, CUDA, and Vulkan/RTX initialized.",
-                actual_observation=f"isaacsim={getattr(isaacsim, '__version__', None)}, gpu={gpu_name}, vulkan_icd={vulkan_ok}",
-                evidence_location=evidence_file,
-                runtime_metadata={"cuda_available": cuda_ok, "gpu_name": gpu_name, "vulkan_icd": vulkan_ok},
-            )
-        )
 
         spec = LivePegInHoleSceneSpec(enable_cameras=True)
         sim = SimulationContext(SimulationCfg(dt=spec.physics_dt, device="cuda:0"))
         scene = InteractiveScene(build_isaac_lab_interactive_scene_cfg(spec, num_envs=1))
         sim.reset()
+
+        peg_pos_init = scene["peg"].data.root_pos_w[0].detach().cpu().numpy()
+        peg_vel_init = scene["peg"].data.root_lin_vel_w[0].detach().cpu().numpy()
 
         franka = scene["robot"]
         q_init = franka.data.joint_pos[0].detach().cpu().numpy()
@@ -150,7 +144,8 @@ def _run_live_phase03f(
         target_t[0, 0] = float(q_cmd[0])
         franka.set_joint_position_target(target_t)
 
-        for _ in range(25):
+        # Step 50 physics steps (0.10 s) so gravity produces measurable drop (~0.049 m)
+        for _ in range(50):
             scene.write_data_to_sim()
             sim.step(render=True)
             scene.update(dt=spec.physics_dt)
@@ -167,14 +162,20 @@ def _run_live_phase03f(
             )
         )
 
-        peg_pos = scene["peg"].data.root_pos_w[0].detach().cpu().numpy()
-        phys_ok = bool(np.isfinite(peg_pos).all()) and bool(getattr(scene["peg"], "is_initialized", False))
+        peg_pos_final = scene["peg"].data.root_pos_w[0].detach().cpu().numpy()
+        peg_vel_final = scene["peg"].data.root_lin_vel_w[0].detach().cpu().numpy()
+        rigid_ok = (
+            bool(getattr(scene["table"], "is_initialized", False))
+            and bool(getattr(scene["peg"], "is_initialized", False))
+            and all(bool(getattr(scene[f"hole_{w}"], "is_initialized", False)) for w in spec.hole.wall_cuboids())
+        )
         results.append(
-            Phase03FCheckResult(
-                check_name="physics_validation",
-                status="PASS" if phys_ok else "FAIL",
-                expected_behavior="Finite rigid-body state under gravity and stepping.",
-                actual_observation=f"peg_pos={peg_pos.tolist()}",
+            validate_physics_behavior(
+                rigid_bodies_initialized=rigid_ok,
+                pos_initial=peg_pos_init,
+                vel_initial=peg_vel_init,
+                pos_final=peg_pos_final,
+                vel_final=peg_vel_final,
                 evidence_location=evidence_file,
             )
         )
@@ -182,6 +183,13 @@ def _run_live_phase03f(
         w_cam = validate_rgbd_sensor_output(scene["wrist_rgbd"], expected_height=180, expected_width=320)
         ws_cam = validate_rgbd_sensor_output(scene["workspace_rgbd"], expected_height=180, expected_width=320)
         cam_ok = bool(w_cam.get("passed")) and bool(ws_cam.get("passed"))
+        results.append(
+            validate_vulkan_and_rtx_runtime(
+                expected_gpu_name=gpu_name if cuda_ok else None,
+                rtx_rendering_verified=cam_ok,
+                evidence_location=evidence_file,
+            )
+        )
         results.append(
             Phase03FCheckResult(
                 check_name="rgbd_camera_validation",

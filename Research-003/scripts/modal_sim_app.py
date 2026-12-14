@@ -94,6 +94,7 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
     def run_probe1_smoke_test_remote(
         *,
         job_id: str,
+        job_kind: str = "smoke_test",
         isaaclab_repo: str = "/opt/IsaacLab",
         output_dir: str = MODAL_SMOKE_TEST_REPORT_DIR,
         accept_nvidia_eula: bool = False,
@@ -103,7 +104,7 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         approve_remote_artifact_write: bool = False,
         approver_identity: str = "",
     ) -> Dict[str, Any]:
-        """Execute Phase 0.3B smoke test on Modal L40S only after explicit approval."""
+        """Execute Phase 0.3B/0.3F qualification on Modal L40S only after explicit approval."""
         import os
         import subprocess
 
@@ -121,16 +122,36 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         os.environ["ACCEPT_EULA"] = "Y"
         os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"
 
-        cmd = [
-            sys.executable,
-            "Research-003/scripts/run_phase03b_smoke_test.py",
-            "--isaaclab-repo",
-            isaaclab_repo,
-            "--output-dir",
-            output_dir,
-            "--accept-nvidia-eula",
-            "--execute",
-        ]
+        if job_kind == "phase03f_qualification":
+            cmd = [
+                sys.executable,
+                "Research-003/scripts/run_phase03f_qualification.py",
+                "--isaaclab-repo",
+                isaaclab_repo,
+                "--output-dir",
+                output_dir,
+                "--execute",
+                "--accept-nvidia-eula",
+                "--approve-remote-image-build",
+                "--approve-gpu-provisioning",
+                "--approve-paid-job-execution",
+                "--approve-remote-artifact-write",
+                "--approver",
+                approver_identity,
+            ]
+            report_filename = "phase03f_qualification_report.json"
+        else:
+            cmd = [
+                sys.executable,
+                "Research-003/scripts/run_phase03b_smoke_test.py",
+                "--isaaclab-repo",
+                isaaclab_repo,
+                "--output-dir",
+                output_dir,
+                "--accept-nvidia-eula",
+                "--execute",
+            ]
+            report_filename = "phase03b_smoke_test_report.json"
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         sim_outputs_volume.commit()
         kit_cache_volume.commit()
@@ -168,7 +189,7 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         report_payload: Dict[str, Any] = {}
         try:
             report_payload = json.loads(
-                (Path(output_dir) / "phase03b_smoke_test_report.json").read_text(encoding="utf-8")
+                (Path(output_dir) / report_filename).read_text(encoding="utf-8")
             )
         except Exception:
             pass
@@ -205,7 +226,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--job-id", default="phase03b-smoke-dry-run")
     parser.add_argument(
         "--job-kind",
-        choices=("smoke_test", "physics_pass", "rgbd_replay"),
+        choices=("smoke_test", "phase03f_qualification", "physics_pass", "rgbd_replay"),
         default="smoke_test",
     )
     parser.add_argument("--execute", action="store_true", help="Disable dry-run and dispatch live Modal job.")
@@ -258,6 +279,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     with app.run():  # pragma: no cover - requires live Modal account
         result = run_probe1_smoke_test_remote.remote(
             job_id=job_cfg.job_id,
+            job_kind=job_cfg.job_kind,
             isaaclab_repo=job_cfg.isaaclab_repo,
             output_dir=job_cfg.output_dir,
             accept_nvidia_eula=gate.nvidia_eula_accepted,

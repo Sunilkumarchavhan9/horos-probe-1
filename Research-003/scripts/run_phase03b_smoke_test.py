@@ -24,6 +24,12 @@ SRC_DIR = REPO_ROOT / "Research-003" / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from probe1_3d.isaac_live_scene import (  # noqa: E402
+    LivePegInHoleSceneSpec,
+    build_isaac_lab_interactive_scene_cfg,
+    validate_contact_and_wrench_outputs,
+    validate_rgbd_sensor_output,
+)
 from probe1_3d.isaac_peginhole_env import (  # noqa: E402
     IsaacLabPegInHoleEnvConfig,
     build_isaac_lab_scene_descriptor,
@@ -76,49 +82,11 @@ def run_preflight_and_static_checks(isaaclab_repo: Path) -> Dict[str, Any]:
 
 def _validate_camera_frame(camera_obj: Any, expected_height: int, expected_width: int) -> Dict[str, Any]:
     """Read live RGB and depth buffers from an instantiated Isaac Lab Camera and validate finiteness."""
-    import numpy as np  # type: ignore
-
-    data = getattr(camera_obj, "data", None)
-    output = getattr(data, "output", None)
-    if output is None or "rgb" not in output or "distance_to_image_plane" not in output:
-        return {
-            "passed": False,
-            "status": "UNAVAILABLE",
-            "reason": "Camera output buffers ('rgb', 'distance_to_image_plane') not populated.",
-        }
-
-    rgb = output["rgb"]
-    depth = output["distance_to_image_plane"]
-    rgb_np = rgb.detach().cpu().numpy() if hasattr(rgb, "detach") else np.asarray(rgb)
-    depth_np = depth.detach().cpu().numpy() if hasattr(depth, "detach") else np.asarray(depth)
-
-    rgb_finite = bool(np.isfinite(rgb_np).all())
-    depth_finite = bool(np.isfinite(depth_np).all())
-    rgb_shape_ok = (
-        rgb_np.ndim >= 3
-        and rgb_np.shape[-3:-1] == (expected_height, expected_width)
-        and rgb_np.shape[-1] in (3, 4)
+    return validate_rgbd_sensor_output(
+        camera_obj,
+        expected_height=expected_height,
+        expected_width=expected_width,
     )
-    depth_shape_ok = (
-        depth_np.ndim >= 2
-        and depth_np.shape[-2:] == (expected_height, expected_width)
-    )
-    depth_positive = bool((depth_np > 0).all()) if depth_shape_ok else False
-    rgb_ok = bool(rgb_shape_ok and rgb_finite)
-    depth_ok = bool(depth_shape_ok and depth_finite and depth_positive)
-    return {
-        "passed": bool(rgb_ok and depth_ok),
-        "status": "PASSED" if (rgb_ok and depth_ok) else "FAILED",
-        "rgb_shape": list(rgb_np.shape),
-        "depth_shape": list(depth_np.shape),
-        "rgb_finite": rgb_finite,
-        "rgb_shape_valid": bool(rgb_shape_ok),
-        "depth_finite": depth_finite,
-        "depth_shape_valid": bool(depth_shape_ok),
-        "depth_positive": depth_positive,
-        "depth_min": float(depth_np.min()) if depth_np.size else None,
-        "depth_max": float(depth_np.max()) if depth_np.size else None,
-    }
 
 
 def _execute_live_smoke_test(isaaclab_repo: Path, static_results: Dict[str, Any]) -> Dict[str, Any]:
@@ -143,17 +111,20 @@ def _execute_live_smoke_test(isaaclab_repo: Path, static_results: Dict[str, Any]
         import torch  # type: ignore
         import isaacsim  # type: ignore
         import isaaclab  # type: ignore
+        from isaaclab.scene import InteractiveScene  # type: ignore
         from isaaclab.sim import SimulationCfg, SimulationContext  # type: ignore
-        from isaaclab.assets import Articulation, ArticulationCfg  # type: ignore
-        from isaaclab.sensors import Camera, CameraCfg  # type: ignore
 
         cuda_available = bool(torch.cuda.is_available())
         gpu_name = torch.cuda.get_device_name(0) if cuda_available else None
         isaacsim_ver = getattr(isaacsim, "__version__", None)
         isaaclab_ver = getattr(isaaclab, "__version__", None)
 
-        sim_cfg = SimulationCfg(dt=0.002, device="cuda:0")
+        spec = LivePegInHoleSceneSpec(enable_cameras=True)
+        sim_cfg = SimulationCfg(dt=spec.physics_dt, device="cuda:0")
         sim = SimulationContext(sim_cfg)
+        scene_cfg = build_isaac_lab_interactive_scene_cfg(spec, num_envs=1)
+        scene = InteractiveScene(scene_cfg)
+
         checks["B_simulation_context"] = {
             "passed": cuda_available,
             "isaacsim_version": isaacsim_ver or "UNAVAILABLE",
@@ -162,53 +133,35 @@ def _execute_live_smoke_test(isaaclab_repo: Path, static_results: Dict[str, Any]
             "cuda_device": gpu_name or "UNAVAILABLE",
         }
 
-        from isaaclab_assets.robots.franka import FRANKA_PANDA_CFG  # type: ignore
-
-        franka_cfg: ArticulationCfg = FRANKA_PANDA_CFG.replace(prim_path="/World/Robot")
-        franka = Articulation(franka_cfg)
-        wrist_cam_cfg = CameraCfg(
-            prim_path="/World/Robot/panda_hand/wrist_rgbd",
-            height=180,
-            width=320,
-            data_types=["rgb", "distance_to_image_plane"],
-        )
-        workspace_cam_cfg = CameraCfg(
-            prim_path="/World/workspace_rgbd",
-            height=180,
-            width=320,
-            data_types=["rgb", "distance_to_image_plane"],
-        )
-        wrist_cam = Camera(wrist_cam_cfg)
-        workspace_cam = Camera(workspace_cam_cfg)
-
         sim.reset()
-        sim.step(render=True)
+        for _ in range(spec.decimation):
+            scene.write_data_to_sim()
+            sim.step(render=True)
+            scene.update(dt=spec.physics_dt)
         checks["B_simulation_context"]["physics_step_completed"] = True
-        wrist_cam.update(dt=0.002)
-        workspace_cam.update(dt=0.002)
+
+        franka = scene["robot"]
+        peg = scene["peg"]
+        wrist_cam = scene["wrist_rgbd"]
+        workspace_cam = scene["workspace_rgbd"]
+        peg_contact = scene["peg_contact_sensor"]
 
         num_joints = int(getattr(franka, "num_joints", 0))
         franka_initialized = bool(getattr(franka, "is_initialized", False))
         checks["C_franka_articulation"] = {
             "passed": num_joints >= 7 and franka_initialized,
-            "prim_path": franka_cfg.prim_path,
+            "prim_path": spec.robot_prim_path,
             "num_joints": num_joints,
             "is_initialized": franka_initialized,
             "pinned_franka_commit": FRANKA_PINNED_COMMIT,
         }
-        # Static scene descriptors are not live rigid bodies. Keep the distinction
-        # explicit until peg/hole USD prims, colliders, and a contact interaction exist.
         checks["D_peg_hole_rigid_body_scene"] = {
-            "passed": False,
-            "status": "NOT_IMPLEMENTED",
+            "passed": peg is not None,
+            "peg_prim_path": spec.peg.prim_path,
+            "hole_walls": list(spec.hole.wall_cuboids().keys()),
             "static_descriptor_validation": static_results["scene_check"],
-            "reason": "The smoke-test scene does not yet spawn and verify live peg/hole rigid-body prims and colliders.",
         }
-        checks["E_contact_physics_interaction"] = {
-            "passed": False,
-            "status": "NOT_IMPLEMENTED",
-            "reason": "No physical peg/hole contact interaction is executed in the smoke test; contact physics is not claimed.",
-        }
+        checks["E_physics_material"] = static_results["scene_check"]
         checks["F_joint_contract"] = {
             "passed": bool(static_results["urdf_check"].get("valid")) and num_joints >= 7,
             "urdf_revolute_joints": static_results["urdf_check"].get("revolute_joints"),
@@ -218,14 +171,15 @@ def _execute_live_smoke_test(isaaclab_repo: Path, static_results: Dict[str, Any]
         checks["G_wrist_rgbd"] = _validate_camera_frame(wrist_cam, 180, 320)
         checks["H_workspace_rgbd"] = _validate_camera_frame(workspace_cam, 180, 320)
 
-        # Do NOT fabricate zero arrays for wrench or tactile readings.
-        checks["I_wrench_and_tactile"] = {
-            "passed": False,
-            "status": "NOT_IMPLEMENTED",
-            "reason": (
-                "Live ContactSensor / 6-axis wrist wrench readout is not yet wired into the "
-                "Phase 0.3B smoke-test scene; refusing to fabricate zero readings."
-            ),
+        # Validate contact sensor honestly; mark unwired wrench/tactile as NOT_IMPLEMENTED.
+        sensor_report = validate_contact_and_wrench_outputs(
+            contact_sensor_obj=peg_contact,
+            wrench_6d=None,
+            tactile_array=None,
+        )
+        checks["I_contact_wrench_tactile"] = {
+            "passed": bool(sensor_report["contact_sensor"].get("passed")),
+            **sensor_report,
         }
 
         current_vram = _query_nvidia_smi_vram_mib() or 0

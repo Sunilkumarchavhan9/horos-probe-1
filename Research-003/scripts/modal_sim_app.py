@@ -116,8 +116,7 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
             approve_remote_artifact_write=approve_remote_artifact_write,
             approver_identity=approver_identity,
         )
-        for action in ("gpu_provision", "paid_execute", "remote_write"):
-            gate.require_for_action(action)
+        gate.require_all_live_approvals()
 
         os.environ["ACCEPT_EULA"] = "Y"
         os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"
@@ -276,6 +275,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         return 1
 
+    gate.require_all_live_approvals()
     with app.run():  # pragma: no cover - requires live Modal account
         result = run_probe1_smoke_test_remote.remote(
             job_id=job_cfg.job_id,

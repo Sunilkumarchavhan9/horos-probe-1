@@ -1,16 +1,22 @@
 # HOROS PROBE-1 — Phase 0.3F Implementation Audit
 
-**Branch:** `research/probe1-phase0-3f-live-runtime-qualification`
-**Base `main` Commit:** `90e7324` (Phase 0.3E merged)
-**Status:** `IMPLEMENTED_AND_CPU_TESTED_BLOCKED_BY_APPROVAL`
+**Branch:** `research/probe1-phase0-3f1-runtime-hardening`
+**Base `main` Commit:** `14f412e` (PR #122 merged)
+**Status:** `HARDENED_AND_CPU_TESTED_BLOCKED_BY_APPROVAL`
 
 ---
 
 ## 1. Audited Components
 
-- `Research-003/src/probe1_3d/phase03f_qualification.py` (`PegGraspPrepSpec`, `Phase03FCheckResult`, `validate_franka_joint_motion`, `evaluate_phase03f_report`)
+- `Research-003/src/probe1_3d/phase03f_qualification.py` (`probe_vulkan_and_rtx_runtime`, `validate_physics_behavior`, `PegGraspPrepSpec`, `Phase03FCheckResult`, `validate_franka_joint_motion`, `evaluate_phase03f_report`)
 - `Research-003/scripts/run_phase03f_qualification.py` (approval-gated live entrypoint)
-- `Research-003/src/probe1_3d/isaac_live_scene.py`, `modal_sim_infra.py`, `modal_sim_app.py`, `Dockerfile.isaaclab23`
+- `Research-003/scripts/modal_sim_app.py` & `Research-003/src/probe1_3d/modal_sim_infra.py` (integrated `job_kind="phase03f_qualification"` reusing L40S worker, volumes, and 5 approval gates)
+
+## 2. Phase 0.3F.1 Hardening Fixes
+
+1. **Vulkan & RTX Runtime Verification (`probe_vulkan_and_rtx_runtime`):** Replaced `/usr/share/vulkan/icd.d` directory existence check with actual `vulkaninfo --summary` device/driver enumeration, NVIDIA GPU identity matching, and explicit headless RTX camera rendering verification.
+2. **Measurable Physics Qualification (`validate_physics_behavior`):** Replaced finite-coordinate-only check with measurable gravity displacement (`>= 1e-3` m), rigid-body initialization checks, anti-tunneling collision bounds, and contact-force consistency, recording initial/final positions and velocities.
+3. **Modal Runtime Integration (`modal_sim_app.py`):** Added `phase03f_qualification` dispatch inside the existing `run_probe1_smoke_test_remote` L40S worker while preserving all 5 independent approval gates and dry-run defaults.
 
 ## 2. Key Audit Findings
 

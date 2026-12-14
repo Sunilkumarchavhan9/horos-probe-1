@@ -7,7 +7,7 @@
 
 | Check Name | Status | Expected Behavior | Actual Observation |
 |---|---|---|---|
-| `runtime_initialization` | `BLOCKED_BY_APPROVAL` | Isaac Sim 5.1.0, Isaac Lab v2.3.2, Python 3.11.11, CUDA + Vulkan/RTX | Live runtime not launched; awaiting human approvals |
+| `runtime_initialization` / `vulkan_and_rtx_runtime` | `BLOCKED_BY_APPROVAL` | `vulkaninfo` enumerates NVIDIA L40S, CUDA active, headless RTX rendering verified | Live runtime not launched; awaiting human approvals |
 | `franka_articulation_control` | `BLOCKED_BY_APPROVAL` | Franka Panda initialized with observed joint motion `>= 1e-4` rad | Live articulation control not executed |
 | `peg_grasp_preparation` | `NOT_VERIFIED` | Physical gripper closure around `0.020` m peg validated | Static `PegGraspPrepSpec` validated; live closure unverified |
 | `physics_validation` | `BLOCKED_BY_APPROVAL` | Rigid-body stepping, gravity, friction, numerical stability | Physics stepping not executed |

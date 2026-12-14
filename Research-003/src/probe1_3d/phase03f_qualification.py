@@ -8,6 +8,9 @@ or converts NOT_VERIFIED into PASS.
 from __future__ import annotations
 
 import math
+import re
+import shutil
+import subprocess
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -206,4 +209,228 @@ def evaluate_phase03f_report(
         },
         generated_at_utc=datetime.now(timezone.utc).isoformat(),
         task_trajectories_recorded=0,
+    )
+
+
+def probe_vulkan_and_rtx_runtime(
+    *,
+    expected_gpu_name: Optional[str] = None,
+    rtx_rendering_verified: Optional[bool] = None,
+    vulkaninfo_stdout: Optional[str] = None,
+    vulkaninfo_returncode: Optional[int] = None,
+    evidence_location: str = "runtime:vulkan_rtx",
+) -> Phase03FCheckResult:
+    """Verify actual Vulkan device initialization, NVIDIA driver, GPU identity, and RTX rendering.
+
+    Never treats /usr/share/vulkan/icd.d directory existence or CUDA availability as proof.
+    """
+    stdout_text = vulkaninfo_stdout
+    rc = vulkaninfo_returncode
+    vulkaninfo_bin = shutil.which("vulkaninfo")
+
+    if stdout_text is None or rc is None:
+        if not vulkaninfo_bin:
+            return Phase03FCheckResult(
+                check_name="vulkan_and_rtx_runtime",
+                status="NOT_VERIFIED",
+                expected_behavior="Vulkan instance/device initialized with NVIDIA driver and headless RTX rendering.",
+                actual_observation="vulkaninfo binary not found; Vulkan runtime unverified.",
+                evidence_location=evidence_location,
+                runtime_metadata={
+                    "vulkaninfo_available": False,
+                    "vulkan_initialized": False,
+                    "nvidia_vulkan_driver_present": False,
+                    "rtx_rendering_verified": bool(rtx_rendering_verified) if rtx_rendering_verified is not None else False,
+                },
+                failure_reason="vulkaninfo not installed on host.",
+            )
+        try:
+            proc = subprocess.run(
+                [vulkaninfo_bin, "--summary"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            stdout_text = proc.stdout or ""
+            rc = proc.returncode
+        except Exception as exc:
+            return Phase03FCheckResult(
+                check_name="vulkan_and_rtx_runtime",
+                status="FAIL",
+                expected_behavior="vulkaninfo --summary succeeds and enumerates NVIDIA GPU.",
+                actual_observation=f"vulkaninfo execution error: {exc}",
+                evidence_location=evidence_location,
+                failure_reason=str(exc),
+            )
+
+    devices = re.findall(r"deviceName\s*=\s*(.+)", stdout_text)
+    drivers = re.findall(r"driverName\s*=\s*(.+)", stdout_text)
+    devices = [d.strip() for d in devices if d.strip()]
+    drivers = [d.strip() for d in drivers if d.strip()]
+
+    vulkan_initialized = (rc == 0) and len(devices) > 0
+    nvidia_driver_present = any("nvidia" in d.lower() for d in devices + drivers)
+    gpu_matches = (
+        any(expected_gpu_name.lower() in d.lower() for d in devices)
+        if expected_gpu_name
+        else nvidia_driver_present
+    )
+
+    meta: Dict[str, Any] = {
+        "vulkaninfo_returncode": rc,
+        "vulkan_initialized": vulkan_initialized,
+        "detected_vulkan_devices": devices,
+        "detected_vulkan_drivers": drivers,
+        "nvidia_vulkan_driver_present": nvidia_driver_present,
+        "expected_gpu_name": expected_gpu_name,
+        "selected_gpu_matches_expected": gpu_matches,
+        "rtx_rendering_verified": rtx_rendering_verified,
+    }
+
+    if not vulkan_initialized:
+        return Phase03FCheckResult(
+            check_name="vulkan_and_rtx_runtime",
+            status="FAIL",
+            expected_behavior="Vulkan instance/device initialized with >= 1 physical device.",
+            actual_observation=f"vulkaninfo rc={rc}, devices={devices}",
+            evidence_location=evidence_location,
+            runtime_metadata=meta,
+            failure_reason="Vulkan device initialization failed.",
+        )
+    if not nvidia_driver_present or not gpu_matches:
+        return Phase03FCheckResult(
+            check_name="vulkan_and_rtx_runtime",
+            status="FAIL",
+            expected_behavior=f"NVIDIA Vulkan driver and GPU ({expected_gpu_name or 'NVIDIA'}) active.",
+            actual_observation=f"devices={devices}, drivers={drivers}",
+            evidence_location=evidence_location,
+            runtime_metadata=meta,
+            failure_reason="Expected NVIDIA GPU / Vulkan driver not found.",
+        )
+    if rtx_rendering_verified is None:
+        return Phase03FCheckResult(
+            check_name="vulkan_and_rtx_runtime",
+            status="NOT_VERIFIED",
+            expected_behavior="Headless RTX rendering verified via live Isaac Sim camera frame.",
+            actual_observation="Vulkan NVIDIA device enumerated, but headless RTX rendering not yet verified.",
+            evidence_location=evidence_location,
+            runtime_metadata=meta,
+            failure_reason="rtx_rendering_verified is None.",
+        )
+    if not rtx_rendering_verified:
+        return Phase03FCheckResult(
+            check_name="vulkan_and_rtx_runtime",
+            status="FAIL",
+            expected_behavior="Headless RTX rendering produces valid RGB-D frames.",
+            actual_observation="Headless RTX rendering failed despite Vulkan device availability.",
+            evidence_location=evidence_location,
+            runtime_metadata=meta,
+            failure_reason="Headless RTX rendering failed.",
+        )
+
+    return Phase03FCheckResult(
+        check_name="vulkan_and_rtx_runtime",
+        status="PASS",
+        expected_behavior="Vulkan NVIDIA device initialized and headless RTX rendering verified.",
+        actual_observation=f"Vulkan devices={devices}, RTX rendering verified.",
+        evidence_location=evidence_location,
+        runtime_metadata=meta,
+    )
+
+
+def validate_physics_behavior(
+    *,
+    rigid_bodies_initialized: bool,
+    pos_initial: np.ndarray,
+    vel_initial: np.ndarray,
+    pos_final: np.ndarray,
+    vel_final: np.ndarray,
+    table_top_z: float = 0.0,
+    min_gravity_drop_m: float = 1e-3,
+    max_penetration_m: float = 0.005,
+    expect_collision_contact: bool = False,
+    collision_contact_force_n: Optional[float] = None,
+    evidence_location: str = "live_scene:physics",
+) -> Phase03FCheckResult:
+    """Validate measurable physics behavior: init, gravity drop, collision bounds, and finiteness."""
+    p0 = np.asarray(pos_initial, dtype=np.float64)
+    v0 = np.asarray(vel_initial, dtype=np.float64)
+    p1 = np.asarray(pos_final, dtype=np.float64)
+    v1 = np.asarray(vel_final, dtype=np.float64)
+
+    for name, arr in (("pos_initial", p0), ("vel_initial", v0), ("pos_final", p1), ("vel_final", v1)):
+        if arr.shape != (3,) or not bool(np.isfinite(arr).all()):
+            return Phase03FCheckResult(
+                check_name="physics_validation",
+                status="FAIL",
+                expected_behavior="Finite 3D rigid-body positions and velocities.",
+                actual_observation=f"Invalid/non-finite {name}: {arr!r}",
+                evidence_location=evidence_location,
+                failure_reason=f"Non-finite or malformed {name}.",
+            )
+
+    drop_m = float(p0[2] - p1[2])
+    meta: Dict[str, Any] = {
+        "rigid_bodies_initialized": rigid_bodies_initialized,
+        "pos_initial": p0.tolist(),
+        "vel_initial": v0.tolist(),
+        "pos_final": p1.tolist(),
+        "vel_final": v1.tolist(),
+        "gravity_drop_m": drop_m,
+        "collision_contact_force_n": collision_contact_force_n,
+    }
+
+    if not rigid_bodies_initialized:
+        return Phase03FCheckResult(
+            check_name="physics_validation",
+            status="FAIL",
+            expected_behavior="All rigid bodies (table, peg, hole walls) initialized.",
+            actual_observation="One or more rigid bodies not initialized.",
+            evidence_location=evidence_location,
+            runtime_metadata=meta,
+            failure_reason="Rigid bodies not initialized.",
+        )
+
+    if drop_m < min_gravity_drop_m:
+        return Phase03FCheckResult(
+            check_name="physics_validation",
+            status="FAIL",
+            expected_behavior=f"Gravity produces downward displacement >= {min_gravity_drop_m} m.",
+            actual_observation=f"Observed vertical drop was {drop_m:.6f} m.",
+            evidence_location=evidence_location,
+            runtime_metadata=meta,
+            failure_reason="Insufficient gravity displacement observed.",
+        )
+
+    if float(p1[2]) < (table_top_z - max_penetration_m):
+        return Phase03FCheckResult(
+            check_name="physics_validation",
+            status="FAIL",
+            expected_behavior=f"Collision prevents tunneling below {table_top_z - max_penetration_m:.4f} m.",
+            actual_observation=f"Peg tunneled to z={float(p1[2]):.6f} m.",
+            evidence_location=evidence_location,
+            runtime_metadata=meta,
+            failure_reason="Rigid-body collision tunneling detected.",
+        )
+
+    if expect_collision_contact:
+        if collision_contact_force_n is None or not math.isfinite(collision_contact_force_n) or collision_contact_force_n <= 0.0:
+            return Phase03FCheckResult(
+                check_name="physics_validation",
+                status="FAIL",
+                expected_behavior="Measurable positive contact force during collision.",
+                actual_observation=f"Observed contact force={collision_contact_force_n!r} N.",
+                evidence_location=evidence_location,
+                runtime_metadata=meta,
+                failure_reason="Expected collision contact force was not observed.",
+            )
+
+    return Phase03FCheckResult(
+        check_name="physics_validation",
+        status="PASS",
+        expected_behavior="Rigid bodies initialized, gravity displacement & collision bounds verified.",
+        actual_observation=f"Observed drop={drop_m:.4f} m, z_final={float(p1[2]):.4f} m.",
+        evidence_location=evidence_location,
+        runtime_metadata=meta,
     )

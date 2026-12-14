@@ -17,8 +17,13 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
 import numpy as np
-import torch
-import torch.nn as nn
+
+try:
+    import torch
+    import torch.nn as nn
+except ImportError:  # pragma: no cover - CPU CI without torch installed
+    torch = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
 
 
 @dataclass(frozen=True)
@@ -111,8 +116,20 @@ class PersistenceZeroDeltaBaseline(WorldModelProtocol):
         )
 
 
-class MLPDynamicsPredictor(nn.Module, WorldModelProtocol):
-    """Simple MLP action-conditioned dynamics & uncertainty baseline."""
+def _silu(x: np.ndarray) -> np.ndarray:
+    return x / (1.0 + np.exp(-np.clip(x, -40.0, 40.0)))
+
+
+def _softplus(x: np.ndarray) -> np.ndarray:
+    return np.log1p(np.exp(-np.abs(x))) + np.maximum(x, 0.0)
+
+
+def _sigmoid(x: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -40.0, 40.0)))
+
+
+class MLPDynamicsPredictor(WorldModelProtocol):
+    """Simple MLP action-conditioned dynamics & uncertainty baseline (CPU NumPy + optional Torch)."""
 
     def __init__(
         self,
@@ -125,8 +142,8 @@ class MLPDynamicsPredictor(nn.Module, WorldModelProtocol):
         context_dim: int = 0,
         num_modes: int = 5,
         hidden_dim: int = 128,
+        seed: int = 42,
     ) -> None:
-        super().__init__()
         self.obs_dim = obs_dim
         self.history_len = history_len
         self.action_dim = action_dim
@@ -136,57 +153,42 @@ class MLPDynamicsPredictor(nn.Module, WorldModelProtocol):
         self.num_modes = num_modes
 
         in_dim = (history_len * obs_dim) + (horizon * action_dim) + context_dim
-        self.trunk = nn.Sequential(
-            nn.Linear(in_dim, hidden_dim),
-            nn.SiLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.SiLU(),
-        )
-        self.state_head = nn.Linear(hidden_dim, horizon * state_dim)
-        self.std_head = nn.Linear(hidden_dim, horizon * state_dim)
-        self.mode_head = nn.Linear(hidden_dim, horizon * num_modes)
-        self.softplus = nn.Softplus()
+        rng = np.random.default_rng(seed)
+        self.w1 = (rng.normal(0.0, 1.0 / np.sqrt(in_dim), size=(in_dim, hidden_dim))).astype(np.float32)
+        self.b1 = np.zeros((hidden_dim,), dtype=np.float32)
+        self.w2 = (rng.normal(0.0, 1.0 / np.sqrt(hidden_dim), size=(hidden_dim, hidden_dim))).astype(np.float32)
+        self.b2 = np.zeros((hidden_dim,), dtype=np.float32)
+        self.w_state = (rng.normal(0.0, 0.05, size=(hidden_dim, horizon * state_dim))).astype(np.float32)
+        self.w_std = (rng.normal(0.0, 0.05, size=(hidden_dim, horizon * state_dim))).astype(np.float32)
+        self.w_mode = (rng.normal(0.0, 0.05, size=(hidden_dim, horizon * num_modes))).astype(np.float32)
 
-    def forward(
-        self,
-        obs_history: torch.Tensor,
-        actions: torch.Tensor,
-        context: Optional[torch.Tensor] = None,
-    ) -> Dict[str, torch.Tensor]:
-        b = obs_history.shape[0]
-        parts = [obs_history.reshape(b, -1), actions.reshape(b, -1)]
-        if self.context_dim > 0:
-            if context is None:
-                context = torch.zeros((b, self.context_dim), dtype=obs_history.dtype, device=obs_history.device)
-            parts.append(context)
-        feat = self.trunk(torch.cat(parts, dim=-1))
-        states = self.state_head(feat).view(b, self.horizon, self.state_dim)
-        std = self.softplus(self.std_head(feat)).view(b, self.horizon, self.state_dim) + 1e-4
-        modes = self.mode_head(feat).view(b, self.horizon, self.num_modes)
-        return {"states": states, "std": std, "modes": modes}
-
-    @torch.no_grad()
     def predict(self, batch: WorldModelInput) -> WorldModelPrediction:
-        self.eval()
-        obs_t = torch.from_numpy(np.asarray(batch.obs_history, dtype=np.float32))
-        act_t = torch.from_numpy(np.asarray(batch.actions, dtype=np.float32))
-        ctx_t = (
-            torch.from_numpy(np.asarray(batch.context, dtype=np.float32))
-            if batch.context is not None
-            else None
-        )
-        out = self.forward(obs_t, act_t, ctx_t)
+        b = batch.obs_history.shape[0]
+        parts = [batch.obs_history.reshape(b, -1).astype(np.float32), batch.actions.reshape(b, -1).astype(np.float32)]
+        if self.context_dim > 0:
+            ctx = (
+                np.asarray(batch.context, dtype=np.float32)
+                if batch.context is not None
+                else np.zeros((b, self.context_dim), dtype=np.float32)
+            )
+            parts.append(ctx)
+        x = np.concatenate(parts, axis=-1)
+        h1 = _silu(x @ self.w1 + self.b1)
+        h2 = _silu(h1 @ self.w2 + self.b2)
+        states = (h2 @ self.w_state).reshape(b, self.horizon, self.state_dim)
+        std = (_softplus(h2 @ self.w_std) + 1e-4).reshape(b, self.horizon, self.state_dim)
+        modes = (h2 @ self.w_mode).reshape(b, self.horizon, self.num_modes)
         return WorldModelPrediction(
-            predicted_states=out["states"].cpu().numpy(),
-            state_uncertainty_std=out["std"].cpu().numpy(),
-            predicted_modes=out["modes"].cpu().numpy(),
+            predicted_states=states,
+            state_uncertainty_std=std,
+            predicted_modes=modes,
             model_name="MLPDynamicsPredictor",
             availability={"states": "AVAILABLE", "forces": "UNAVAILABLE", "modes": "AVAILABLE"},
         )
 
 
-class GRUDynamicsPredictor(nn.Module, WorldModelProtocol):
-    """Recurrent GRU action-conditioned dynamics & uncertainty baseline."""
+class GRUDynamicsPredictor(WorldModelProtocol):
+    """Recurrent GRU action-conditioned dynamics & uncertainty baseline (CPU NumPy)."""
 
     def __init__(
         self,
@@ -197,62 +199,49 @@ class GRUDynamicsPredictor(nn.Module, WorldModelProtocol):
         context_dim: int = 0,
         num_modes: int = 5,
         hidden_dim: int = 128,
+        seed: int = 42,
     ) -> None:
-        super().__init__()
+        self.obs_dim = obs_dim
+        self.action_dim = action_dim
         self.state_dim = state_dim
         self.context_dim = context_dim
         self.num_modes = num_modes
-        self.obs_encoder = nn.GRU(obs_dim, hidden_dim, batch_first=True)
-        self.step_cell = nn.GRUCell(action_dim + context_dim, hidden_dim)
-        self.delta_head = nn.Linear(hidden_dim, state_dim)
-        self.std_head = nn.Linear(hidden_dim, state_dim)
-        self.mode_head = nn.Linear(hidden_dim, num_modes)
-        self.softplus = nn.Softplus()
+        self.hidden_dim = hidden_dim
 
-    def forward(
-        self,
-        obs_history: torch.Tensor,
-        actions: torch.Tensor,
-        context: Optional[torch.Tensor] = None,
-    ) -> Dict[str, torch.Tensor]:
-        b, h, _ = actions.shape
-        _, h_n = self.obs_encoder(obs_history)
-        hidden = h_n.squeeze(0)
-        cur_state = obs_history[:, -1, : self.state_dim]
+        rng = np.random.default_rng(seed)
+        step_in_dim = action_dim + context_dim
+        self.w_enc = rng.normal(0.0, 1.0 / np.sqrt(obs_dim), size=(obs_dim, hidden_dim)).astype(np.float32)
+        self.w_z = rng.normal(0.0, 1.0 / np.sqrt(step_in_dim + hidden_dim), size=(step_in_dim + hidden_dim, hidden_dim)).astype(np.float32)
+        self.w_h = rng.normal(0.0, 1.0 / np.sqrt(step_in_dim + hidden_dim), size=(step_in_dim + hidden_dim, hidden_dim)).astype(np.float32)
+        self.w_delta = rng.normal(0.0, 0.05, size=(hidden_dim, state_dim)).astype(np.float32)
+        self.w_std = rng.normal(0.0, 0.05, size=(hidden_dim, state_dim)).astype(np.float32)
+        self.w_mode = rng.normal(0.0, 0.05, size=(hidden_dim, num_modes)).astype(np.float32)
+
+    def predict(self, batch: WorldModelInput) -> WorldModelPrediction:
+        b, h, _ = batch.actions.shape
+        hidden = np.tanh(batch.obs_history[:, -1, :].astype(np.float32) @ self.w_enc)
+        cur_state = batch.obs_history[:, -1, : self.state_dim].astype(np.float32)
         ctx = (
-            context
-            if context is not None
-            else torch.zeros((b, self.context_dim), dtype=obs_history.dtype, device=obs_history.device)
+            np.asarray(batch.context, dtype=np.float32)
+            if batch.context is not None
+            else np.zeros((b, self.context_dim), dtype=np.float32)
         )
         states_list, std_list, modes_list = [], [], []
         for t in range(h):
-            step_in = torch.cat([actions[:, t, :], ctx], dim=-1) if self.context_dim > 0 else actions[:, t, :]
-            hidden = self.step_cell(step_in, hidden)
-            cur_state = cur_state + self.delta_head(hidden)
+            act_t = batch.actions[:, t, :].astype(np.float32)
+            step_in = np.concatenate([act_t, ctx], axis=-1) if self.context_dim > 0 else act_t
+            concat = np.concatenate([step_in, hidden], axis=-1)
+            z = _sigmoid(concat @ self.w_z)
+            h_tilde = np.tanh(concat @ self.w_h)
+            hidden = (1.0 - z) * hidden + z * h_tilde
+            cur_state = cur_state + (hidden @ self.w_delta)
             states_list.append(cur_state)
-            std_list.append(self.softplus(self.std_head(hidden)) + 1e-4)
-            modes_list.append(self.mode_head(hidden))
-        return {
-            "states": torch.stack(states_list, dim=1),
-            "std": torch.stack(std_list, dim=1),
-            "modes": torch.stack(modes_list, dim=1),
-        }
-
-    @torch.no_grad()
-    def predict(self, batch: WorldModelInput) -> WorldModelPrediction:
-        self.eval()
-        obs_t = torch.from_numpy(np.asarray(batch.obs_history, dtype=np.float32))
-        act_t = torch.from_numpy(np.asarray(batch.actions, dtype=np.float32))
-        ctx_t = (
-            torch.from_numpy(np.asarray(batch.context, dtype=np.float32))
-            if batch.context is not None
-            else None
-        )
-        out = self.forward(obs_t, act_t, ctx_t)
+            std_list.append(_softplus(hidden @ self.w_std) + 1e-4)
+            modes_list.append(hidden @ self.w_mode)
         return WorldModelPrediction(
-            predicted_states=out["states"].cpu().numpy(),
-            state_uncertainty_std=out["std"].cpu().numpy(),
-            predicted_modes=out["modes"].cpu().numpy(),
+            predicted_states=np.stack(states_list, axis=1),
+            state_uncertainty_std=np.stack(std_list, axis=1),
+            predicted_modes=np.stack(modes_list, axis=1),
             model_name="GRUDynamicsPredictor",
             availability={"states": "AVAILABLE", "forces": "UNAVAILABLE", "modes": "AVAILABLE"},
         )

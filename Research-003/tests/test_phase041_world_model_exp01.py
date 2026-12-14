@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-import torch
 
 from probe1_3d.experiment01_protocol import (
     EXP01_SCHEMA_VERSION,
@@ -143,9 +142,8 @@ def test_baselines_io_shapes_uncertainty_evaluation_and_reproducibility() -> Non
     assert m_pers["force_prediction_mse"] == "NOT_IMPLEMENTED_OR_UNAVAILABLE"
 
     # 2. MLP baseline + reproducibility
-    torch.manual_seed(42)
     mlp = MLPDynamicsPredictor(
-        obs_dim=obs_dim, history_len=k, action_dim=action_dim, horizon=h, state_dim=state_dim, context_dim=ctx_dim
+        obs_dim=obs_dim, history_len=k, action_dim=action_dim, horizon=h, state_dim=state_dim, context_dim=ctx_dim, seed=42
     )
     pred_mlp_1 = mlp.predict(batch)
     pred_mlp_2 = mlp.predict(batch)
@@ -155,8 +153,7 @@ def test_baselines_io_shapes_uncertainty_evaluation_and_reproducibility() -> Non
     assert np.isfinite(m_mlp["gaussian_nll"])
 
     # 3. GRU baseline
-    torch.manual_seed(42)
-    gru = GRUDynamicsPredictor(obs_dim=obs_dim, action_dim=action_dim, state_dim=state_dim, context_dim=ctx_dim)
+    gru = GRUDynamicsPredictor(obs_dim=obs_dim, action_dim=action_dim, state_dim=state_dim, context_dim=ctx_dim, seed=42)
     pred_gru = gru.predict(batch)
     assert pred_gru.predicted_states.shape == (b, h, state_dim)
     assert (pred_gru.state_uncertainty_std > 0.0).all()
@@ -179,7 +176,7 @@ def test_baselines_io_shapes_uncertainty_evaluation_and_reproducibility() -> Non
         dataset_manifest_sha256="a" * 64,
         split_counts={"train": 1, "val": 1, "test": 1},
         random_seed=3402026,
-        software_versions={"python": "3.12.10", "torch": torch.__version__},
+        software_versions={"python": "3.12.10", "numpy": np.__version__},
         training_params={"lr": 1e-4},
         evaluation_params={"horizon": h},
     )

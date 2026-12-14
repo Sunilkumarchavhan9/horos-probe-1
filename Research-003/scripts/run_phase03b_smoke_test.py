@@ -92,23 +92,32 @@ def _validate_camera_frame(camera_obj: Any, expected_height: int, expected_width
     rgb_np = rgb.detach().cpu().numpy() if hasattr(rgb, "detach") else np.asarray(rgb)
     depth_np = depth.detach().cpu().numpy() if hasattr(depth, "detach") else np.asarray(depth)
 
-    rgb_ok = (
+    rgb_finite = bool(np.isfinite(rgb_np).all())
+    depth_finite = bool(np.isfinite(depth_np).all())
+    rgb_shape_ok = (
         rgb_np.ndim >= 3
         and rgb_np.shape[-3:-1] == (expected_height, expected_width)
-        and bool(np.isfinite(rgb_np).all())
+        and rgb_np.shape[-1] in (3, 4)
     )
-    depth_ok = (
+    depth_shape_ok = (
         depth_np.ndim >= 2
         and depth_np.shape[-2:] == (expected_height, expected_width)
-        and bool(np.isfinite(depth_np).all())
     )
+    depth_positive = bool((depth_np > 0).all()) if depth_shape_ok else False
+    rgb_ok = bool(rgb_shape_ok and rgb_finite)
+    depth_ok = bool(depth_shape_ok and depth_finite and depth_positive)
     return {
         "passed": bool(rgb_ok and depth_ok),
         "status": "PASSED" if (rgb_ok and depth_ok) else "FAILED",
         "rgb_shape": list(rgb_np.shape),
         "depth_shape": list(depth_np.shape),
-        "rgb_finite": bool(np.isfinite(rgb_np).all()),
-        "depth_finite": bool(np.isfinite(depth_np).all()),
+        "rgb_finite": rgb_finite,
+        "rgb_shape_valid": bool(rgb_shape_ok),
+        "depth_finite": depth_finite,
+        "depth_shape_valid": bool(depth_shape_ok),
+        "depth_positive": depth_positive,
+        "depth_min": float(depth_np.min()) if depth_np.size else None,
+        "depth_max": float(depth_np.max()) if depth_np.size else None,
     }
 
 
@@ -119,7 +128,7 @@ def _execute_live_smoke_test(isaaclab_repo: Path, static_results: Dict[str, Any]
 
     checks: Dict[str, Dict[str, Any]] = {}
     t_start = time.monotonic()
-    peak_vram_mib = _query_nvidia_smi_vram_mib() or 0
+    gpu_vram_mib = _query_nvidia_smi_vram_mib() or 0
 
     app_launcher = AppLauncher(headless=True, enable_cameras=True)
     simulation_app = app_launcher.app
@@ -174,18 +183,32 @@ def _execute_live_smoke_test(isaaclab_repo: Path, static_results: Dict[str, Any]
 
         sim.reset()
         sim.step(render=True)
+        checks["B_simulation_context"]["physics_step_completed"] = True
         wrist_cam.update(dt=0.002)
         workspace_cam.update(dt=0.002)
 
         num_joints = int(getattr(franka, "num_joints", 0))
+        franka_initialized = bool(getattr(franka, "is_initialized", False))
         checks["C_franka_articulation"] = {
-            "passed": num_joints >= 7,
+            "passed": num_joints >= 7 and franka_initialized,
             "prim_path": franka_cfg.prim_path,
             "num_joints": num_joints,
+            "is_initialized": franka_initialized,
             "pinned_franka_commit": FRANKA_PINNED_COMMIT,
         }
-        checks["D_peg_hole_static_geometry"] = static_results["scene_check"]
-        checks["E_physics_material"] = static_results["scene_check"]
+        # Static scene descriptors are not live rigid bodies. Keep the distinction
+        # explicit until peg/hole USD prims, colliders, and a contact interaction exist.
+        checks["D_peg_hole_rigid_body_scene"] = {
+            "passed": False,
+            "status": "NOT_IMPLEMENTED",
+            "static_descriptor_validation": static_results["scene_check"],
+            "reason": "The smoke-test scene does not yet spawn and verify live peg/hole rigid-body prims and colliders.",
+        }
+        checks["E_contact_physics_interaction"] = {
+            "passed": False,
+            "status": "NOT_IMPLEMENTED",
+            "reason": "No physical peg/hole contact interaction is executed in the smoke test; contact physics is not claimed.",
+        }
         checks["F_joint_contract"] = {
             "passed": bool(static_results["urdf_check"].get("valid")) and num_joints >= 7,
             "urdf_revolute_joints": static_results["urdf_check"].get("revolute_joints"),

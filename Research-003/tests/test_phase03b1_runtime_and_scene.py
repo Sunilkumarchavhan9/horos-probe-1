@@ -226,3 +226,13 @@ def test_sensor_output_validation_and_honest_unimplemented_reporting() -> None:
     assert cw_report_2["contact_sensor"]["passed"] is False
     assert cw_report_2["wrench_6d"]["passed"] is True
     assert cw_report_2["tactile_sensor"]["status"] == "NOT_IMPLEMENTED"
+
+
+def test_modal_app_mounts_research003_and_kit_cache_env() -> None:
+    app_src = (REPO_ROOT / "Research-003" / "scripts" / "modal_sim_app.py").read_text(
+        encoding="utf-8"
+    )
+    assert "add_local_dir(" in app_src
+    assert "/workspace/horos-probe-1/Research-003" in app_src
+    assert "XDG_CACHE_HOME" in app_src
+    assert "OMNI_CACHE_DIR" in app_src

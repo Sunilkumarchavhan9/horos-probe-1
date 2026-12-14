@@ -63,8 +63,21 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         if os.environ.get("HOROS_USE_NGC_RUNTIME_SECRET") == "1"
         else None
     )
-    sim_image = modal.Image.from_dockerfile(
-        str(REPO_ROOT / "Research-003" / "docker" / "Dockerfile.isaaclab23"),
+    sim_image = (
+        modal.Image.from_dockerfile(
+            str(REPO_ROOT / "Research-003" / "docker" / "Dockerfile.isaaclab23"),
+        )
+        .env(
+            {
+                "XDG_CACHE_HOME": f"{MODAL_KIT_CACHE_MOUNT}/xdg_cache",
+                "OMNI_CACHE_DIR": f"{MODAL_KIT_CACHE_MOUNT}/omni_cache",
+            }
+        )
+        .add_local_dir(
+            str(REPO_ROOT / "Research-003"),
+            remote_path="/workspace/horos-probe-1/Research-003",
+            ignore=["**/__pycache__", "**/*.pyc", ".pytest_cache"],
+        )
     )
 
     @app.function(

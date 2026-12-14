@@ -88,6 +88,10 @@ def test_smoke_test_does_not_report_static_peg_hole_as_live_physics() -> None:
     )
     assert '"D_peg_hole_rigid_body_scene"' in source
     assert '"E_contact_physics_interaction"' in source
+    assert 'checks["E_physics_material"] = static_results["scene_check"]' not in source
+    assert "peg_initialized" in source
+    assert "table_initialized" in source
+    assert "walls_initialized" in source
     assert "build_isaac_lab_interactive_scene_cfg" in source
     assert "validate_contact_and_wrench_outputs" in source
     assert scene_source.count('"status": "NOT_IMPLEMENTED"') >= 2

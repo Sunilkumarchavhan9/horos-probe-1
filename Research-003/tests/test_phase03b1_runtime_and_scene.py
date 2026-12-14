@@ -104,6 +104,10 @@ def test_interactive_scene_cfg_wiring_with_mocked_isaaclab(monkeypatch: pytest.M
         class InitialStateCfg(_CfgObj):
             pass
 
+    class _CameraCfg(_CfgObj):
+        class OffsetCfg(_CfgObj):
+            pass
+
     sim_mod = ModuleType("isaaclab.sim")
     sim_mod.RigidBodyMaterialCfg = _CfgObj  # type: ignore[attr-defined]
     sim_mod.CollisionPropertiesCfg = _CfgObj  # type: ignore[attr-defined]
@@ -111,16 +115,19 @@ def test_interactive_scene_cfg_wiring_with_mocked_isaaclab(monkeypatch: pytest.M
     sim_mod.MassPropertiesCfg = _CfgObj  # type: ignore[attr-defined]
     sim_mod.CuboidCfg = _CfgObj  # type: ignore[attr-defined]
     sim_mod.CylinderCfg = _CfgObj  # type: ignore[attr-defined]
+    sim_mod.DomeLightCfg = _CfgObj  # type: ignore[attr-defined]
+    sim_mod.PinholeCameraCfg = _CfgObj  # type: ignore[attr-defined]
 
     assets_mod = ModuleType("isaaclab.assets")
     assets_mod.ArticulationCfg = _CfgObj  # type: ignore[attr-defined]
+    assets_mod.AssetBaseCfg = _CfgObj  # type: ignore[attr-defined]
     assets_mod.RigidObjectCfg = _RigidObjectCfg  # type: ignore[attr-defined]
 
     scene_mod = ModuleType("isaaclab.scene")
     scene_mod.InteractiveSceneCfg = _InteractiveSceneCfg  # type: ignore[attr-defined]
 
     sensors_mod = ModuleType("isaaclab.sensors")
-    sensors_mod.CameraCfg = _CfgObj  # type: ignore[attr-defined]
+    sensors_mod.CameraCfg = _CameraCfg  # type: ignore[attr-defined]
     sensors_mod.ContactSensorCfg = _CfgObj  # type: ignore[attr-defined]
 
     utils_mod = ModuleType("isaaclab.utils")
@@ -150,6 +157,7 @@ def test_interactive_scene_cfg_wiring_with_mocked_isaaclab(monkeypatch: pytest.M
     scene_cfg = build_isaac_lab_interactive_scene_cfg(spec, num_envs=1, env_spacing=2.0)
 
     assert scene_cfg.num_envs == 1
+    assert scene_cfg.light.prim_path == "/World/DomeLight"
     assert scene_cfg.robot.spawn.activate_contact_sensors is True
     assert scene_cfg.peg.spawn.mass_props.mass == pytest.approx(0.350)
     assert scene_cfg.peg.spawn.radius == pytest.approx(0.010)
@@ -157,8 +165,12 @@ def test_interactive_scene_cfg_wiring_with_mocked_isaaclab(monkeypatch: pytest.M
     assert scene_cfg.peg_contact_sensor.prim_path == spec.peg.prim_path
     assert scene_cfg.wrist_rgbd.width == 320
     assert scene_cfg.wrist_rgbd.height == 180
+    assert scene_cfg.wrist_rgbd.spawn.focal_length == pytest.approx(24.0)
+    assert scene_cfg.wrist_rgbd.offset.convention == "ros"
     assert scene_cfg.workspace_rgbd.width == 320
     assert scene_cfg.workspace_rgbd.height == 180
+    assert scene_cfg.workspace_rgbd.spawn.focal_length == pytest.approx(24.0)
+    assert scene_cfg.workspace_rgbd.offset.convention == "ros"
 
 
 def test_sensor_output_validation_and_honest_unimplemented_reporting() -> None:

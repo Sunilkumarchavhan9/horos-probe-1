@@ -1,0 +1,273 @@
+"""Modal simulation infrastructure specification and fail-closed approval gates for HOROS PROBE-1.
+
+This module defines the pinned Modal deployment configuration targeting NVIDIA L40S,
+persistent storage volumes, NGC secret references, runtime/GPU attestation, secret
+redaction, and explicit human-approval gates. Dry-run is the default; no remote image
+build, GPU allocation, or Isaac Sim execution occurs without explicit approval.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+from probe1_3d.runtime_preflight import PINNED_ISAACLAB_COMMIT
+from probe1_3d.sim_assets import FRANKA_PINNED_COMMIT
+
+PINNED_ISAACSIM_VERSION = "5.1.0"
+PINNED_ISAACLAB_VERSION = "v2.3.2"
+PINNED_TORCH_VERSION = "2.7.0"
+PINNED_PYTHON_VERSION = "3.11"
+
+MODAL_APP_NAME = "horos-probe1-sim-infra"
+MODAL_GPU_TYPE = "L40S"
+MODAL_MEMORY_MIB = 32768
+MODAL_TIMEOUT_SECONDS = 3600
+
+MODAL_SIM_OUTPUTS_VOLUME_NAME = "horos-probe1-sim-outputs"
+MODAL_KIT_CACHE_VOLUME_NAME = "horos-probe1-kit-cache"
+MODAL_SIM_OUTPUTS_MOUNT = "/vol/sim_outputs"
+MODAL_KIT_CACHE_MOUNT = "/vol/kit_cache"
+MODAL_SMOKE_TEST_REPORT_DIR = "/vol/sim_outputs/smoke_test_reports"
+MODAL_DATASET_OUTPUT_DIR = "/vol/sim_outputs/datasets"
+
+MODAL_NGC_SECRET_NAME = "horos-ngc-credentials"
+MODAL_NGC_SECRET_ENV_KEYS: Tuple[str, ...] = ("NGC_API_KEY", "NGC_ORG")
+
+_SENSITIVE_KEY_PATTERN = re.compile(
+    r"(api[_-]?key|token|secret|password|credential|ngc[_-]?key|auth[_-]?header)",
+    re.IGNORECASE,
+)
+_SENSITIVE_VALUE_PATTERNS = (
+    re.compile(r"nvapi-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"Bearer\s+[A-Za-z0-9._-]{8,}", re.IGNORECASE),
+    re.compile(r"sk-[A-Za-z0-9_-]{12,}"),
+)
+
+
+def redact_secrets(payload: Any) -> Any:
+    """Recursively redact secret keys and token-like string values from logs/reports."""
+    if isinstance(payload, dict):
+        redacted: Dict[str, Any] = {}
+        for k, v in payload.items():
+            if _SENSITIVE_KEY_PATTERN.search(str(k)):
+                redacted[k] = "[REDACTED]"
+            else:
+                redacted[k] = redact_secrets(v)
+        return redacted
+    if isinstance(payload, list):
+        return [redact_secrets(item) for item in payload]
+    if isinstance(payload, tuple):
+        return [redact_secrets(item) for item in payload]
+    if isinstance(payload, str):
+        out = payload
+        for pat in _SENSITIVE_VALUE_PATTERNS:
+            out = pat.sub("[REDACTED]", out)
+        return out
+    return payload
+
+
+@dataclass(frozen=True)
+class HumanApprovalGate:
+    """Explicit human approval flags required before any remote/paid/licensed action."""
+
+    nvidia_eula_accepted: bool = False
+    approve_remote_image_build: bool = False
+    approve_gpu_provisioning: bool = False
+    approve_paid_job_execution: bool = False
+    approve_remote_artifact_write: bool = False
+    approver_identity: Optional[str] = None
+
+    def require_for_action(self, action: str) -> None:
+        """Fail closed unless all approvals required for the requested action are granted."""
+        if not self.approver_identity or not self.approver_identity.strip():
+            raise PermissionError(
+                f"Action {action!r} blocked: non-empty approver_identity is required."
+            )
+        requirements = {
+            "image_build": (
+                ("nvidia_eula_accepted", self.nvidia_eula_accepted),
+                ("approve_remote_image_build", self.approve_remote_image_build),
+            ),
+            "gpu_provision": (
+                ("approve_gpu_provisioning", self.approve_gpu_provisioning),
+            ),
+            "paid_execute": (
+                ("nvidia_eula_accepted", self.nvidia_eula_accepted),
+                ("approve_gpu_provisioning", self.approve_gpu_provisioning),
+                ("approve_paid_job_execution", self.approve_paid_job_execution),
+                ("approve_remote_artifact_write", self.approve_remote_artifact_write),
+            ),
+            "remote_write": (
+                ("approve_remote_artifact_write", self.approve_remote_artifact_write),
+            ),
+        }
+        if action not in requirements:
+            raise ValueError(f"Unknown gated action: {action!r}")
+        missing = [name for name, granted in requirements[action] if not granted]
+        if missing:
+            raise PermissionError(
+                f"Action {action!r} blocked; missing explicit human approvals: {missing}"
+            )
+
+
+@dataclass(frozen=True)
+class ModalSimInfraConfig:
+    """Pinned Modal simulation infrastructure configuration."""
+
+    app_name: str = MODAL_APP_NAME
+    gpu_type: str = MODAL_GPU_TYPE
+    memory_mib: int = MODAL_MEMORY_MIB
+    timeout_seconds: int = MODAL_TIMEOUT_SECONDS
+    dockerfile_path: str = "Research-003/docker/Dockerfile.isaaclab23"
+    sim_outputs_volume: str = MODAL_SIM_OUTPUTS_VOLUME_NAME
+    kit_cache_volume: str = MODAL_KIT_CACHE_VOLUME_NAME
+    sim_outputs_mount: str = MODAL_SIM_OUTPUTS_MOUNT
+    kit_cache_mount: str = MODAL_KIT_CACHE_MOUNT
+    smoke_test_report_dir: str = MODAL_SMOKE_TEST_REPORT_DIR
+    dataset_output_dir: str = MODAL_DATASET_OUTPUT_DIR
+    ngc_secret_name: str = MODAL_NGC_SECRET_NAME
+    ngc_secret_env_keys: Tuple[str, ...] = MODAL_NGC_SECRET_ENV_KEYS
+    dry_run: bool = True
+
+    def __post_init__(self) -> None:
+        if self.gpu_type != "L40S":
+            raise ValueError(
+                f"Modal simulation infrastructure requires gpu_type='L40S', got {self.gpu_type!r}."
+            )
+        if self.memory_mib < 32768:
+            raise ValueError(
+                f"Modal simulation infrastructure requires memory_mib >= 32768, got {self.memory_mib}."
+            )
+        if self.timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive.")
+        if self.smoke_test_report_dir == self.dataset_output_dir:
+            raise ValueError("smoke_test_report_dir must be separate from dataset_output_dir.")
+        if not self.ngc_secret_name.strip():
+            raise ValueError("ngc_secret_name must be non-empty.")
+
+    def volume_mounts(self) -> Dict[str, str]:
+        return {
+            self.sim_outputs_mount: self.sim_outputs_volume,
+            self.kit_cache_mount: self.kit_cache_volume,
+        }
+
+    def pinned_versions(self) -> Dict[str, str]:
+        return {
+            "isaacsim_version": PINNED_ISAACSIM_VERSION,
+            "isaaclab_version": PINNED_ISAACLAB_VERSION,
+            "isaaclab_commit": PINNED_ISAACLAB_COMMIT,
+            "franka_commit": FRANKA_PINNED_COMMIT,
+            "torch_version": PINNED_TORCH_VERSION,
+            "python_version": PINNED_PYTHON_VERSION,
+        }
+
+
+@dataclass(frozen=True)
+class ModalJobConfig:
+    """Structured job configuration and execution metadata for a Modal simulation job."""
+
+    job_id: str
+    job_kind: str
+    isaaclab_repo: str = "/opt/IsaacLab"
+    output_dir: str = MODAL_SMOKE_TEST_REPORT_DIR
+    dry_run: bool = True
+    approval: HumanApprovalGate = field(default_factory=HumanApprovalGate)
+
+    def __post_init__(self) -> None:
+        if not self.job_id.strip():
+            raise ValueError("job_id must be non-empty.")
+        if self.job_kind not in ("smoke_test", "physics_pass", "rgbd_replay"):
+            raise ValueError(f"Unsupported job_kind: {self.job_kind!r}")
+
+
+def build_runtime_gpu_attestation(
+    *,
+    gpu_name: Optional[str],
+    gpu_vram_mib: Optional[int],
+    nvidia_driver_version: Optional[str],
+    cuda_available: bool,
+    vulkan_icd_present: bool,
+    headless_rgbd_verified: bool = False,
+    isaacsim_version: Optional[str] = None,
+    isaaclab_version: Optional[str] = None,
+    isaaclab_commit: Optional[str] = None,
+    franka_commit: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build structured runtime version and GPU attestation for every Modal job report."""
+    return {
+        "attested_at_utc": datetime.now(timezone.utc).isoformat(),
+        "pinned_targets": {
+            "isaacsim_version": PINNED_ISAACSIM_VERSION,
+            "isaaclab_version": PINNED_ISAACLAB_VERSION,
+            "isaaclab_commit": PINNED_ISAACLAB_COMMIT,
+            "franka_commit": FRANKA_PINNED_COMMIT,
+        },
+        "observed_runtime": {
+            "isaacsim_version": isaacsim_version or "UNVERIFIED",
+            "isaaclab_version": isaaclab_version or "UNVERIFIED",
+            "isaaclab_commit": isaaclab_commit or "UNVERIFIED",
+            "franka_commit": franka_commit or "UNVERIFIED",
+            "gpu_name": gpu_name or "UNVERIFIED",
+            "gpu_vram_mib": gpu_vram_mib,
+            "nvidia_driver_version": nvidia_driver_version or "UNVERIFIED",
+            "cuda_available": bool(cuda_available),
+            "vulkan_icd_present": bool(vulkan_icd_present),
+            "headless_rgbd_verified": bool(headless_rgbd_verified),
+        },
+        "modal_rendering_caveat": (
+            "CUDA availability on Modal does not by itself prove Vulkan, RTX ray-tracing, "
+            "or headless Isaac Sim RGB-D camera rendering works; live L40S verification is required."
+        ),
+    }
+
+
+def plan_or_validate_modal_job(
+    job_cfg: ModalJobConfig,
+    infra_cfg: Optional[ModalSimInfraConfig] = None,
+) -> Dict[str, Any]:
+    """Return dry-run plan by default, or validate all human approvals before live dispatch."""
+    infra = infra_cfg or ModalSimInfraConfig()
+    effective_dry_run = bool(job_cfg.dry_run or infra.dry_run)
+
+    if effective_dry_run:
+        return redact_secrets(
+            {
+                "status": "DRY_RUN_ONLY",
+                "dry_run": True,
+                "gpu_provisioned": False,
+                "remote_image_built": False,
+                "isaac_sim_executed": False,
+                "credits_spent": 0.0,
+                "job_config": asdict(job_cfg),
+                "infra_config": asdict(infra),
+                "pinned_versions": infra.pinned_versions(),
+                "volume_mounts": infra.volume_mounts(),
+                "attestation": build_runtime_gpu_attestation(
+                    gpu_name=None,
+                    gpu_vram_mib=None,
+                    nvidia_driver_version=None,
+                    cuda_available=False,
+                    vulkan_icd_present=False,
+                    headless_rgbd_verified=False,
+                ),
+            }
+        )
+
+    # All distinct approvals are checked before app.run() can build an image,
+    # resolve persistent volumes, allocate a GPU, or write remote artifacts.
+    for action in ("image_build", "gpu_provision", "paid_execute", "remote_write"):
+        job_cfg.approval.require_for_action(action)
+    return redact_secrets(
+        {
+            "status": "AUTHORIZED_FOR_MODAL_DISPATCH",
+            "dry_run": False,
+            "job_config": asdict(job_cfg),
+            "infra_config": asdict(infra),
+            "pinned_versions": infra.pinned_versions(),
+            "volume_mounts": infra.volume_mounts(),
+        }
+    )

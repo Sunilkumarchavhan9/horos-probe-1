@@ -112,11 +112,16 @@ class HumanApprovalGate:
         }
         if action not in requirements:
             raise ValueError(f"Unknown gated action: {action!r}")
-        missing = [name for name, granted in requirements[action] if not granted]
+        missing = [name for name, granted in requirements[action] if granted is not True]
         if missing:
             raise PermissionError(
                 f"Action {action!r} blocked; missing explicit human approvals: {missing}"
             )
+
+    def require_all_live_approvals(self) -> None:
+        """Enforce all five independent human approvals before any live Modal lifecycle."""
+        for action in ("image_build", "gpu_provision", "paid_execute", "remote_write"):
+            self.require_for_action(action)
 
 
 @dataclass(frozen=True)
@@ -269,8 +274,7 @@ def plan_or_validate_modal_job(
 
     # All distinct approvals are checked before app.run() can build an image,
     # resolve persistent volumes, allocate a GPU, or write remote artifacts.
-    for action in ("image_build", "gpu_provision", "paid_execute", "remote_write"):
-        job_cfg.approval.require_for_action(action)
+    job_cfg.approval.require_all_live_approvals()
     return redact_secrets(
         {
             "status": "AUTHORIZED_FOR_MODAL_DISPATCH",

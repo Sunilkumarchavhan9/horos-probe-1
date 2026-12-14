@@ -32,16 +32,21 @@ from probe1_3d.isaac_live_scene import (  # noqa: E402
     validate_contact_and_wrench_outputs,
     validate_rgbd_sensor_output,
 )
-from probe1_3d.modal_sim_infra import HumanApprovalGate, redact_secrets  # noqa: E402
+from probe1_3d.modal_sim_infra import (  # noqa: E402
+    HumanApprovalGate,
+    NvidiaEulaAcceptanceRecord,
+    apply_nvidia_eula_env_after_validation,
+    redact_secrets,
+)
 from probe1_3d.phase03f_qualification import (  # noqa: E402
     probe_vulkan_and_rtx_runtime,
     validate_franka_joint_motion,
     validate_physics_behavior,
 )
 from probe1_3d.phase03g_qualification import (  # noqa: E402
-    compute_artifact_sha256,
     evaluate_eleven_point_runtime_evidence,
-    verify_persisted_artifact_integrity,
+    verify_report_against_detached_manifest,
+    write_detached_sha256_manifest,
 )
 from probe1_3d.runtime_preflight import evaluate_runtime_compatibility  # noqa: E402
 
@@ -209,8 +214,22 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--approve-paid-job-execution", action="store_true")
     parser.add_argument("--approve-remote-artifact-write", action="store_true")
     parser.add_argument("--approver", default="")
+    parser.add_argument("--eula-accepted-at", default="")
+    parser.add_argument("--eula-version", default="NVIDIA-Isaac-Sim-5.1.0-EULA")
+    parser.add_argument("--eula-source", default="cli_explicit_flag")
     args = parser.parse_args(argv)
 
+    eula_record = (
+        NvidiaEulaAcceptanceRecord(
+            accepted=args.accept_nvidia_eula,
+            approver_identity=args.approver or None,
+            accepted_at_utc=args.eula_accepted_at or None,
+            eula_version=args.eula_version,
+            acceptance_source=args.eula_source,
+        )
+        if args.accept_nvidia_eula or args.eula_accepted_at
+        else None
+    )
     gate = HumanApprovalGate(
         nvidia_eula_accepted=args.accept_nvidia_eula,
         approve_remote_image_build=args.approve_remote_image_build,
@@ -218,9 +237,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         approve_paid_job_execution=args.approve_paid_job_execution,
         approve_remote_artifact_write=args.approve_remote_artifact_write,
         approver_identity=args.approver or None,
+        eula_record=eula_record,
     )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     report_path = args.output_dir / "phase03g_qualification_report.json"
+    manifest_path = args.output_dir / "phase03g_qualification_report.manifest.json"
 
     preflight = evaluate_runtime_compatibility(isaaclab_repo_path=args.isaaclab_repo)
     approval_error: Optional[str] = None
@@ -229,6 +250,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         try:
             gate.require_all_live_approvals()
+            gate.require_valid_eula_record()
         except (PermissionError, ValueError) as exc:
             approval_error = str(exc)
 
@@ -261,15 +283,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             }
         )
         report_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        write_detached_sha256_manifest(report_path, manifest_path)
         print(json.dumps(payload, indent=2))
         return 0 if not args.execute else 1
 
-    os.environ["ACCEPT_EULA"] = "Y"
-    os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"
+    validated_eula = apply_nvidia_eula_env_after_validation(gate)
 
     obs = _collect_live_observations(args.output_dir)
-    # First write report, then compute and verify its persisted SHA-256
-    prelim_checks = evaluate_eleven_point_runtime_evidence(
+    # Checks 01..10 are evaluated from live observations; check 11 is verified via
+    # the detached sidecar manifest WITHOUT modifying report_path after writing.
+    checks = evaluate_eleven_point_runtime_evidence(
         gpu_name=obs["gpu_name"],
         driver_version=obs["driver_version"],
         cuda_available=obs["cuda_available"],
@@ -284,11 +307,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         rgbd_frames_valid=obs["rgbd_frames_valid"],
         evidence_location=str(report_path),
     )
-    base_payload = redact_secrets(
+    runtime_checks = {k: v for k, v in checks.items() if k != "11_artifact_persistence_and_integrity"}
+    runtime_status = _aggregate_eleven_checks(runtime_checks)
+    final_payload = redact_secrets(
         {
             "phase": "0.3G",
+            "overall_status": runtime_status,
             "task_trajectories_recorded": 0,
             "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "eula_acceptance": asdict(validated_eula),
             "observed_versions": {
                 "isaacsim_version": obs["isaacsim_version"],
                 "isaaclab_version": obs["isaaclab_version"],
@@ -296,19 +323,26 @@ def main(argv: Optional[list[str]] = None) -> int:
                 "driver_version": obs["driver_version"],
             },
             "measurements": obs["measurements"],
-            "checks": {k: asdict(v) for k, v in prelim_checks.items()},
+            "checks": {k: asdict(v) for k, v in runtime_checks.items()},
+            "detached_manifest_path": str(manifest_path),
         }
     )
-    report_path.write_text(json.dumps(base_payload, indent=2), encoding="utf-8")
-    actual_sha = compute_artifact_sha256(report_path)
-    art_check = verify_persisted_artifact_integrity(report_path, expected_sha256=actual_sha)
-    prelim_checks["11_artifact_persistence_and_integrity"] = art_check
-    overall = _aggregate_eleven_checks(prelim_checks)
-    base_payload["overall_status"] = overall
-    base_payload["artifact_sha256"] = actual_sha
-    base_payload["checks"]["11_artifact_persistence_and_integrity"] = asdict(art_check)
-    report_path.write_text(json.dumps(redact_secrets(base_payload), indent=2), encoding="utf-8")
-    print(json.dumps(redact_secrets(base_payload), indent=2))
+    # Write finalized report ONCE, then create and verify detached sidecar manifest.
+    report_path.write_text(json.dumps(final_payload, indent=2), encoding="utf-8")
+    write_detached_sha256_manifest(report_path, manifest_path)
+    art_check = verify_report_against_detached_manifest(report_path, manifest_path)
+    overall = runtime_status if art_check.status == "PASS" else "FAIL"
+    print(
+        json.dumps(
+            {
+                "overall_status": overall,
+                "report_path": str(report_path),
+                "manifest_path": str(manifest_path),
+                "artifact_integrity": asdict(art_check),
+            },
+            indent=2,
+        )
+    )
     return 0 if overall == "PASS" else 1
 
 

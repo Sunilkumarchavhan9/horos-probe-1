@@ -76,6 +76,44 @@ def redact_secrets(payload: Any) -> Any:
 
 
 @dataclass(frozen=True)
+class NvidiaEulaAcceptanceRecord:
+    """Explicit, auditable human acceptance record for NVIDIA Isaac Sim EULA.
+
+    Environment variables (ACCEPT_EULA / OMNI_KIT_ACCEPT_EULA) are never evidence
+    of acceptance and must not be set until this record is validated.
+    """
+
+    accepted: bool = False
+    approver_identity: Optional[str] = None
+    accepted_at_utc: Optional[str] = None
+    eula_version: str = "NVIDIA-Isaac-Sim-5.1.0-EULA"
+    acceptance_source: str = "cli_explicit_flag"
+
+    def validate(self, expected_approver: str) -> None:
+        if self.accepted is not True:
+            raise PermissionError("NVIDIA EULA acceptance record has accepted != True.")
+        if not self.approver_identity or not self.approver_identity.strip():
+            raise PermissionError("NVIDIA EULA acceptance record missing approver_identity.")
+        if self.approver_identity.strip() != expected_approver.strip():
+            raise PermissionError(
+                "NVIDIA EULA acceptance approver_identity does not match gate approver_identity."
+            )
+        if not self.accepted_at_utc or not self.accepted_at_utc.strip():
+            raise PermissionError("NVIDIA EULA acceptance record missing accepted_at_utc timestamp.")
+        ts = self.accepted_at_utc.strip()
+        if ts.endswith("Z"):
+            ts = ts[:-1] + "+00:00"
+        try:
+            datetime.fromisoformat(ts)
+        except ValueError as exc:
+            raise PermissionError(f"Invalid NVIDIA EULA accepted_at_utc timestamp: {self.accepted_at_utc!r}") from exc
+        if not self.eula_version or not self.eula_version.strip():
+            raise PermissionError("NVIDIA EULA acceptance record missing eula_version.")
+        if not self.acceptance_source or not self.acceptance_source.strip():
+            raise PermissionError("NVIDIA EULA acceptance record missing acceptance_source.")
+
+
+@dataclass(frozen=True)
 class HumanApprovalGate:
     """Explicit human approval flags required before any remote/paid/licensed action."""
 
@@ -85,6 +123,20 @@ class HumanApprovalGate:
     approve_paid_job_execution: bool = False
     approve_remote_artifact_write: bool = False
     approver_identity: Optional[str] = None
+    eula_record: Optional[NvidiaEulaAcceptanceRecord] = None
+
+    def require_valid_eula_record(self) -> NvidiaEulaAcceptanceRecord:
+        """Validate that an explicit, auditable NVIDIA EULA acceptance record is present."""
+        if not self.approver_identity or not self.approver_identity.strip():
+            raise PermissionError("NVIDIA EULA validation blocked: non-empty approver_identity required.")
+        if self.nvidia_eula_accepted is not True:
+            raise PermissionError("NVIDIA EULA validation blocked: nvidia_eula_accepted != True.")
+        if self.eula_record is None:
+            raise PermissionError(
+                "NVIDIA EULA validation blocked: explicit NvidiaEulaAcceptanceRecord is required."
+            )
+        self.eula_record.validate(self.approver_identity)
+        return self.eula_record
 
     def require_for_action(self, action: str) -> None:
         """Fail closed unless all approvals required for the requested action are granted."""
@@ -117,11 +169,27 @@ class HumanApprovalGate:
             raise PermissionError(
                 f"Action {action!r} blocked; missing explicit human approvals: {missing}"
             )
+        if action in ("image_build", "paid_execute") and self.eula_record is not None:
+            self.eula_record.validate(self.approver_identity.strip())
 
     def require_all_live_approvals(self) -> None:
         """Enforce all five independent human approvals before any live Modal lifecycle."""
         for action in ("image_build", "gpu_provision", "paid_execute", "remote_write"):
             self.require_for_action(action)
+
+
+def apply_nvidia_eula_env_after_validation(
+    gate: HumanApprovalGate,
+    environ: Optional[Dict[str, str]] = None,
+) -> NvidiaEulaAcceptanceRecord:
+    """Validate explicit EULA acceptance record before setting NVIDIA runtime env vars."""
+    import os
+
+    record = gate.require_valid_eula_record()
+    target = os.environ if environ is None else environ
+    target["ACCEPT_EULA"] = "Y"
+    target["OMNI_KIT_ACCEPT_EULA"] = "YES"
+    return record
 
 
 @dataclass(frozen=True)

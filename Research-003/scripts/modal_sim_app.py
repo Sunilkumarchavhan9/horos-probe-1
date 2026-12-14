@@ -33,10 +33,13 @@ from probe1_3d.modal_sim_infra import (  # noqa: E402
     HumanApprovalGate,
     ModalJobConfig,
     ModalSimInfraConfig,
+    NvidiaEulaAcceptanceRecord,
+    apply_nvidia_eula_env_after_validation,
     build_runtime_gpu_attestation,
     plan_or_validate_modal_job,
     redact_secrets,
 )
+from probe1_3d.phase03g_qualification import persist_and_verify_modal_artifacts  # noqa: E402
 
 try:
     import modal  # type: ignore
@@ -104,11 +107,24 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         approve_paid_job_execution: bool = False,
         approve_remote_artifact_write: bool = False,
         approver_identity: str = "",
+        eula_accepted_at: str = "",
+        eula_version: str = "NVIDIA-Isaac-Sim-5.1.0-EULA",
+        eula_source: str = "cli_explicit_flag",
     ) -> Dict[str, Any]:
-        """Execute Phase 0.3B/0.3F qualification on Modal L40S only after explicit approval."""
-        import os
+        """Execute Phase 0.3B/0.3F/0.3G qualification on Modal L40S only after explicit approval."""
         import subprocess
 
+        eula_record = (
+            NvidiaEulaAcceptanceRecord(
+                accepted=accept_nvidia_eula,
+                approver_identity=approver_identity or None,
+                accepted_at_utc=eula_accepted_at or None,
+                eula_version=eula_version,
+                acceptance_source=eula_source,
+            )
+            if accept_nvidia_eula or eula_accepted_at
+            else None
+        )
         gate = HumanApprovalGate(
             nvidia_eula_accepted=accept_nvidia_eula,
             approve_remote_image_build=approve_remote_image_build,
@@ -116,11 +132,14 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
             approve_paid_job_execution=approve_paid_job_execution,
             approve_remote_artifact_write=approve_remote_artifact_write,
             approver_identity=approver_identity,
+            eula_record=eula_record,
         )
         gate.require_all_live_approvals()
-
-        os.environ["ACCEPT_EULA"] = "Y"
-        os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"
+        if job_kind == "phase03g_qualification":
+            apply_nvidia_eula_env_after_validation(gate)
+        else:
+            os.environ["ACCEPT_EULA"] = "Y"
+            os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"
 
         if job_kind == "phase03g_qualification":
             cmd = [
@@ -138,6 +157,12 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
                 "--approve-remote-artifact-write",
                 "--approver",
                 approver_identity,
+                "--eula-accepted-at",
+                eula_accepted_at,
+                "--eula-version",
+                eula_version,
+                "--eula-source",
+                eula_source,
             ]
             report_filename = "phase03g_qualification_report.json"
         elif job_kind == "phase03f_qualification":
@@ -188,8 +213,20 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
             returncode = 124
             stdout_text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
             stderr_text = f"Subprocess timed out after {max_duration_seconds}s: {exc}"
-        sim_outputs_volume.commit()
-        kit_cache_volume.commit()
+
+        if job_kind == "phase03g_qualification":
+            persistence = persist_and_verify_modal_artifacts(
+                output_dir=Path(output_dir),
+                report_filename=report_filename,
+                manifest_filename="phase03g_qualification_report.manifest.json",
+                commit_fn=lambda: (sim_outputs_volume.commit(), kit_cache_volume.commit()),
+            )
+            if persistence["verification_status"] != "PASS":
+                returncode = 1
+        else:
+            sim_outputs_volume.commit()
+            kit_cache_volume.commit()
+            persistence = None
 
         # Attest observed runtime facts; never infer CUDA/Vulkan/RGB-D success
         # merely from the Modal GPU request or process exit code.
@@ -254,6 +291,7 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
                 "stdout": stdout_text,
                 "stderr": stderr_text,
                 "report_path": str(Path(output_dir) / report_filename),
+                "artifact_persistence": persistence,
                 "attestation": attestation,
             }
         )
@@ -276,9 +314,23 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--approve-paid-job-execution", action="store_true")
     parser.add_argument("--approve-remote-artifact-write", action="store_true")
     parser.add_argument("--approver", default="")
+    parser.add_argument("--eula-accepted-at", default="")
+    parser.add_argument("--eula-version", default="NVIDIA-Isaac-Sim-5.1.0-EULA")
+    parser.add_argument("--eula-source", default="cli_explicit_flag")
     args = parser.parse_args(argv)
 
     infra_cfg = ModalSimInfraConfig(dry_run=not args.execute)
+    eula_record = (
+        NvidiaEulaAcceptanceRecord(
+            accepted=args.accept_nvidia_eula,
+            approver_identity=args.approver or None,
+            accepted_at_utc=args.eula_accepted_at or None,
+            eula_version=args.eula_version,
+            acceptance_source=args.eula_source,
+        )
+        if args.accept_nvidia_eula or args.eula_accepted_at
+        else None
+    )
     gate = HumanApprovalGate(
         nvidia_eula_accepted=args.accept_nvidia_eula,
         approve_remote_image_build=args.approve_remote_image_build,
@@ -286,6 +338,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         approve_paid_job_execution=args.approve_paid_job_execution,
         approve_remote_artifact_write=args.approve_remote_artifact_write,
         approver_identity=args.approver or None,
+        eula_record=eula_record,
     )
     try:
         job_cfg = ModalJobConfig(
@@ -318,6 +371,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
 
     gate.require_all_live_approvals()
+    if job_cfg.job_kind == "phase03g_qualification":
+        try:
+            gate.require_valid_eula_record()
+        except PermissionError as exc:
+            print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, indent=2))
+            return 1
     with app.run():  # pragma: no cover - requires live Modal account
         result = run_probe1_smoke_test_remote.remote(
             job_id=job_cfg.job_id,
@@ -331,6 +390,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             approve_paid_job_execution=gate.approve_paid_job_execution,
             approve_remote_artifact_write=gate.approve_remote_artifact_write,
             approver_identity=gate.approver_identity or "",
+            eula_accepted_at=args.eula_accepted_at,
+            eula_version=args.eula_version,
+            eula_source=args.eula_source,
         )
     print(json.dumps(redact_secrets(result), indent=2))
     return 0 if result.get("returncode") == 0 else 1

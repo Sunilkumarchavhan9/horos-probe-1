@@ -146,10 +146,15 @@ def test_phase03g_runner_dry_run_and_mocked_live_evidence_persistence(
             "--approve-remote-artifact-write",
             "--approver",
             "Test Reviewer",
+            "--eula-accepted-at",
+            "2026-12-14T22:25:00Z",
         ]
     )
     assert rc_ok == 0
-    rep_ok = json.loads((live_dir / "phase03g_qualification_report.json").read_text(encoding="utf-8"))
+    rep_path = live_dir / "phase03g_qualification_report.json"
+    manifest_path = live_dir / "phase03g_qualification_report.manifest.json"
+    rep_ok = json.loads(rep_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert rep_ok["overall_status"] == "PASS"
-    assert len(rep_ok["artifact_sha256"]) == 64
-    assert rep_ok["checks"]["11_artifact_persistence_and_integrity"]["status"] == "PASS"
+    assert len(manifest["sha256"]) == 64
+    assert manifest["artifact_filename"] == "phase03g_qualification_report.json"

@@ -15,7 +15,12 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+_SCRIPT_PATH = Path(__file__).resolve()
+REPO_ROOT = (
+    _SCRIPT_PATH.parents[2]
+    if len(_SCRIPT_PATH.parents) > 2
+    else Path("/workspace/horos-probe-1")
+)
 SRC_DIR = REPO_ROOT / "Research-003" / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
@@ -53,6 +58,46 @@ def _build_validated_image_build_args(gate: HumanApprovalGate) -> Dict[str, str]
     gate.require_for_action("image_build")
     gate.require_valid_eula_record()
     return {"ACCEPT_EULA": "Y", "OMNI_KIT_ACCEPT_EULA": "YES"}
+
+
+def run_probe1_smoke_test_remote_fn(
+    *,
+    job_id: str,
+    job_kind: str = "smoke_test",
+    isaaclab_repo: str = "/opt/IsaacLab",
+    output_dir: str = MODAL_SMOKE_TEST_REPORT_DIR,
+    max_duration_seconds: int = 900,
+    accept_nvidia_eula: bool = False,
+    approve_remote_image_build: bool = False,
+    approve_gpu_provisioning: bool = False,
+    approve_paid_job_execution: bool = False,
+    approve_remote_artifact_write: bool = False,
+    approver_identity: str = "",
+    eula_accepted_at: str = "",
+    eula_version: str = "NVIDIA-Isaac-Sim-5.1.0-EULA",
+    eula_source: str = "cli_explicit_flag",
+) -> Dict[str, Any]:  # pragma: no cover - executes inside Modal container
+    """Module-scope Modal worker entrypoint (registered with serialized=False)."""
+    sim_outputs_vol = modal.Volume.from_name(MODAL_SIM_OUTPUTS_VOLUME_NAME) if modal is not None else None
+    kit_cache_vol = modal.Volume.from_name(MODAL_KIT_CACHE_VOLUME_NAME) if modal is not None else None
+    return _execute_remote_worker(
+        job_id=job_id,
+        job_kind=job_kind,
+        isaaclab_repo=isaaclab_repo,
+        output_dir=output_dir,
+        max_duration_seconds=max_duration_seconds,
+        accept_nvidia_eula=accept_nvidia_eula,
+        approve_remote_image_build=approve_remote_image_build,
+        approve_gpu_provisioning=approve_gpu_provisioning,
+        approve_paid_job_execution=approve_paid_job_execution,
+        approve_remote_artifact_write=approve_remote_artifact_write,
+        approver_identity=approver_identity,
+        eula_accepted_at=eula_accepted_at,
+        eula_version=eula_version,
+        eula_source=eula_source,
+        sim_outputs_volume=sim_outputs_vol,
+        kit_cache_volume=kit_cache_vol,
+    )
 
 
 def _create_modal_app_and_worker(
@@ -102,56 +147,20 @@ def _create_modal_app_and_worker(
         )
     )
     local_app = modal.App(MODAL_APP_NAME)
-
-    @local_app.function(
+    registered_worker = local_app.function(
         image=sim_image,
         gpu=MODAL_GPU_TYPE,
         memory=MODAL_MEMORY_MIB,
         timeout=MODAL_TIMEOUT_SECONDS,
-        serialized=True,
+        serialized=False,
         volumes={
             MODAL_SIM_OUTPUTS_MOUNT: sim_outputs_volume,
             MODAL_KIT_CACHE_MOUNT: kit_cache_volume,
         },
         secrets=[ngc_secret] if ngc_secret is not None else [],
-    )
-    def run_probe1_smoke_test_remote_fn(
-        *,
-        job_id: str,
-        job_kind: str = "smoke_test",
-        isaaclab_repo: str = "/opt/IsaacLab",
-        output_dir: str = MODAL_SMOKE_TEST_REPORT_DIR,
-        max_duration_seconds: int = 900,
-        accept_nvidia_eula: bool = False,
-        approve_remote_image_build: bool = False,
-        approve_gpu_provisioning: bool = False,
-        approve_paid_job_execution: bool = False,
-        approve_remote_artifact_write: bool = False,
-        approver_identity: str = "",
-        eula_accepted_at: str = "",
-        eula_version: str = "NVIDIA-Isaac-Sim-5.1.0-EULA",
-        eula_source: str = "cli_explicit_flag",
-    ) -> Dict[str, Any]:
-        return _execute_remote_worker(
-            job_id=job_id,
-            job_kind=job_kind,
-            isaaclab_repo=isaaclab_repo,
-            output_dir=output_dir,
-            max_duration_seconds=max_duration_seconds,
-            accept_nvidia_eula=accept_nvidia_eula,
-            approve_remote_image_build=approve_remote_image_build,
-            approve_gpu_provisioning=approve_gpu_provisioning,
-            approve_paid_job_execution=approve_paid_job_execution,
-            approve_remote_artifact_write=approve_remote_artifact_write,
-            approver_identity=approver_identity,
-            eula_accepted_at=eula_accepted_at,
-            eula_version=eula_version,
-            eula_source=eula_source,
-            sim_outputs_volume=sim_outputs_volume,
-            kit_cache_volume=kit_cache_volume,
-        )
+    )(run_probe1_smoke_test_remote_fn)
 
-    return local_app, run_probe1_smoke_test_remote_fn
+    return local_app, registered_worker
 
 
 def _execute_remote_worker(
@@ -283,10 +292,16 @@ def _execute_remote_worker(
             ]
             report_filename = "phase03b_smoke_test_report.json"
 
+        run_cwd = (
+            str(REPO_ROOT)
+            if (REPO_ROOT / "Research-003").exists()
+            else ("/workspace/horos-probe-1" if Path("/workspace/horos-probe-1").exists() else None)
+        )
         timed_out = False
         try:
             proc = subprocess.run(
                 cmd,
+                cwd=run_cwd,
                 capture_output=True,
                 text=True,
                 timeout=max_duration_seconds,

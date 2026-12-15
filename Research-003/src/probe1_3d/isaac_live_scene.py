@@ -103,6 +103,149 @@ class HoleFixtureSpec:
 
 
 @dataclass(frozen=True)
+class PegHandAttachmentSpec:
+    """Explicit rigid tool-mount transform attaching the peg to panda_hand.
+
+    NOTE: This is a rigid tool mount (UsdPhysics.FixedJoint), NOT a physical
+    two-finger gripper grasp.
+    """
+
+    hand_body_name: str = "panda_hand"
+    offset_pos_m: Tuple[float, float, float] = (0.0, 0.0, 0.1334)
+    offset_quat_wxyz: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
+    attachment_type: str = "rigid_tool_mount"
+    max_pos_drift_m: float = 0.002
+    max_rot_drift_rad: float = 0.02
+
+    def __post_init__(self) -> None:
+        if not self.hand_body_name.strip():
+            raise ValueError("hand_body_name must be non-empty.")
+        if self.attachment_type != "rigid_tool_mount":
+            raise ValueError(f"Unsupported attachment_type: {self.attachment_type!r}")
+        for idx, c in enumerate(self.offset_pos_m):
+            if not math.isfinite(c):
+                raise ValueError(f"offset_pos_m[{idx}] must be finite.")
+        q_norm = math.sqrt(sum(float(x) * float(x) for x in self.offset_quat_wxyz))
+        if not math.isfinite(q_norm) or abs(q_norm - 1.0) > 1e-3:
+            raise ValueError(f"offset_quat_wxyz must be unit-norm, got norm={q_norm}.")
+        _check_finite_positive("max_pos_drift_m", self.max_pos_drift_m)
+        _check_finite_positive("max_rot_drift_rad", self.max_rot_drift_rad)
+
+
+def _quat_wxyz_to_rotmat(q: np.ndarray) -> np.ndarray:
+    w, x, y, z = [float(v) for v in np.asarray(q, dtype=np.float64).reshape(4)]
+    n = math.sqrt(w * w + x * x + y * y + z * z)
+    if n <= 1e-12:
+        raise ValueError("Zero-norm quaternion.")
+    w, x, y, z = w / n, x / n, y / n, z / n
+    return np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=np.float64,
+    )
+
+
+def _quat_mul_wxyz(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
+    w1, x1, y1, z1 = [float(v) for v in np.asarray(q1, dtype=np.float64).reshape(4)]
+    w2, x2, y2, z2 = [float(v) for v in np.asarray(q2, dtype=np.float64).reshape(4)]
+    return np.array(
+        [
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        ],
+        dtype=np.float32,
+    )
+
+
+def _quat_conj_wxyz(q: np.ndarray) -> np.ndarray:
+    arr = np.asarray(q, dtype=np.float64).reshape(4)
+    return np.array([arr[0], -arr[1], -arr[2], -arr[3]], dtype=np.float64)
+
+
+def compute_expected_peg_pose_from_hand(
+    hand_pos_w: np.ndarray,
+    hand_quat_wxyz: np.ndarray,
+    attachment: PegHandAttachmentSpec,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute world peg pose from panda_hand pose and rigid tool-mount transform."""
+    r_hand = _quat_wxyz_to_rotmat(hand_quat_wxyz)
+    pos = np.asarray(hand_pos_w, dtype=np.float64).reshape(3) + r_hand @ np.asarray(
+        attachment.offset_pos_m, dtype=np.float64
+    )
+    quat = _quat_mul_wxyz(hand_quat_wxyz, np.asarray(attachment.offset_quat_wxyz, dtype=np.float64))
+    return pos.astype(np.float32), quat.astype(np.float32)
+
+
+def compute_peg_pose_relative_to_hand(
+    hand_pos_w: np.ndarray,
+    hand_quat_wxyz: np.ndarray,
+    peg_pos_w: np.ndarray,
+    peg_quat_wxyz: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute peg pose expressed in panda_hand local frame."""
+    r_hand = _quat_wxyz_to_rotmat(hand_quat_wxyz)
+    rel_pos = r_hand.T @ (
+        np.asarray(peg_pos_w, dtype=np.float64).reshape(3) - np.asarray(hand_pos_w, dtype=np.float64).reshape(3)
+    )
+    rel_quat = _quat_mul_wxyz(_quat_conj_wxyz(hand_quat_wxyz), peg_quat_wxyz)
+    return rel_pos.astype(np.float32), rel_quat.astype(np.float32)
+
+
+def verify_peg_hand_attachment(
+    hand_pos_w: np.ndarray,
+    hand_quat_wxyz: np.ndarray,
+    peg_pos_w: np.ndarray,
+    peg_quat_wxyz: np.ndarray,
+    attachment: PegHandAttachmentSpec,
+) -> Dict[str, Any]:
+    """Verify peg-to-hand relative transform stays within numerical tolerance."""
+    rel_pos, rel_quat = compute_peg_pose_relative_to_hand(hand_pos_w, hand_quat_wxyz, peg_pos_w, peg_quat_wxyz)
+    expected_pos = np.asarray(attachment.offset_pos_m, dtype=np.float32)
+    pos_err_m = float(np.linalg.norm(rel_pos - expected_pos))
+    dot = abs(float(np.dot(rel_quat, np.asarray(attachment.offset_quat_wxyz, dtype=np.float32))))
+    dot = min(1.0, max(-1.0, dot))
+    rot_err_rad = float(2.0 * math.acos(dot))
+    ok = pos_err_m <= attachment.max_pos_drift_m and rot_err_rad <= attachment.max_rot_drift_rad
+    return {
+        "attached": ok,
+        "attachment_type": attachment.attachment_type,
+        "peg_rel_hand_pos_m": rel_pos.tolist(),
+        "peg_rel_hand_quat_wxyz": rel_quat.tolist(),
+        "pos_err_m": pos_err_m,
+        "rot_err_rad": rot_err_rad,
+    }
+
+
+def attach_peg_to_hand_usd(
+    stage: Any,
+    *,
+    robot_prim_path: str,
+    peg_prim_path: str,
+    attachment: PegHandAttachmentSpec,
+    joint_prim_path: str = "/World/envs/env_0/PegHandFixedJoint",
+) -> str:  # pragma: no cover - requires pxr / live Isaac Sim USD stage
+    """Create a UsdPhysics.FixedJoint rigidly mounting the peg to panda_hand."""
+    from pxr import Gf, UsdPhysics  # type: ignore
+
+    hand_path = f"{robot_prim_path.replace('{ENV_REGEX_NS}', '/World/envs/env_0')}/{attachment.hand_body_name}"
+    peg_path = peg_prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0")
+    joint = UsdPhysics.FixedJoint.Define(stage, joint_prim_path)
+    joint.CreateBody0Rel().SetTargets([hand_path])
+    joint.CreateBody1Rel().SetTargets([peg_path])
+    joint.CreateLocalPos0Attr().Set(Gf.Vec3f(*[float(x) for x in attachment.offset_pos_m]))
+    qw, qx, qy, qz = [float(x) for x in attachment.offset_quat_wxyz]
+    joint.CreateLocalRot0Attr().Set(Gf.Quatf(qw, Gf.Vec3f(qx, qy, qz)))
+    joint.CreateLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, 0.0))
+    joint.CreateLocalRot1Attr().Set(Gf.Quatf(1.0, Gf.Vec3f(0.0, 0.0, 0.0)))
+    return joint_prim_path
+
+
+@dataclass(frozen=True)
 class LivePegInHoleSceneSpec:
     """Complete validated specification for the real Isaac Lab Franka peg-in-hole scene."""
 
@@ -114,6 +257,7 @@ class LivePegInHoleSceneSpec:
     peg: PegRigidBodySpec = field(default_factory=PegRigidBodySpec)
     hole: HoleFixtureSpec = field(default_factory=HoleFixtureSpec)
     material: PhysicsMaterialConfig = field(default_factory=PhysicsMaterialConfig)
+    peg_attachment: PegHandAttachmentSpec = field(default_factory=PegHandAttachmentSpec)
     env_cfg: IsaacLabPegInHoleEnvConfig = field(default_factory=IsaacLabPegInHoleEnvConfig)
     enable_cameras: bool = True
 
@@ -146,6 +290,7 @@ class LivePegInHoleSceneSpec:
             "hole": asdict(self.hole),
             "hole_walls": list(self.hole.wall_cuboids().keys()),
             "material": asdict(self.material),
+            "peg_attachment": asdict(self.peg_attachment),
             "enable_cameras": self.enable_cameras,
         }
 

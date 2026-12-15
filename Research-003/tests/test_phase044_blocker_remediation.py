@@ -167,20 +167,22 @@ def test_b04_live_physx_effective_config_queries_sim_and_fails_closed(monkeypatc
             stage=object(),
         )
 
-    # Stub pxr.UsdGeom / pxr.UsdPhysics to verify live query path
+    # Stub pxr.UsdGeom / pxr.UsdPhysics / pxr.UsdShade matching Isaac Lab v2.3.2
     pxr_mod = types.ModuleType("pxr")
+    usd_mod = types.ModuleType("pxr.Usd")
     usd_geom = types.ModuleType("pxr.UsdGeom")
     usd_phys = types.ModuleType("pxr.UsdPhysics")
+    usd_shade = types.ModuleType("pxr.UsdShade")
 
     class _Attr:
-        def __init__(self, v: float) -> None:
+        def __init__(self, v: Any) -> None:
             self._v = v
 
-        def Get(self) -> float:
+        def Get(self) -> Any:
             return self._v
 
     class _Prim:
-        def __init__(self, path: str, data: Dict[str, float]) -> None:
+        def __init__(self, path: str, data: Dict[str, Any]) -> None:
             self._path = path
             self._data = data
 
@@ -189,6 +191,11 @@ def test_b04_live_physx_effective_config_queries_sim_and_fails_closed(monkeypatc
 
         def GetPath(self) -> str:
             return self._path
+
+        def GetAttribute(self, name: str) -> Any:
+            if name == "xformOp:scale" and "scale" in self._data:
+                return _Attr(self._data["scale"])
+            return None
 
     class _Cylinder:
         def __init__(self, prim: _Prim) -> None:
@@ -211,7 +218,7 @@ def test_b04_live_physx_effective_config_queries_sim_and_fails_closed(monkeypatc
         def __init__(self, prim: _Prim) -> None:
             self._prim = prim
 
-        def GetLocalTransformation(self) -> Any:
+        def ComputeLocalToWorldTransform(self, _tc: Any) -> Any:
             tx = self._prim._data["tx"]
             return SimpleNamespace(ExtractTranslation=lambda: (tx, 0.0, 0.0))
 
@@ -219,35 +226,46 @@ def test_b04_live_physx_effective_config_queries_sim_and_fails_closed(monkeypatc
         def __init__(self, prim: _Prim) -> None:
             self._prim = prim
 
-        @classmethod
-        def Get(cls, stage: Any, path: str) -> "_MatAPI":
-            return cls(stage.GetPrimAtPath(path))
-
         def GetStaticFrictionAttr(self) -> _Attr:
             return _Attr(self._prim._data["static_mu"])
 
         def GetDynamicFrictionAttr(self) -> _Attr:
             return _Attr(self._prim._data["dynamic_mu"])
 
+    class _MatBindingAPI:
+        def __init__(self, prim: _Prim) -> None:
+            self._prim = prim
+
+        def GetDirectBinding(self, purpose: str = "") -> Any:
+            mat_prim = self._prim._data.get("bound_mat") if purpose in ("physics", "") else None
+            return SimpleNamespace(GetMaterial=lambda: SimpleNamespace(GetPrim=lambda: mat_prim) if mat_prim else None)
+
+    usd_mod.TimeCode = SimpleNamespace(Default=lambda: 0)  # type: ignore[attr-defined]
     usd_geom.Cylinder = _Cylinder  # type: ignore[attr-defined]
     usd_geom.Cube = _Cube  # type: ignore[attr-defined]
     usd_geom.Xformable = _Xformable  # type: ignore[attr-defined]
     usd_phys.MaterialAPI = _MatAPI  # type: ignore[attr-defined]
+    usd_shade.MaterialBindingAPI = _MatBindingAPI  # type: ignore[attr-defined]
+    pxr_mod.Usd = usd_mod  # type: ignore[attr-defined]
     pxr_mod.UsdGeom = usd_geom  # type: ignore[attr-defined]
     pxr_mod.UsdPhysics = usd_phys  # type: ignore[attr-defined]
+    pxr_mod.UsdShade = usd_shade  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "pxr", pxr_mod)
+    monkeypatch.setitem(sys.modules, "pxr.Usd", usd_mod)
     monkeypatch.setitem(sys.modules, "pxr.UsdGeom", usd_geom)
     monkeypatch.setitem(sys.modules, "pxr.UsdPhysics", usd_phys)
+    monkeypatch.setitem(sys.modules, "pxr.UsdShade", usd_shade)
 
+    mat_prim = _Prim("/World/envs/env_0/Peg/physicsMaterial", {"static_mu": 0.50, "dynamic_mu": 0.45})
     prims = {
         "/World/envs/env_0/Peg": _Prim(
-            "/World/envs/env_0/Peg", {"radius": 0.010, "height": 0.060, "static_mu": 0.50, "dynamic_mu": 0.45}
+            "/World/envs/env_0/Peg", {"radius": 0.010, "height": 0.060, "bound_mat": mat_prim}
         ),
         "/World/envs/env_0/HoleFixture/wall_pos_x": _Prim(
-            "/World/envs/env_0/HoleFixture/wall_pos_x", {"size": 0.04955, "tx": 0.535225}
+            "/World/envs/env_0/HoleFixture/wall_pos_x", {"size": 1.0, "scale": (0.04955, 0.12, 0.035), "tx": 0.535225}
         ),
         "/World/envs/env_0/HoleFixture/wall_neg_x": _Prim(
-            "/World/envs/env_0/HoleFixture/wall_neg_x", {"size": 0.04955, "tx": 0.464775}
+            "/World/envs/env_0/HoleFixture/wall_neg_x", {"size": 1.0, "scale": (0.04955, 0.12, 0.035), "tx": 0.464775}
         ),
     }
     stage = SimpleNamespace(GetPrimAtPath=lambda p: prims.get(p))

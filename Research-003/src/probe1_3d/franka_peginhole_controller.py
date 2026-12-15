@@ -175,7 +175,7 @@ def episode_spec_to_scene_spec(
             dynamic_friction=float(ctx.dynamic_friction),
         ),
         peg_attachment=PegHandAttachmentSpec(
-            offset_pos_m=(0.0, 0.0, 0.1034 + 0.5 * float(ctx.peg_length_m)),
+            offset_pos_m=(float(dx), float(dy), 0.1034 + 0.5 * float(ctx.peg_length_m)),
         ),
         enable_cameras=enable_cameras,
     )

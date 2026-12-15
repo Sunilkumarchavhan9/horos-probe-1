@@ -135,7 +135,7 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
             eula_record=eula_record,
         )
         gate.require_all_live_approvals()
-        if job_kind == "phase03g_qualification":
+        if job_kind in ("phase03g_qualification", "phase043_smoke_collection", "phase043_pilot_collection"):
             apply_nvidia_eula_env_after_validation(gate)
         else:
             os.environ["ACCEPT_EULA"] = "Y"
@@ -165,6 +165,31 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
                 eula_source,
             ]
             report_filename = "phase03g_qualification_report.json"
+        elif job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
+            collection_mode = "smoke" if job_kind == "phase043_smoke_collection" else "pilot"
+            cmd = [
+                sys.executable,
+                "Research-003/scripts/run_phase043_collection.py",
+                "--mode",
+                collection_mode,
+                "--output-dir",
+                output_dir,
+                "--execute",
+                "--accept-nvidia-eula",
+                "--approve-remote-image-build",
+                "--approve-gpu-provisioning",
+                "--approve-paid-job-execution",
+                "--approve-remote-artifact-write",
+                "--approver",
+                approver_identity,
+                "--eula-accepted-at",
+                eula_accepted_at,
+                "--eula-version",
+                eula_version,
+                "--eula-source",
+                eula_source,
+            ]
+            report_filename = "collection_manifest.json"
         elif job_kind == "phase03f_qualification":
             cmd = [
                 sys.executable,
@@ -214,11 +239,16 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
             stdout_text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
             stderr_text = f"Subprocess timed out after {max_duration_seconds}s: {exc}"
 
-        if job_kind == "phase03g_qualification":
+        if job_kind in ("phase03g_qualification", "phase043_smoke_collection", "phase043_pilot_collection"):
+            manifest_name = (
+                "phase03g_qualification_report.manifest.json"
+                if job_kind == "phase03g_qualification"
+                else "collection_manifest.manifest.json"
+            )
             persistence = persist_and_verify_modal_artifacts(
                 output_dir=Path(output_dir),
                 report_filename=report_filename,
-                manifest_filename="phase03g_qualification_report.manifest.json",
+                manifest_filename=manifest_name,
                 commit_fn=lambda: (sim_outputs_volume.commit(), kit_cache_volume.commit()),
             )
             if persistence["verification_status"] != "PASS":
@@ -302,7 +332,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--job-id", default="phase03b-smoke-dry-run")
     parser.add_argument(
         "--job-kind",
-        choices=("smoke_test", "phase03f_qualification", "phase03g_qualification", "physics_pass", "rgbd_replay"),
+        choices=(
+            "smoke_test",
+            "phase03f_qualification",
+            "phase03g_qualification",
+            "phase043_smoke_collection",
+            "phase043_pilot_collection",
+            "physics_pass",
+            "rgbd_replay",
+        ),
         default="smoke_test",
     )
     parser.add_argument("--max-duration-seconds", type=int, default=900)

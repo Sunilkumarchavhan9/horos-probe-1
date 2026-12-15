@@ -124,6 +124,13 @@ class Probe1PyTorchWorldModel(*_MODEL_BASES):  # type: ignore[misc]
             self.history_encoder = nn.TransformerEncoder(enc_layer, num_layers=config.num_layers)
 
         self.rollout_gru = nn.GRU(input_size=h * 2, hidden_size=h, num_layers=1, batch_first=True)
+        # Canonical base-state projection (replaces accidental slicing when obs_dim != state_dim)
+        self.base_state_proj = nn.Linear(config.obs_dim, config.state_dim, bias=False)
+        with torch.no_grad():
+            self.base_state_proj.weight.zero_()
+            diag_n = min(config.obs_dim, config.state_dim)
+            for idx in range(diag_n):
+                self.base_state_proj.weight[idx, idx] = 1.0
         self.state_delta_head = nn.Linear(h, config.state_dim)
         self.uncertainty_std_head = nn.Linear(h, config.state_dim)
         self.mode_logits_head = nn.Linear(h, config.num_modes)
@@ -144,6 +151,36 @@ class Probe1PyTorchWorldModel(*_MODEL_BASES):  # type: ignore[misc]
             z = z + F.silu(self.ctx_proj(context))
         return z  # (B, h)
 
+    def _validate_inputs(
+        self,
+        obs_history: torch.Tensor,
+        actions: torch.Tensor,
+        context: Optional[torch.Tensor],
+    ) -> None:
+        if obs_history.ndim != 3 or obs_history.shape[-1] != self.config.obs_dim:
+            raise ValueError(
+                f"obs_history must have shape (B, k, {self.config.obs_dim}), got {tuple(obs_history.shape)}."
+            )
+        if obs_history.shape[1] <= 0:
+            raise ValueError("obs_history history length k must be >= 1.")
+        if self.config.architecture == "residual_mlp" and obs_history.shape[1] != self.config.history_len:
+            raise ValueError(
+                f"residual_mlp requires history_len={self.config.history_len}, got {obs_history.shape[1]}."
+            )
+        if actions.ndim != 3 or actions.shape[0] != obs_history.shape[0] or actions.shape[2] != self.config.action_dim:
+            raise ValueError(
+                f"actions must have shape ({obs_history.shape[0]}, H, {self.config.action_dim}), got {tuple(actions.shape)}."
+            )
+        if actions.shape[1] <= 0:
+            raise ValueError("actions rollout horizon H must be >= 1.")
+        if context is not None:
+            if self.config.context_dim == 0:
+                raise ValueError("Received context tensor while config.context_dim == 0.")
+            if context.ndim != 2 or context.shape != (obs_history.shape[0], self.config.context_dim):
+                raise ValueError(
+                    f"context must have shape ({obs_history.shape[0]}, {self.config.context_dim}), got {tuple(context.shape)}."
+                )
+
     def forward(
         self,
         obs_history: torch.Tensor,
@@ -151,6 +188,7 @@ class Probe1PyTorchWorldModel(*_MODEL_BASES):  # type: ignore[misc]
         context: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
         """Forward pass returning state predictions, positive std, mode logits, and failure logits."""
+        self._validate_inputs(obs_history, actions, context)
         bsz, horizon, _ = actions.shape
         z = self._encode_history(obs_history, context)  # (B, h)
         act_emb = F.silu(self.act_proj(actions))        # (B, H, h)
@@ -158,7 +196,7 @@ class Probe1PyTorchWorldModel(*_MODEL_BASES):  # type: ignore[misc]
         roll_in = torch.cat([z_rep, act_emb], dim=-1)   # (B, H, 2h)
         roll_out, _ = self.rollout_gru(roll_in, z.unsqueeze(0))
 
-        base_state = obs_history[:, -1, : self.config.state_dim].unsqueeze(1)
+        base_state = self.base_state_proj(obs_history[:, -1, :]).unsqueeze(1)
         deltas = self.state_delta_head(roll_out)
         predicted_states = base_state + deltas
         state_std = F.softplus(self.uncertainty_std_head(roll_out)) + self.config.min_std
@@ -177,30 +215,60 @@ class Probe1PyTorchWorldModel(*_MODEL_BASES):  # type: ignore[misc]
         target_states: torch.Tensor,
         target_modes: Optional[torch.Tensor] = None,
         target_failures: Optional[torch.Tensor] = None,
+        *,
+        state_mask: Optional[torch.Tensor] = None,
+        mode_mask: Optional[torch.Tensor] = None,
+        failure_mask: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
-        """Compute Gaussian NLL state transition loss plus optional contact-mode and failure losses."""
+        """Compute masked Gaussian NLL state transition loss plus optional masked contact/failure losses."""
         mu = outputs["predicted_states"]
         std = outputs["state_uncertainty_std"]
         var = std * std
-        nll = 0.5 * (torch.log(var) + ((target_states - mu) ** 2) / var).mean()
-        mse = F.mse_loss(mu, target_states)
+        raw_nll = 0.5 * (torch.log(var) + ((target_states - mu) ** 2) / var)
+        raw_mse = (mu - target_states) ** 2
+        if state_mask is not None:
+            sm = state_mask.float()
+            if sm.ndim == 2:
+                sm = sm.unsqueeze(-1).expand_as(raw_nll)
+            denom = sm.sum().clamp_min(1.0)
+            nll = (raw_nll * sm).sum() / denom
+            mse = (raw_mse * sm).sum() / denom
+        else:
+            nll = raw_nll.mean()
+            mse = raw_mse.mean()
         total = nll
 
         mode_loss = torch.zeros((), dtype=mu.dtype, device=mu.device)
         if target_modes is not None:
-            mode_loss = F.cross_entropy(
+            raw_ce = F.cross_entropy(
                 outputs["mode_logits"].reshape(-1, self.config.num_modes),
                 target_modes.reshape(-1).long(),
+                reduction="none",
             )
-            total = total + 0.1 * mode_loss
+            if mode_mask is not None:
+                mm = mode_mask.reshape(-1).float()
+                if float(mm.sum().item()) > 0.0:
+                    mode_loss = (raw_ce * mm).sum() / mm.sum().clamp_min(1.0)
+                    total = total + 0.1 * mode_loss
+            else:
+                mode_loss = raw_ce.mean()
+                total = total + 0.1 * mode_loss
 
         fail_loss = torch.zeros((), dtype=mu.dtype, device=mu.device)
         if target_failures is not None:
-            fail_loss = F.binary_cross_entropy_with_logits(
+            raw_bce = F.binary_cross_entropy_with_logits(
                 outputs["failure_logits"],
                 target_failures.float(),
+                reduction="none",
             )
-            total = total + 0.1 * fail_loss
+            if failure_mask is not None:
+                fm = failure_mask.float()
+                if float(fm.sum().item()) > 0.0:
+                    fail_loss = (raw_bce * fm).sum() / fm.sum().clamp_min(1.0)
+                    total = total + 0.1 * fail_loss
+            else:
+                fail_loss = raw_bce.mean()
+                total = total + 0.1 * fail_loss
 
         return {
             "total_loss": total,

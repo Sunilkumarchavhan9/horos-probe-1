@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
@@ -22,7 +22,6 @@ from probe1_3d.probe1_data_adapter import (
     normalize_quat_wxyz,
 )
 from probe1_3d.probe1_pytorch_world_model import Probe1ModelConfig, Probe1PyTorchWorldModel
-from probe1_3d.world_model_interface import PersistenceZeroDeltaBaseline, WorldModelInput
 
 
 @dataclass(frozen=True)
@@ -35,15 +34,67 @@ class Probe1TrainingConfig:
     seed: int = 3402026
 
 
-def _verify_disjoint_splits(train_ds: Probe1WindowDataset, val_ds: Probe1WindowDataset, test_ds: Optional[Probe1WindowDataset]) -> None:
+def fit_masked_train_normalizer(train_ds: Probe1WindowDataset, eps: float = 1e-6) -> TrainOnlyNormalizer:
+    """Fit TrainOnlyNormalizer strictly on unmasked training channels (never leaks val/test or masked values)."""
+    norm = TrainOnlyNormalizer(eps=eps)
+    obs = np.asarray(train_ds.inputs.obs_history, dtype=np.float64)
+    obs_m = np.asarray(train_ds.obs_feature_mask, dtype=np.float64)
+    obs_denom = np.maximum(obs_m.sum(axis=(0, 1)), 1.0)
+    obs_mean = (obs * obs_m).sum(axis=(0, 1)) / obs_denom
+    obs_var = (((obs - obs_mean) ** 2) * obs_m).sum(axis=(0, 1)) / obs_denom
+    norm.obs_mean = obs_mean.astype(np.float32)
+    norm.obs_std = np.maximum(np.sqrt(obs_var), eps).astype(np.float32)
+
+    act = np.asarray(train_ds.inputs.actions, dtype=np.float64)
+    norm.act_mean = act.mean(axis=(0, 1)).astype(np.float32)
+    norm.act_std = np.maximum(act.std(axis=(0, 1)), eps).astype(np.float32)
+
+    tgt = np.asarray(train_ds.target_states, dtype=np.float64)
+    tgt_m = np.asarray(train_ds.state_mask, dtype=np.float64)
+    tgt_denom = np.maximum(tgt_m.sum(axis=(0, 1)), 1.0)
+    tgt_mean = (tgt * tgt_m).sum(axis=(0, 1)) / tgt_denom
+    tgt_var = (((tgt - tgt_mean) ** 2) * tgt_m).sum(axis=(0, 1)) / tgt_denom
+    norm.state_mean = tgt_mean.astype(np.float32)
+    norm.state_std = np.maximum(np.sqrt(tgt_var), eps).astype(np.float32)
+    return norm
+
+
+def _export_normalizer_state(norm: TrainOnlyNormalizer) -> Dict[str, Any]:
+    return {
+        "eps": norm.eps,
+        "obs_mean": norm.obs_mean.tolist() if norm.obs_mean is not None else None,
+        "obs_std": norm.obs_std.tolist() if norm.obs_std is not None else None,
+        "act_mean": norm.act_mean.tolist() if norm.act_mean is not None else None,
+        "act_std": norm.act_std.tolist() if norm.act_std is not None else None,
+        "state_mean": norm.state_mean.tolist() if norm.state_mean is not None else None,
+        "state_std": norm.state_std.tolist() if norm.state_std is not None else None,
+    }
+
+
+def _restore_normalizer_state(state: Dict[str, Any]) -> TrainOnlyNormalizer:
+    norm = TrainOnlyNormalizer(eps=float(state["eps"]))
+    norm.obs_mean = np.asarray(state["obs_mean"], dtype=np.float32)
+    norm.obs_std = np.asarray(state["obs_std"], dtype=np.float32)
+    norm.act_mean = np.asarray(state["act_mean"], dtype=np.float32)
+    norm.act_std = np.asarray(state["act_std"], dtype=np.float32)
+    norm.state_mean = np.asarray(state["state_mean"], dtype=np.float32)
+    norm.state_std = np.asarray(state["state_std"], dtype=np.float32)
+    return norm
+
+
+def _verify_disjoint_splits(train_ds: Probe1WindowDataset, val_ds: Probe1WindowDataset) -> None:
     tr_cfgs = set(train_ds.config_ids)
     va_cfgs = set(val_ds.config_ids)
     if tr_cfgs & va_cfgs:
         raise ValueError(f"Configuration leakage between train and val: {tr_cfgs & va_cfgs}")
-    if test_ds is not None:
-        te_cfgs = set(test_ds.config_ids)
-        if (tr_cfgs & te_cfgs) or (va_cfgs & te_cfgs):
-            raise ValueError("Configuration leakage involving test split.")
+    tr_eps = set(train_ds.episode_ids)
+    va_eps = set(val_ds.episode_ids)
+    if tr_eps & va_eps:
+        raise ValueError(f"Episode leakage between train and val: {tr_eps & va_eps}")
+    if train_ds.action_representation != val_ds.action_representation:
+        raise ValueError(
+            f"Action representation mismatch: train={train_ds.action_representation!r} vs val={val_ds.action_representation!r}."
+        )
 
 
 def _iter_batches(ds: Probe1WindowDataset, normalizer: TrainOnlyNormalizer, batch_size: int, shuffle: bool, rng: np.random.Generator):
@@ -66,6 +117,40 @@ def _iter_batches(ds: Probe1WindowDataset, normalizer: TrainOnlyNormalizer, batc
         }
 
 
+def _save_resume_bundle(
+    ckpt_path: Path,
+    *,
+    model: Probe1PyTorchWorldModel,
+    optimizer: Any,
+    scheduler: Any,
+    normalizer: TrainOnlyNormalizer,
+    epoch: int,
+    best_epoch: int,
+    best_val_loss: float,
+    rng: np.random.Generator,
+    dataset_sha256: str,
+) -> str:
+    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "model_schema_version": model.config.model_version,
+        "config": model.config.to_dict(),
+        "config_sha256": model.config.config_sha256(),
+        "dataset_sha256": dataset_sha256,
+        "state_dict": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "scheduler_state_dict": scheduler.state_dict(),
+        "epoch": int(epoch),
+        "best_epoch": int(best_epoch),
+        "best_val_loss": float(best_val_loss),
+        "normalizer_state": _export_normalizer_state(normalizer),
+        "normalizer_provenance": "train_split_only",
+        "torch_rng_state": torch.get_rng_state(),
+        "numpy_rng_state": rng.bit_generator.state,
+    }
+    torch.save(payload, ckpt_path)
+    return hashlib.sha256(ckpt_path.read_bytes()).hexdigest()
+
+
 def train_probe1_world_model(
     model_cfg: Probe1ModelConfig,
     train_cfg: Probe1TrainingConfig,
@@ -74,28 +159,52 @@ def train_probe1_world_model(
     *,
     output_dir: Path,
     resume_from: Optional[Path] = None,
+    exact_resume: bool = True,
 ) -> Dict[str, Any]:
-    """Train Probe1PyTorchWorldModel with train-only normalization, masked losses, and SHA-256 provenance."""
+    """Train Probe1PyTorchWorldModel with exact resume state, masked normalization, and SHA-256 provenance."""
     if torch is None:
         raise ImportError("PyTorch is required for train_probe1_world_model().")
-    _verify_disjoint_splits(train_ds, val_ds, None)
+    _verify_disjoint_splits(train_ds, val_ds)
 
     torch.manual_seed(train_cfg.seed)
     rng = np.random.default_rng(train_cfg.seed)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    normalizer = TrainOnlyNormalizer().fit(train_ds.inputs, train_ds.target_states)
-    model = Probe1PyTorchWorldModel.load_checkpoint(resume_from) if resume_from is not None else Probe1PyTorchWorldModel(model_cfg)
+    model = Probe1PyTorchWorldModel(model_cfg)
     optimizer = torch.optim.AdamW(model.parameters(), lr=train_cfg.lr, weight_decay=train_cfg.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, train_cfg.epochs))
 
+    start_epoch = 1
     best_val_loss = float("inf")
     best_epoch = 0
+    resume_mode = "fresh"
+
+    if resume_from is not None:
+        bundle = torch.load(resume_from, map_location="cpu", weights_only=False)
+        model.load_state_dict(bundle["state_dict"])
+        if exact_resume and "optimizer_state_dict" in bundle and "scheduler_state_dict" in bundle:
+            optimizer.load_state_dict(bundle["optimizer_state_dict"])
+            scheduler.load_state_dict(bundle["scheduler_state_dict"])
+            normalizer = _restore_normalizer_state(bundle["normalizer_state"])
+            start_epoch = int(bundle["epoch"]) + 1
+            best_epoch = int(bundle["best_epoch"])
+            best_val_loss = float(bundle["best_val_loss"])
+            if "torch_rng_state" in bundle:
+                torch.set_rng_state(bundle["torch_rng_state"])
+            if "numpy_rng_state" in bundle:
+                rng.bit_generator.state = bundle["numpy_rng_state"]
+            resume_mode = "exact_resume"
+        else:
+            normalizer = fit_masked_train_normalizer(train_ds)
+            resume_mode = "warm_start"
+    else:
+        normalizer = fit_masked_train_normalizer(train_ds)
+
     history: List[Dict[str, float]] = []
     best_ckpt = output_dir / "best.pt"
     last_ckpt = output_dir / "last.pt"
 
-    for epoch in range(1, train_cfg.epochs + 1):
+    for epoch in range(start_epoch, train_cfg.epochs + 1):
         model.train()
         tr_losses: List[float] = []
         for batch in _iter_batches(train_ds, normalizer, train_cfg.batch_size, True, rng):
@@ -138,17 +247,70 @@ def train_probe1_world_model(
         if va_mean < best_val_loss:
             best_val_loss = va_mean
             best_epoch = epoch
-            model.save_checkpoint(best_ckpt)
+            _save_resume_bundle(
+                best_ckpt,
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                normalizer=normalizer,
+                epoch=epoch,
+                best_epoch=best_epoch,
+                best_val_loss=best_val_loss,
+                rng=rng,
+                dataset_sha256=train_ds.dataset_sha256,
+            )
 
-    last_manifest = model.save_checkpoint(last_ckpt)
+        last_sha = _save_resume_bundle(
+            last_ckpt,
+            model=model,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            normalizer=normalizer,
+            epoch=epoch,
+            best_epoch=best_epoch,
+            best_val_loss=best_val_loss,
+            rng=rng,
+            dataset_sha256=train_ds.dataset_sha256,
+        )
+
+    if not best_ckpt.exists():
+        _save_resume_bundle(
+            best_ckpt,
+            model=model,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            normalizer=normalizer,
+            epoch=max(start_epoch - 1, train_cfg.epochs),
+            best_epoch=best_epoch,
+            best_val_loss=best_val_loss,
+            rng=rng,
+            dataset_sha256=train_ds.dataset_sha256,
+        )
+    if not last_ckpt.exists():
+        last_sha = _save_resume_bundle(
+            last_ckpt,
+            model=model,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            normalizer=normalizer,
+            epoch=max(start_epoch - 1, train_cfg.epochs),
+            best_epoch=best_epoch,
+            best_val_loss=best_val_loss,
+            rng=rng,
+            dataset_sha256=train_ds.dataset_sha256,
+        )
+
     best_sha = hashlib.sha256(best_ckpt.read_bytes()).hexdigest()
     manifest = {
+        "resume_mode": resume_mode,
         "model_config": model_cfg.to_dict(),
+        "config_sha256": model_cfg.config_sha256(),
+        "dataset_sha256": train_ds.dataset_sha256,
         "training_config": asdict(train_cfg),
         "best_epoch": best_epoch,
         "best_val_loss": best_val_loss,
         "best_checkpoint_sha256": best_sha,
-        "last_checkpoint_sha256": last_manifest["checkpoint_sha256"],
+        "last_checkpoint_sha256": last_sha,
         "history": history,
         "normalization_provenance": "train_split_only",
     }

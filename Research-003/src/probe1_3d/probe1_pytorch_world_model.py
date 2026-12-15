@@ -13,9 +13,15 @@ from pathlib import Path
 from typing import Any, Dict, Literal, Optional, Tuple
 
 import numpy as np
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+
+try:
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+except ImportError:  # pragma: no cover - lightweight CPU CI without torch installed
+    torch = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+    F = None  # type: ignore[assignment]
 
 from probe1_3d.world_model_interface import (
     WorldModelInput,
@@ -75,10 +81,15 @@ class Probe1ModelConfig:
         ).hexdigest()
 
 
-class Probe1PyTorchWorldModel(nn.Module, WorldModelProtocol):
+_MODEL_BASES: Tuple[Any, ...] = (nn.Module, WorldModelProtocol) if nn is not None else (WorldModelProtocol,)
+
+
+class Probe1PyTorchWorldModel(*_MODEL_BASES):  # type: ignore[misc]
     """Modular action-conditioned PyTorch world model with uncertainty, contact-mode, and failure heads."""
 
     def __init__(self, config: Probe1ModelConfig) -> None:
+        if torch is None or nn is None:
+            raise ImportError("PyTorch is required to instantiate Probe1PyTorchWorldModel.")
         super().__init__()
         torch.manual_seed(config.seed)
         self.config = config
@@ -199,8 +210,7 @@ class Probe1PyTorchWorldModel(nn.Module, WorldModelProtocol):
             "failure_bce": fail_loss,
         }
 
-    @torch.no_grad()
-    def predict(self, batch: WorldModelInput) -> WorldModelPrediction:
+    def _no_grad_predict(self, batch: WorldModelInput) -> WorldModelPrediction:
         self.eval()
         obs_t = torch.as_tensor(batch.obs_history, dtype=torch.float32)
         act_t = torch.as_tensor(batch.actions, dtype=torch.float32)
@@ -214,6 +224,12 @@ class Probe1PyTorchWorldModel(nn.Module, WorldModelProtocol):
             model_name=f"probe1_pytorch_{self.config.architecture}",
             availability={"states": "AVAILABLE", "forces": "UNAVAILABLE", "modes": "AVAILABLE"},
         )
+
+    def predict(self, batch: WorldModelInput) -> WorldModelPrediction:
+        if torch is None:
+            raise ImportError("PyTorch is required for Probe1PyTorchWorldModel.predict().")
+        with torch.no_grad():
+            return self._no_grad_predict(batch)
 
     def save_checkpoint(self, ckpt_path: Path, *, manifest_path: Optional[Path] = None) -> Dict[str, Any]:
         ckpt_path.parent.mkdir(parents=True, exist_ok=True)

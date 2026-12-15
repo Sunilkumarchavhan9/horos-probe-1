@@ -7,7 +7,11 @@ import sys
 
 import numpy as np
 import pytest
-import torch
+
+try:
+    import torch
+except ImportError:
+    torch = None  # type: ignore[assignment]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_3D = REPO_ROOT / "Research-003" / "src"
@@ -24,6 +28,7 @@ from probe1_3d.probe1_pytorch_world_model import (  # noqa: E402
 from probe1_3d.world_model_interface import WorldModelInput  # noqa: E402
 
 
+@pytest.mark.skipif(torch is None, reason="PyTorch not installed in lightweight CPU CI.")
 @pytest.mark.parametrize("arch", ["residual_mlp", "gru", "transformer"])
 def test_pytorch_world_model_forward_backward_and_reproducibility(arch: str):
     cfg = Probe1ModelConfig(
@@ -63,6 +68,7 @@ def test_pytorch_world_model_forward_backward_and_reproducibility(arch: str):
     assert all(p.grad is not None for p in m1.parameters() if p.requires_grad)
 
 
+@pytest.mark.skipif(torch is None, reason="PyTorch not installed in lightweight CPU CI.")
 def test_pytorch_world_model_checkpoint_save_load_and_protocol(tmp_path: Path):
     cfg = Probe1ModelConfig(architecture="gru", obs_dim=12, action_dim=4, state_dim=12, context_dim=0, history_len=4, horizon=3, hidden_dim=16, num_layers=1)
     model = Probe1PyTorchWorldModel(cfg)

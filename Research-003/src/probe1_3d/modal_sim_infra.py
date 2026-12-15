@@ -21,6 +21,7 @@ PINNED_ISAACSIM_VERSION = "5.1.0"
 PINNED_ISAACLAB_VERSION = "v2.3.2"
 PINNED_TORCH_VERSION = "2.7.0"
 PINNED_TORCHVISION_VERSION = "0.22.0"
+PINNED_TORCHAUDIO_VERSION = "2.7.0"
 PINNED_NUMPY_VERSION = "1.26.4"
 PINNED_H5PY_VERSION = "3.12.1"
 PINNED_PYTEST_VERSION = "8.3.4"
@@ -241,6 +242,7 @@ class ModalSimInfraConfig:
             "franka_commit": FRANKA_PINNED_COMMIT,
             "torch_version": PINNED_TORCH_VERSION,
             "torchvision_version": PINNED_TORCHVISION_VERSION,
+            "torchaudio_version": PINNED_TORCHAUDIO_VERSION,
             "numpy_version": PINNED_NUMPY_VERSION,
             "h5py_version": PINNED_H5PY_VERSION,
             "pytest_version": PINNED_PYTEST_VERSION,

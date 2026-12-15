@@ -8,11 +8,12 @@ Live Modal execution requires explicit human approval flags and NVIDIA EULA acce
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "Research-003" / "src"
@@ -47,17 +48,23 @@ except ImportError:  # pragma: no cover - CPU CI without modal installed
     modal = None
 
 
-if modal is not None:  # pragma: no cover - requires Modal runtime
-    app = modal.App(MODAL_APP_NAME)
+def _build_validated_image_build_args(gate: HumanApprovalGate) -> Dict[str, str]:
+    """Return EULA build_args only after validating image_build and EULA acceptance."""
+    gate.require_for_action("image_build")
+    gate.require_valid_eula_record()
+    return {"ACCEPT_EULA": "Y", "OMNI_KIT_ACCEPT_EULA": "YES"}
+
+
+def _create_modal_app_and_worker(
+    *,
+    eula_build_args: Optional[Dict[str, str]] = None,
+) -> Tuple[Any, Any]:  # pragma: no cover - requires Modal runtime
     sim_outputs_volume = modal.Volume.from_name(
         MODAL_SIM_OUTPUTS_VOLUME_NAME, create_if_missing=True
     )
     kit_cache_volume = modal.Volume.from_name(
         MODAL_KIT_CACHE_VOLUME_NAME, create_if_missing=True
     )
-    # The current Dockerfile uses a public Ubuntu base and public NVIDIA Python
-    # package index, so NGC credentials are not required for this image. Attach
-    # a named Modal Secret only when an operator explicitly enables an NGC flow.
     ngc_secret = (
         modal.Secret.from_name(
             MODAL_NGC_SECRET_NAME,
@@ -66,10 +73,13 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         if os.environ.get("HOROS_USE_NGC_RUNTIME_SECRET") == "1"
         else None
     )
+    dockerfile_str = str(REPO_ROOT / "Research-003" / "docker" / "Dockerfile.isaaclab23")
+    if eula_build_args and "build_args" in inspect.signature(modal.Image.from_dockerfile).parameters:
+        base_image = modal.Image.from_dockerfile(dockerfile_str, build_args=eula_build_args)
+    else:
+        base_image = modal.Image.from_dockerfile(dockerfile_str)
     sim_image = (
-        modal.Image.from_dockerfile(
-            str(REPO_ROOT / "Research-003" / "docker" / "Dockerfile.isaaclab23"),
-        )
+        base_image
         .env(
             {
                 "XDG_CACHE_HOME": f"{MODAL_KIT_CACHE_MOUNT}/xdg_cache",
@@ -82,19 +92,21 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
             ignore=["**/__pycache__", "**/*.pyc", ".pytest_cache"],
         )
     )
+    local_app = modal.App(MODAL_APP_NAME)
 
-    @app.function(
+    @local_app.function(
         image=sim_image,
         gpu=MODAL_GPU_TYPE,
         memory=MODAL_MEMORY_MIB,
         timeout=MODAL_TIMEOUT_SECONDS,
+        serialized=True,
         volumes={
             MODAL_SIM_OUTPUTS_MOUNT: sim_outputs_volume,
             MODAL_KIT_CACHE_MOUNT: kit_cache_volume,
         },
         secrets=[ngc_secret] if ngc_secret is not None else [],
     )
-    def run_probe1_smoke_test_remote(
+    def run_probe1_smoke_test_remote_fn(
         *,
         job_id: str,
         job_kind: str = "smoke_test",
@@ -111,6 +123,47 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         eula_version: str = "NVIDIA-Isaac-Sim-5.1.0-EULA",
         eula_source: str = "cli_explicit_flag",
     ) -> Dict[str, Any]:
+        return _execute_remote_worker(
+            job_id=job_id,
+            job_kind=job_kind,
+            isaaclab_repo=isaaclab_repo,
+            output_dir=output_dir,
+            max_duration_seconds=max_duration_seconds,
+            accept_nvidia_eula=accept_nvidia_eula,
+            approve_remote_image_build=approve_remote_image_build,
+            approve_gpu_provisioning=approve_gpu_provisioning,
+            approve_paid_job_execution=approve_paid_job_execution,
+            approve_remote_artifact_write=approve_remote_artifact_write,
+            approver_identity=approver_identity,
+            eula_accepted_at=eula_accepted_at,
+            eula_version=eula_version,
+            eula_source=eula_source,
+            sim_outputs_volume=sim_outputs_volume,
+            kit_cache_volume=kit_cache_volume,
+        )
+
+    return local_app, run_probe1_smoke_test_remote_fn
+
+
+def _execute_remote_worker(
+    *,
+    job_id: str,
+    job_kind: str,
+    isaaclab_repo: str,
+    output_dir: str,
+    max_duration_seconds: int,
+    accept_nvidia_eula: bool,
+    approve_remote_image_build: bool,
+    approve_gpu_provisioning: bool,
+    approve_paid_job_execution: bool,
+    approve_remote_artifact_write: bool,
+    approver_identity: str,
+    eula_accepted_at: str,
+    eula_version: str,
+    eula_source: str,
+    sim_outputs_volume: Any,
+    kit_cache_volume: Any,
+) -> Dict[str, Any]:
         """Execute Phase 0.3B/0.3F/0.3G qualification on Modal L40S only after explicit approval."""
         import subprocess
 
@@ -327,6 +380,10 @@ if modal is not None:  # pragma: no cover - requires Modal runtime
         )
 
 
+if modal is not None:  # pragma: no cover - requires Modal runtime
+    app, run_probe1_smoke_test_remote = _create_modal_app_and_worker(eula_build_args=None)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="HOROS PROBE-1 Modal Simulation CLI")
     parser.add_argument("--job-id", default="phase03b-smoke-dry-run")
@@ -415,12 +472,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         "phase043_pilot_collection",
     ):
         try:
-            gate.require_valid_eula_record()
+            eula_build_args = _build_validated_image_build_args(gate)
         except PermissionError as exc:
             print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, indent=2))
             return 1
-    with app.run():  # pragma: no cover - requires live Modal account
-        result = run_probe1_smoke_test_remote.remote(
+        if callable(globals().get("_create_modal_app_and_worker")) and modal is not None and not hasattr(app, "_is_test_mock"):
+            live_app, live_worker = _create_modal_app_and_worker(eula_build_args=eula_build_args)
+        else:
+            live_app, live_worker = app, run_probe1_smoke_test_remote
+    else:
+        live_app, live_worker = app, run_probe1_smoke_test_remote
+    with live_app.run():  # pragma: no cover - requires live Modal account
+        result = live_worker.remote(
             job_id=job_cfg.job_id,
             job_kind=job_cfg.job_kind,
             isaaclab_repo=job_cfg.isaaclab_repo,

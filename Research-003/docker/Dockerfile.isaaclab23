@@ -72,16 +72,19 @@ ENV LD_LIBRARY_PATH="/opt/python-${PYTHON_VERSION}/lib:${LD_LIBRARY_PATH}" \
 RUN python -m pip install "pip==24.3.1" "setuptools==75.6.0" "wheel==0.45.1"
 
 # Pinned PyTorch (CUDA 12.8) + Isaac Sim 5.1.0 + exact scientific dependencies
-RUN pip install "torch==2.7.0" "torchvision==0.22.0" --index-url https://download.pytorch.org/whl/cu128 && \
+RUN pip install "torch==2.7.0" "torchvision==0.22.0" "torchaudio==2.7.0" --index-url https://download.pytorch.org/whl/cu128 && \
     pip install "isaacsim[all,extscache]==5.1.0" --extra-index-url https://pypi.nvidia.com && \
     pip install "numpy==1.26.4" "h5py==3.12.1" "pytest==8.3.4"
 
 # Pinned Isaac Lab v2.3.2 (exact commit required by runtime_preflight.py)
+# EULA build args default to empty and are NEVER baked into runtime ENV.
 ARG ISAACLAB_COMMIT=37ddf626871758333d6ed89cf64ad702aef127d0
+ARG ACCEPT_EULA=""
+ARG OMNI_KIT_ACCEPT_EULA=""
 RUN git clone https://github.com/isaac-sim/IsaacLab.git "${ISAACLAB_PATH}" && \
     git -C "${ISAACLAB_PATH}" checkout "${ISAACLAB_COMMIT}" && \
     cd "${ISAACLAB_PATH}" && \
-    ./isaaclab.sh --install
+    ACCEPT_EULA="${ACCEPT_EULA}" OMNI_KIT_ACCEPT_EULA="${OMNI_KIT_ACCEPT_EULA}" ./isaaclab.sh --install
 
 # Pinned franka_ros URDF/mesh reference (exact commit required by sim_assets.py)
 ARG FRANKA_ROS_COMMIT=ddd2fffd9de44b02ad15b4bbb2bfa2cec4d60d98

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -147,7 +148,7 @@ def test_import_and_dry_run_have_zero_modal_side_effects_and_verify_call_order(
 ) -> None:
     import importlib.util
 
-    events: list[tuple[str, object]] = []
+    events: list[tuple[str, Any]] = []
 
     class _MockImageObj:
         def env(self, _d: dict[str, str]) -> "_MockImageObj":
@@ -256,7 +257,7 @@ def test_import_and_dry_run_have_zero_modal_side_effects_and_verify_call_order(
 def test_worker_image_sets_pythonpath_and_fails_closed_without_build_args(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured: dict[str, object] = {}
+    captured: dict[str, Any] = {}
 
     class _MockImageObj:
         def env(self, d: dict[str, str]) -> "_MockImageObj":

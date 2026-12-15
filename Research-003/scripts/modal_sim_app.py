@@ -216,6 +216,8 @@ def _execute_remote_worker(
             cmd = [
                 sys.executable,
                 "Research-003/scripts/run_phase03g_qualification.py",
+                "--job-id",
+                job_id,
                 "--isaaclab-repo",
                 isaaclab_repo,
                 "--output-dir",
@@ -372,6 +374,17 @@ def _execute_remote_worker(
             )
         except Exception:
             pass
+        if (
+            job_kind == "phase03g_qualification"
+            and persistence is not None
+            and report_payload.get("job_id") != job_id
+        ):
+            persistence["verification_status"] = "FAIL"
+            persistence["persisted"] = False
+            persistence["reason"] = (
+                f"Stale or mismatched report job_id {report_payload.get('job_id')!r} != expected {job_id!r}."
+            )
+            returncode = 1
         report_checks = report_payload.get("checks", {})
         headless_rgbd_verified = (
             report_payload.get("status") == "SMOKE_TEST_PASSED"

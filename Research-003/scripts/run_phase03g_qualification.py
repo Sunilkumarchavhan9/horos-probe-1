@@ -12,8 +12,10 @@ Phase 0.3F or fabricates hardware/simulator evidence.
 from __future__ import annotations
 
 import argparse
+import ctypes.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from dataclasses import asdict
@@ -80,19 +82,73 @@ def _query_nvidia_smi() -> Dict[str, Optional[str]]:
         return {"gpu_name": None, "driver_version": None}
 
 
-def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim 5.1.0
-    """Execute live Isaac Sim 5.1.0 / Isaac Lab v2.3.2 50-step qualification and return observations."""
+def _archive_existing_report(output_dir: Path, report_path: Path, manifest_path: Path) -> Optional[str]:
+    """Preserve any prior qualification report/manifest in archive/ so stale files are never reused."""
+    if not report_path.exists() and not manifest_path.exists():
+        return None
+    archive_dir = output_dir / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    prev_job_id = "prior"
+    if report_path.exists():
+        try:
+            prev = json.loads(report_path.read_text(encoding="utf-8"))
+            if isinstance(prev, dict) and prev.get("job_id"):
+                prev_job_id = str(prev["job_id"]).replace("/", "_")
+        except Exception:
+            pass
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    if report_path.exists():
+        shutil.move(str(report_path), str(archive_dir / f"{prev_job_id}_{stamp}_{report_path.name}"))
+    if manifest_path.exists():
+        shutil.move(str(manifest_path), str(archive_dir / f"{prev_job_id}_{stamp}_{manifest_path.name}"))
+    return str(archive_dir)
+
+
+def _probe_container_graphics_environment(expected_gpu_name: Optional[str]) -> Dict[str, Any]:
+    """Inspect Vulkan ICD manifests, NVIDIA device nodes, libXt availability, and vulkaninfo."""
+    icd_dirs = (Path("/etc/vulkan/icd.d"), Path("/usr/share/vulkan/icd.d"))
+    icd_files = [str(p) for d in icd_dirs if d.is_dir() for p in sorted(d.glob("*.json"))]
+    nvidia_devs = sorted(str(p) for p in Path("/dev").glob("nvidia*")) if Path("/dev").is_dir() else []
+    libxt_path = ctypes.util.find_library("Xt") or next(
+        (p for p in ("/lib/x86_64-linux-gnu/libXt.so.6", "/usr/lib/x86_64-linux-gnu/libXt.so.6") if Path(p).exists()),
+        None,
+    )
+    vulkan_probe = probe_vulkan_and_rtx_runtime(
+        expected_gpu_name=expected_gpu_name,
+        rtx_rendering_verified=None,
+        evidence_location="pre_applauncher_probe",
+    )
+    return {
+        "vulkan_icd_files": icd_files,
+        "nvidia_device_nodes": nvidia_devs,
+        "libxt_available": libxt_path is not None,
+        "libxt_path": libxt_path,
+        "vulkan_probe_status": vulkan_probe.status,
+        "vulkan_probe_metadata": vulkan_probe.runtime_metadata,
+        "vulkan_probe_failure": vulkan_probe.failure_reason,
+    }
+
+
+def _launch_isaaclab_app() -> Any:  # pragma: no cover - requires live Isaac Sim 5.1.0
     from isaaclab.app import AppLauncher  # type: ignore
 
-    app_launcher = AppLauncher(headless=True, enable_cameras=True)
-    simulation_app = app_launcher.app
+    kit_args = "--/rtx/verifyDriverVersion/enabled=false"
+    try:
+        app_launcher = AppLauncher(headless=True, enable_cameras=True, kit_args=kit_args)
+    except TypeError:
+        app_launcher = AppLauncher(headless=True, enable_cameras=True)
+    return app_launcher.app
 
+
+def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim 5.1.0
+    """Execute live Isaac Sim 5.1.0 / Isaac Lab v2.3.2 50-step qualification and return observations."""
     smi = _query_nvidia_smi()
+    graphics_env = _probe_container_graphics_environment(smi["gpu_name"])
     obs: Dict[str, Any] = {
         "gpu_name": smi["gpu_name"],
         "driver_version": smi["driver_version"],
         "cuda_available": None,
-        "vulkan_initialized": None,
+        "vulkan_initialized": bool(graphics_env["vulkan_probe_metadata"].get("vulkan_initialized")),
         "rtx_rendering_verified": None,
         "isaacsim_version": None,
         "isaaclab_version": None,
@@ -101,11 +157,15 @@ def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: n
         "gravity_drop_m": None,
         "contact_force_finite": None,
         "rgbd_frames_valid": None,
-        "measurements": {},
+        "failure_reason": None,
+        "shutdown_error": None,
+        "measurements": {"container_graphics_env": graphics_env},
     }
 
+    simulation_app: Any = None
     try:
-        import numpy as np  # type: ignore
+        simulation_app = _launch_isaaclab_app()
+
         import torch  # type: ignore
         import isaacsim  # type: ignore
         import isaaclab  # type: ignore
@@ -186,21 +246,38 @@ def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: n
             evidence_location=str(output_dir / "phase03g_qualification_report.json"),
         )
         obs["vulkan_initialized"] = bool(vulkan_res.runtime_metadata.get("vulkan_initialized"))
-        obs["measurements"] = {
-            "franka": franka_res.runtime_metadata,
-            "physics": phys_res.runtime_metadata,
-            "contact_and_wrench": cw,
-            "wrist_rgbd": w_cam,
-            "workspace_rgbd": ws_cam,
-            "vulkan": vulkan_res.runtime_metadata,
-        }
+        obs["measurements"].update(
+            {
+                "franka": franka_res.runtime_metadata,
+                "physics": phys_res.runtime_metadata,
+                "contact_and_wrench": cw,
+                "wrist_rgbd": w_cam,
+                "workspace_rgbd": ws_cam,
+                "vulkan": vulkan_res.runtime_metadata,
+            }
+        )
+    except (Exception, SystemExit) as exc:
+        obs["failure_reason"] = f"{type(exc).__name__}: {exc}"
+        if obs["rtx_rendering_verified"] is None:
+            obs["rtx_rendering_verified"] = False
+        if obs["physics_stepped"] is None:
+            obs["physics_stepped"] = False
+        if obs["franka_initialized"] is None:
+            obs["franka_initialized"] = False
+        if obs["rgbd_frames_valid"] is None:
+            obs["rgbd_frames_valid"] = False
     finally:
-        simulation_app.close()
+        if simulation_app is not None:
+            try:
+                simulation_app.close()
+            except (Exception, SystemExit) as close_exc:
+                obs["shutdown_error"] = f"{type(close_exc).__name__}: {close_exc}"
     return obs
 
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="HOROS PROBE-1 Phase 0.3G Qualification")
+    parser.add_argument("--job-id", default="phase03g-local")
     parser.add_argument("--isaaclab-repo", type=Path, default=Path("/opt/IsaacLab"))
     parser.add_argument(
         "--output-dir",
@@ -242,6 +319,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     report_path = args.output_dir / "phase03g_qualification_report.json"
     manifest_path = args.output_dir / "phase03g_qualification_report.manifest.json"
+    _archive_existing_report(args.output_dir, report_path, manifest_path)
 
     preflight = evaluate_runtime_compatibility(isaaclab_repo_path=args.isaaclab_repo)
     approval_error: Optional[str] = None
@@ -274,6 +352,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         payload = redact_secrets(
             {
                 "phase": "0.3G",
+                "job_id": args.job_id,
                 "overall_status": overall,
                 "reason": approval_error or f"Host failed runtime_preflight: {preflight.get('blocking_reasons', [])}",
                 "task_trajectories_recorded": 0,
@@ -308,11 +387,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         evidence_location=str(report_path),
     )
     runtime_checks = {k: v for k, v in checks.items() if k != "11_artifact_persistence_and_integrity"}
-    runtime_status = _aggregate_eleven_checks(runtime_checks)
+    runtime_status = "FAIL" if obs.get("failure_reason") else _aggregate_eleven_checks(runtime_checks)
     final_payload = redact_secrets(
         {
             "phase": "0.3G",
+            "job_id": args.job_id,
             "overall_status": runtime_status,
+            "reason": obs.get("failure_reason"),
+            "shutdown_error": obs.get("shutdown_error"),
             "task_trajectories_recorded": 0,
             "generated_at_utc": datetime.now(timezone.utc).isoformat(),
             "eula_acceptance": asdict(validated_eula),
@@ -331,7 +413,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     report_path.write_text(json.dumps(final_payload, indent=2), encoding="utf-8")
     write_detached_sha256_manifest(report_path, manifest_path)
     art_check = verify_report_against_detached_manifest(report_path, manifest_path)
-    overall = runtime_status if art_check.status == "PASS" else "FAIL"
+    overall = runtime_status if (art_check.status == "PASS" and not obs.get("failure_reason")) else "FAIL"
     print(
         json.dumps(
             {

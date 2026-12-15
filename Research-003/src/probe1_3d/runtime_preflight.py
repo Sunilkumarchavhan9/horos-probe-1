@@ -28,7 +28,9 @@ RECOMMENDED_GPU_VRAM_MIB = 24576
 MIN_SYSTEM_RAM_GIB = 32.0
 MIN_DISK_FREE_GIB = 50.0
 PINNED_ISAACSIM_VERSION = "5.1.0"
+VALID_ISAACSIM_VERSIONS = ("5.1.0", "5.1.0.0")
 PINNED_ISAACLAB_PREFIX = "2.3."
+PINNED_ISAACLAB_INTERNAL_VERSION = "0.54.2"
 PINNED_ISAACLAB_COMMIT = "37ddf626871758333d6ed89cf64ad702aef127d0"
 
 # Explicitly excluded datacenter GPUs lacking RT cores required by Isaac Sim 5.1.0
@@ -269,21 +271,31 @@ def evaluate_runtime_compatibility(
     if snap.disk_free_gib < MIN_DISK_FREE_GIB:
         blockers.append(f"Free disk {snap.disk_free_gib} GiB < minimum {MIN_DISK_FREE_GIB} GiB.")
 
-    if snap.isaacsim_version != PINNED_ISAACSIM_VERSION:
+    if snap.isaacsim_version not in VALID_ISAACSIM_VERSIONS:
         blockers.append(
-            f"isaacsim version {snap.isaacsim_version!r} != pinned {PINNED_ISAACSIM_VERSION!r}."
+            f"isaacsim version {snap.isaacsim_version!r} not in pinned {VALID_ISAACSIM_VERSIONS!r}."
         )
 
-    if (
-        snap.isaaclab_version is None
-        or snap.isaaclab_version in ("installed", "unknown")
-        or not str(snap.isaaclab_version).startswith(PINNED_ISAACLAB_PREFIX)
-    ):
+    commit_matches = snap.isaaclab_git_commit == PINNED_ISAACLAB_COMMIT
+    if snap.isaaclab_version is None or snap.isaaclab_version in ("installed", "unknown"):
         blockers.append(
             f"isaaclab version {snap.isaaclab_version!r} does not match pinned {PINNED_ISAACLAB_PREFIX}x."
         )
+    elif str(snap.isaaclab_version).startswith(PINNED_ISAACLAB_PREFIX):
+        pass
+    elif snap.isaaclab_version == PINNED_ISAACLAB_INTERNAL_VERSION:
+        if not commit_matches:
+            blockers.append(
+                f"isaaclab version {snap.isaaclab_version!r} is only accepted with pinned "
+                f"isaaclab_git_commit {PINNED_ISAACLAB_COMMIT!r}."
+            )
+    else:
+        blockers.append(
+            f"isaaclab version {snap.isaaclab_version!r} does not match pinned {PINNED_ISAACLAB_PREFIX}x "
+            f"(or {PINNED_ISAACLAB_INTERNAL_VERSION!r} with pinned commit)."
+        )
 
-    if snap.isaaclab_git_commit != PINNED_ISAACLAB_COMMIT:
+    if not commit_matches:
         blockers.append(
             f"isaaclab_git_commit {snap.isaaclab_git_commit!r} (at {snap.isaaclab_repo_path!r}) "
             f"!= pinned {PINNED_ISAACLAB_COMMIT!r}."

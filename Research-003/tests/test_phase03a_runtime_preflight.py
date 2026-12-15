@@ -89,12 +89,38 @@ def test_runtime_preflight_rejects_non_rt_and_unknown_gpus(gpu_name, vram_mib, e
 
 
 @pytest.mark.parametrize(
+    "isaacsim_version,isaaclab_version",
+    [
+        ("5.1.0", "2.3.2"),
+        ("5.1.0.0", "2.3.2"),
+        ("5.1.0", "0.54.2"),
+        ("5.1.0.0", "0.54.2"),
+    ],
+)
+def test_runtime_preflight_accepts_pinned_isaac_version_formats(isaacsim_version, isaaclab_version):
+    snap = replace(
+        _valid_ubuntu_24gb_snapshot(),
+        isaacsim_version=isaacsim_version,
+        isaaclab_version=isaaclab_version,
+    )
+    res = evaluate_runtime_compatibility(snap)
+    assert res["compatible"] is True
+    assert res["status"] == "READY_FOR_SMOKE_TEST"
+    assert res["blocking_reasons"] == []
+
+
+@pytest.mark.parametrize(
     "field,val,expected_substr",
     [
         ("isaacsim_version", "5.0.0", "isaacsim version"),
+        ("isaacsim_version", "5.2.0", "isaacsim version"),
         ("isaacsim_version", "installed", "isaacsim version"),
+        ("isaacsim_version", None, "isaacsim version"),
+        ("isaacsim_version", "unknown", "isaacsim version"),
         ("isaaclab_version", "2.2.0", "isaaclab version"),
         ("isaaclab_version", "installed", "isaaclab version"),
+        ("isaaclab_version", None, "isaaclab version"),
+        ("isaaclab_version", "unknown", "isaaclab version"),
         ("isaaclab_git_commit", "0" * 40, "isaaclab_git_commit"),
         ("isaaclab_git_commit", None, "isaaclab_git_commit"),
         ("system_ram_gib", None, "System RAM"),
@@ -115,6 +141,27 @@ def test_runtime_preflight_fail_closed_negative_cases(field, val, expected_subst
     assert res["compatible"] is False
     assert res["status"] == "BLOCKED"
     assert any(expected_substr in msg for msg in res["blocking_reasons"])
+
+
+@pytest.mark.parametrize(
+    "bad_commit",
+    [
+        "0" * 40,
+        None,
+    ],
+)
+def test_runtime_preflight_rejects_isaaclab_internal_version_without_pinned_commit(bad_commit):
+    snap = replace(
+        _valid_ubuntu_24gb_snapshot(),
+        isaacsim_version="5.1.0.0",
+        isaaclab_version="0.54.2",
+        isaaclab_git_commit=bad_commit,
+    )
+    res = evaluate_runtime_compatibility(snap)
+    assert res["compatible"] is False
+    assert res["status"] == "BLOCKED"
+    assert any("isaaclab version" in msg for msg in res["blocking_reasons"])
+    assert any("isaaclab_git_commit" in msg for msg in res["blocking_reasons"])
 
 
 def test_actual_isaaclab_git_checkout_verification(tmp_path: Path, monkeypatch):

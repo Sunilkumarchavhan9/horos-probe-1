@@ -251,3 +251,72 @@ def test_import_and_dry_run_have_zero_modal_side_effects_and_verify_call_order(
     ]
     img_call = next(e for e in events if e[0] == "Image.from_dockerfile")
     assert img_call[1]["build_args"] == {"ACCEPT_EULA": "Y", "OMNI_KIT_ACCEPT_EULA": "YES"}
+
+
+def test_worker_image_sets_pythonpath_and_fails_closed_without_build_args(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class _MockImageObj:
+        def env(self, d: dict[str, str]) -> "_MockImageObj":
+            captured["env"] = dict(d)
+            return self
+
+        def add_local_dir(self, local_dir: str, remote_path: str = "", **_kw: object) -> "_MockImageObj":
+            captured["add_local_dir"] = {"local_dir": local_dir, "remote_path": remote_path}
+            return self
+
+    class _ImageWithBuildArgs:
+        @classmethod
+        def from_dockerfile(cls, path: str, build_args: dict[str, str] | None = None) -> _MockImageObj:
+            return _MockImageObj()
+
+    class _MockApp:
+        def __init__(self, _name: str) -> None:
+            pass
+
+        def function(self, **_kw: object):
+            return lambda fn: fn
+
+    fake_modal = type(
+        "FakeModal",
+        (),
+        {
+            "Image": _ImageWithBuildArgs,
+            "Volume": type("V", (), {"from_name": staticmethod(lambda *a, **k: object())}),
+            "App": _MockApp,
+        },
+    )()
+    monkeypatch.setattr(modal_sim_app, "modal", fake_modal)
+
+    modal_sim_app._create_modal_app_and_worker(
+        eula_build_args={"ACCEPT_EULA": "Y", "OMNI_KIT_ACCEPT_EULA": "YES"}
+    )
+    assert captured["env"] == {
+        "PYTHONPATH": "/workspace/horos-probe-1/Research-003/src",
+        "XDG_CACHE_HOME": "/vol/kit_cache/xdg_cache",
+        "OMNI_CACHE_DIR": "/vol/kit_cache/omni_cache",
+    }
+    assert captured["add_local_dir"]["remote_path"] == "/workspace/horos-probe-1/Research-003"
+
+    # Fail closed if modal.Image.from_dockerfile lacks build_args when eula_build_args is required
+    class _ImageNoBuildArgs:
+        @classmethod
+        def from_dockerfile(cls, path: str) -> _MockImageObj:
+            return _MockImageObj()
+
+    fake_modal_old = type(
+        "FakeModalOld",
+        (),
+        {
+            "Image": _ImageNoBuildArgs,
+            "Volume": type("V", (), {"from_name": staticmethod(lambda *a, **k: object())}),
+            "App": _MockApp,
+        },
+    )()
+    monkeypatch.setattr(modal_sim_app, "modal", fake_modal_old)
+    with pytest.raises(RuntimeError, match="lacks build_args support"):
+        modal_sim_app._create_modal_app_and_worker(
+            eula_build_args={"ACCEPT_EULA": "Y", "OMNI_KIT_ACCEPT_EULA": "YES"}
+        )

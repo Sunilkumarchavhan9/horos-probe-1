@@ -74,7 +74,15 @@ def _create_modal_app_and_worker(
         else None
     )
     dockerfile_str = str(REPO_ROOT / "Research-003" / "docker" / "Dockerfile.isaaclab23")
-    if eula_build_args and "build_args" in inspect.signature(modal.Image.from_dockerfile).parameters:
+    if eula_build_args:
+        sig_params = inspect.signature(modal.Image.from_dockerfile).parameters
+        supports_build_args = "build_args" in sig_params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+        )
+        if not supports_build_args:
+            raise RuntimeError(
+                "Modal SDK modal.Image.from_dockerfile lacks build_args support required for gated EULA acceptance."
+            )
         base_image = modal.Image.from_dockerfile(dockerfile_str, build_args=eula_build_args)
     else:
         base_image = modal.Image.from_dockerfile(dockerfile_str)
@@ -82,6 +90,7 @@ def _create_modal_app_and_worker(
         base_image
         .env(
             {
+                "PYTHONPATH": "/workspace/horos-probe-1/Research-003/src",
                 "XDG_CACHE_HOME": f"{MODAL_KIT_CACHE_MOUNT}/xdg_cache",
                 "OMNI_CACHE_DIR": f"{MODAL_KIT_CACHE_MOUNT}/omni_cache",
             }

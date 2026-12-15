@@ -320,3 +320,54 @@ def test_worker_image_sets_pythonpath_and_fails_closed_without_build_args(
         modal_sim_app._create_modal_app_and_worker(
             eula_build_args={"ACCEPT_EULA": "Y", "OMNI_KIT_ACCEPT_EULA": "YES"}
         )
+
+
+def test_worker_is_module_global_registered_with_serialized_false_and_volumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Worker must be a module-global function (not nested closure)
+    assert hasattr(modal_sim_app, "run_probe1_smoke_test_remote_fn")
+    assert modal_sim_app.run_probe1_smoke_test_remote_fn.__qualname__ == "run_probe1_smoke_test_remote_fn"
+
+    fn_kwargs: dict[str, object] = {}
+
+    class _MockImageObj:
+        def env(self, _d: dict[str, str]) -> "_MockImageObj":
+            return self
+
+        def add_local_dir(self, *_a: object, **_kw: object) -> "_MockImageObj":
+            return self
+
+    class _MockImage:
+        @classmethod
+        def from_dockerfile(cls, _path: str, build_args: dict[str, str] | None = None) -> _MockImageObj:
+            return _MockImageObj()
+
+    class _MockApp:
+        def __init__(self, _name: str) -> None:
+            pass
+
+        def function(self, **kw: object):
+            fn_kwargs.update(kw)
+            return lambda fn: fn
+
+    fake_modal = type(
+        "FakeModal",
+        (),
+        {
+            "Image": _MockImage,
+            "Volume": type("V", (), {"from_name": staticmethod(lambda name, **_k: f"vol:{name}")}),
+            "App": _MockApp,
+        },
+    )()
+    monkeypatch.setattr(modal_sim_app, "modal", fake_modal)
+
+    _app, registered = modal_sim_app._create_modal_app_and_worker(
+        eula_build_args={"ACCEPT_EULA": "Y", "OMNI_KIT_ACCEPT_EULA": "YES"}
+    )
+    assert registered is modal_sim_app.run_probe1_smoke_test_remote_fn
+    assert fn_kwargs["serialized"] is False
+    assert fn_kwargs["volumes"] == {
+        "/vol/sim_outputs": "vol:horos-probe1-sim-outputs",
+        "/vol/kit_cache": "vol:horos-probe1-kit-cache",
+    }

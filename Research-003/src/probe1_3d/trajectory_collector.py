@@ -53,10 +53,20 @@ def build_physical_variation_matrix(
     *,
     mode: str = "pilot",
     base_seed: int = 3402026,
+    seeds_per_config: Optional[int] = None,
 ) -> List[EpisodeCollectionSpec]:
-    """Build controlled variation matrix over mass, friction, alignment, geometry, and actions."""
+    """Build controlled variation matrix over mass, friction, alignment, geometry, and actions.
+
+    - `pilot`: 12 physical configs x 1 seed (default) = 12 episodes.
+    - `full`: 60 physical configs x 3..5 seeds (default 3) = 180..300 episodes,
+      with action_scale_m_rad decorrelated from expected_regime.
+    """
     if mode not in ("pilot", "full"):
         raise ValueError(f"Unsupported variation matrix mode: {mode!r}")
+
+    n_seeds = 1 if seeds_per_config is None else int(seeds_per_config)
+    if n_seeds <= 0:
+        raise ValueError(f"seeds_per_config must be positive, got {n_seeds}.")
 
     masses = (0.250, 0.350, 0.500) if mode == "pilot" else (0.200, 0.300, 0.350, 0.450, 0.600)
     frictions = ((0.30, 0.25), (0.50, 0.45)) if mode == "pilot" else ((0.25, 0.20), (0.50, 0.45), (0.75, 0.65))
@@ -69,9 +79,11 @@ def build_physical_variation_matrix(
         ((0.005, 0.0), "misaligned_contact_failure"),
         ((-0.004, 0.004), "misaligned_contact_failure"),
     )
+    action_scales = (0.010, 0.015, 0.020, 0.025)
 
     specs: List[EpisodeCollectionSpec] = []
-    idx = 0
+    cfg_idx = 0
+    ep_idx = 0
     for mass in masses:
         for s_mu, d_mu in frictions:
             for align, regime in alignments:
@@ -84,17 +96,19 @@ def build_physical_variation_matrix(
                     hole_radius_m=0.01045,
                     initial_alignment_offset_m=align,
                 )
-                specs.append(
-                    EpisodeCollectionSpec(
-                        episode_id=f"ep_{mode}_{idx:04d}",
-                        trajectory_id=f"traj_{mode}_{idx:04d}",
-                        random_seed=base_seed + idx,
-                        physical_context=ctx,
-                        action_scale_m_rad=0.015 if regime == "nominal" else 0.025,
-                        expected_regime=regime,
+                for s_idx in range(n_seeds):
+                    specs.append(
+                        EpisodeCollectionSpec(
+                            episode_id=f"ep_{mode}_{ep_idx:04d}",
+                            trajectory_id=f"traj_{mode}_{ep_idx:04d}",
+                            random_seed=base_seed + ep_idx,
+                            physical_context=ctx,
+                            action_scale_m_rad=action_scales[(cfg_idx + s_idx) % len(action_scales)],
+                            expected_regime=regime,
+                        )
                     )
-                )
-                idx += 1
+                    ep_idx += 1
+                cfg_idx += 1
     return specs
 
 
@@ -268,9 +282,9 @@ def extract_live_physx_effective_config(
     if stage is None:
         raise RuntimeError("Live USD stage is unavailable for material/geometry verification.")
     try:
-        from pxr import UsdGeom, UsdPhysics  # type: ignore
+        from pxr import Usd, UsdGeom, UsdPhysics, UsdShade  # type: ignore
     except ImportError as exc:
-        raise RuntimeError("pxr.UsdPhysics / UsdGeom unavailable for live parameter inspection.") from exc
+        raise RuntimeError("pxr.UsdPhysics / UsdGeom / UsdShade unavailable for live parameter inspection.") from exc
 
     peg_prim = stage.GetPrimAtPath(peg_prim_path)
     if not peg_prim or not peg_prim.IsValid():
@@ -281,24 +295,53 @@ def extract_live_physx_effective_config(
     if eff_radius is None or eff_length is None:
         raise RuntimeError("Live USD peg Cylinder radius/height attributes are missing.")
 
-    # Inspect material bound to peg prim (or child material prim)
-    mat_api = UsdPhysics.MaterialAPI.Get(stage, peg_prim.GetPath())
+    # Resolve bound physics material via UsdShade.MaterialBindingAPI (Isaac Lab RigidBodyMaterialCfg)
+    binding_api = UsdShade.MaterialBindingAPI(peg_prim)
+    bound_mat = binding_api.GetDirectBinding("physics").GetMaterial()
+    if not bound_mat or not bound_mat.GetPrim().IsValid():
+        bound_mat = binding_api.GetDirectBinding().GetMaterial()
+    if not bound_mat or not bound_mat.GetPrim().IsValid():
+        raise RuntimeError(f"Live UsdShade.MaterialBindingAPI physics material not bound on {peg_prim_path!r}.")
+
+    mat_api = UsdPhysics.MaterialAPI(bound_mat.GetPrim())
     static_mu = mat_api.GetStaticFrictionAttr().Get() if mat_api else None
     dynamic_mu = mat_api.GetDynamicFrictionAttr().Get() if mat_api else None
     if static_mu is None or dynamic_mu is None:
-        raise RuntimeError("Live UsdPhysics.MaterialAPI static/dynamic friction unavailable on peg prim.")
+        raise RuntimeError("Live UsdPhysics.MaterialAPI static/dynamic friction unavailable on bound material prim.")
 
-    # Inspect hole aperture from pos_x / neg_x wall prims
+    # Inspect hole aperture from pos_x / neg_x wall prims using world transforms & xformOp:scale
     wall_px = stage.GetPrimAtPath(f"{hole_prim_prefix}/wall_pos_x")
     wall_nx = stage.GetPrimAtPath(f"{hole_prim_prefix}/wall_neg_x")
     if not wall_px or not wall_px.IsValid() or not wall_nx or not wall_nx.IsValid():
         raise RuntimeError("Live USD hole wall prims unavailable for aperture verification.")
-    cube_px = UsdGeom.Cube(wall_px)
-    size_px = cube_px.GetSizeAttr().Get()
-    tx_px = UsdGeom.Xformable(wall_px).GetLocalTransformation().ExtractTranslation()[0]
-    tx_nx = UsdGeom.Xformable(wall_nx).GetLocalTransformation().ExtractTranslation()[0]
-    # Center-to-center distance minus wall thickness gives inner aperture width (2 * hole_radius)
-    eff_hole_radius = 0.5 * (abs(float(tx_px) - float(tx_nx)) - float(size_px or 0.0))
+
+    def _wall_world_x_and_width(prim: Any) -> Tuple[float, float]:
+        cube = UsdGeom.Cube(prim)
+        base_size = cube.GetSizeAttr().Get()
+        if base_size is None or not np.isfinite(float(base_size)) or float(base_size) <= 0.0:
+            raise RuntimeError("Live USD wall Cube size attribute is missing or non-positive.")
+        xf = UsdGeom.Xformable(prim)
+        if hasattr(xf, "ComputeLocalToWorldTransform"):
+            mat = xf.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        else:
+            mat = xf.GetLocalTransformation()
+        tx = float(mat.ExtractTranslation()[0])
+        scale_attr = prim.GetAttribute("xformOp:scale") if hasattr(prim, "GetAttribute") else None
+        scale_val = scale_attr.Get() if scale_attr else None
+        if scale_val is not None:
+            sx = float(scale_val[0])
+        else:
+            # Fallback: extract X-axis scale from transform matrix column/row
+            sx = float(np.linalg.norm(np.asarray(mat.ExtractRotationMatrix(), dtype=np.float64)[:, 0]))
+        if not np.isfinite(sx) or sx <= 0.0:
+            raise RuntimeError("Live USD wall xformOp:scale is missing or non-positive.")
+        return tx, float(base_size) * sx
+
+    tx_px, width_px = _wall_world_x_and_width(wall_px)
+    tx_nx, width_nx = _wall_world_x_and_width(wall_nx)
+    eff_hole_radius = 0.5 * (abs(tx_px - tx_nx) - 0.5 * (width_px + width_nx))
+    if not np.isfinite(eff_hole_radius) or eff_hole_radius <= 0.0:
+        raise RuntimeError(f"Computed invalid live hole_radius_m={eff_hole_radius!r} from wall transforms.")
 
     return {
         "object_mass_kg": eff_mass,
@@ -327,6 +370,45 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
         self._last_scene_hash: Optional[str] = None
         self.app_init_count: int = 0
         self.app_close_count: int = 0
+        self.stage_clear_count: int = 0
+        self.scene_build_count: int = 0
+
+    def _ensure_scene_for_config(
+        self,
+        *,
+        scene_spec: Any,
+        scene_hash: str,
+        SimulationCfg: Any,
+        SimulationContext: Any,
+        InteractiveScene: Any,
+        omni_usd: Any,
+        attach_peg_fn: Any,
+        build_scene_cfg_fn: Any,
+    ) -> Tuple[Any, Any]:
+        """Ensure clean USD stage + SimulationContext singleton when scene_hash changes."""
+        if self._sim is not None and self._last_scene_hash != scene_hash:
+            if hasattr(self._sim, "stop"):
+                self._sim.stop()
+            if hasattr(SimulationContext, "clear_instance"):
+                SimulationContext.clear_instance()
+            omni_usd.get_context().new_stage()
+            self._sim = None
+            self._scene = None
+            self.stage_clear_count += 1
+
+        if self._sim is None or self._scene is None:
+            self._sim = SimulationContext(SimulationCfg(dt=scene_spec.physics_dt, device="cuda:0"))
+            self._scene = InteractiveScene(build_scene_cfg_fn(scene_spec, num_envs=1))
+            stage = omni_usd.get_context().get_stage()
+            attach_peg_fn(
+                stage,
+                robot_prim_path=scene_spec.robot_prim_path,
+                peg_prim_path=scene_spec.peg.prim_path,
+                attachment=scene_spec.peg_attachment,
+            )
+            self._last_scene_hash = scene_hash
+            self.scene_build_count += 1
+        return self._sim, self._scene
 
     def start(self) -> None:
         if self._simulation_app is not None:
@@ -379,20 +461,16 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
         torch.manual_seed(ep_spec.random_seed)
 
         scene_hash = ep_spec.environment_config_hash()
-        if self._sim is None or self._scene is None or self._last_scene_hash != scene_hash:
-            self._sim = SimulationContext(SimulationCfg(dt=scene_spec.physics_dt, device="cuda:0"))
-            self._scene = InteractiveScene(build_isaac_lab_interactive_scene_cfg(scene_spec, num_envs=1))
-            stage = omni.usd.get_context().get_stage()
-            attach_peg_to_hand_usd(
-                stage,
-                robot_prim_path=scene_spec.robot_prim_path,
-                peg_prim_path=scene_spec.peg.prim_path,
-                attachment=scene_spec.peg_attachment,
-            )
-            self._last_scene_hash = scene_hash
-
-        sim = self._sim
-        scene = self._scene
+        sim, scene = self._ensure_scene_for_config(
+            scene_spec=scene_spec,
+            scene_hash=scene_hash,
+            SimulationCfg=SimulationCfg,
+            SimulationContext=SimulationContext,
+            InteractiveScene=InteractiveScene,
+            omni_usd=omni.usd,
+            attach_peg_fn=attach_peg_to_hand_usd,
+            build_scene_cfg_fn=build_isaac_lab_interactive_scene_cfg,
+        )
         sim.reset()
 
         franka = scene["robot"]

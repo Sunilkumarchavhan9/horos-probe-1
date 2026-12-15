@@ -216,6 +216,7 @@ def _execute_remote_worker(
             cmd = [
                 sys.executable,
                 "Research-003/scripts/run_phase03g_qualification.py",
+                "--supervised",
                 "--job-id",
                 job_id,
                 "--isaaclab-repo",

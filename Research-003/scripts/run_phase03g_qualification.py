@@ -16,6 +16,7 @@ import ctypes.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from dataclasses import asdict
@@ -129,18 +130,22 @@ def _probe_container_graphics_environment(expected_gpu_name: Optional[str]) -> D
     }
 
 
-def _launch_isaaclab_app() -> Any:  # pragma: no cover - requires live Isaac Sim 5.1.0
+def _launch_isaaclab_app(*, enable_cameras: bool = True) -> Any:  # pragma: no cover - requires live Isaac Sim 5.1.0
     from isaaclab.app import AppLauncher  # type: ignore
 
     kit_args = "--/rtx/verifyDriverVersion/enabled=false"
     try:
-        app_launcher = AppLauncher(headless=True, enable_cameras=True, kit_args=kit_args)
+        app_launcher = AppLauncher(headless=True, enable_cameras=enable_cameras, kit_args=kit_args)
     except TypeError:
-        app_launcher = AppLauncher(headless=True, enable_cameras=True)
+        app_launcher = AppLauncher(headless=True, enable_cameras=enable_cameras)
     return app_launcher.app
 
 
-def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim 5.1.0
+def _collect_live_observations(
+    output_dir: Path,
+    *,
+    physics_only: bool = False,
+) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim 5.1.0
     """Execute live Isaac Sim 5.1.0 / Isaac Lab v2.3.2 50-step qualification and return observations."""
     smi = _query_nvidia_smi()
     graphics_env = _probe_container_graphics_environment(smi["gpu_name"])
@@ -157,6 +162,7 @@ def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: n
         "gravity_drop_m": None,
         "contact_force_finite": None,
         "rgbd_frames_valid": None,
+        "physics_only": physics_only,
         "failure_reason": None,
         "shutdown_error": None,
         "measurements": {"container_graphics_env": graphics_env},
@@ -164,7 +170,7 @@ def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: n
 
     simulation_app: Any = None
     try:
-        simulation_app = _launch_isaaclab_app()
+        simulation_app = _launch_isaaclab_app(enable_cameras=False) if physics_only else _launch_isaaclab_app()
 
         import torch  # type: ignore
         import isaacsim  # type: ignore
@@ -179,7 +185,7 @@ def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: n
         obs["isaacsim_version"] = getattr(isaacsim, "__version__", None)
         obs["isaaclab_version"] = getattr(isaaclab, "__version__", None)
 
-        spec = LivePegInHoleSceneSpec(enable_cameras=True)
+        spec = LivePegInHoleSceneSpec(enable_cameras=not physics_only)
         sim = SimulationContext(SimulationCfg(dt=spec.physics_dt, device="cuda:0"))
         scene = InteractiveScene(build_isaac_lab_interactive_scene_cfg(spec, num_envs=1))
         sim.reset()
@@ -197,7 +203,7 @@ def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: n
 
         for _ in range(50):
             scene.write_data_to_sim()
-            sim.step(render=True)
+            sim.step(render=not physics_only)
             scene.update(dt=spec.physics_dt)
         obs["physics_stepped"] = True
 
@@ -234,17 +240,28 @@ def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: n
         cw = validate_contact_and_wrench_outputs(contact_sensor_obj=scene["peg_contact_sensor"])
         obs["contact_force_finite"] = bool(cw["contact_sensor"].get("passed"))
 
-        w_cam = validate_rgbd_sensor_output(scene["wrist_rgbd"], expected_height=180, expected_width=320)
-        ws_cam = validate_rgbd_sensor_output(scene["workspace_rgbd"], expected_height=180, expected_width=320)
-        cam_ok = bool(w_cam.get("passed")) and bool(ws_cam.get("passed"))
-        obs["rgbd_frames_valid"] = cam_ok
-        obs["rtx_rendering_verified"] = cam_ok
+        if physics_only:
+            obs["rgbd_frames_valid"] = None
+            obs["rtx_rendering_verified"] = None
+            w_cam: Dict[str, Any] = {"skipped": True, "reason": "physics_only=True"}
+            ws_cam: Dict[str, Any] = {"skipped": True, "reason": "physics_only=True"}
+            vulkan_res = probe_vulkan_and_rtx_runtime(
+                expected_gpu_name=obs["gpu_name"],
+                rtx_rendering_verified=None,
+                evidence_location=str(output_dir / "phase03g_qualification_report.json"),
+            )
+        else:
+            w_cam = validate_rgbd_sensor_output(scene["wrist_rgbd"], expected_height=180, expected_width=320)
+            ws_cam = validate_rgbd_sensor_output(scene["workspace_rgbd"], expected_height=180, expected_width=320)
+            cam_ok = bool(w_cam.get("passed")) and bool(ws_cam.get("passed"))
+            obs["rgbd_frames_valid"] = cam_ok
+            obs["rtx_rendering_verified"] = cam_ok
 
-        vulkan_res = probe_vulkan_and_rtx_runtime(
-            expected_gpu_name=obs["gpu_name"],
-            rtx_rendering_verified=cam_ok,
-            evidence_location=str(output_dir / "phase03g_qualification_report.json"),
-        )
+            vulkan_res = probe_vulkan_and_rtx_runtime(
+                expected_gpu_name=obs["gpu_name"],
+                rtx_rendering_verified=cam_ok,
+                evidence_location=str(output_dir / "phase03g_qualification_report.json"),
+            )
         obs["vulkan_initialized"] = bool(vulkan_res.runtime_metadata.get("vulkan_initialized"))
         obs["measurements"].update(
             {
@@ -275,6 +292,133 @@ def _collect_live_observations(output_dir: Path) -> Dict[str, Any]:  # pragma: n
     return obs
 
 
+def _format_signal_name(returncode: int) -> Optional[str]:
+    if returncode < 0:
+        try:
+            return signal.Signals(-returncode).name
+        except ValueError:
+            return f"SIG{-returncode}"
+    return None
+
+
+def _run_supervised_worker(
+    *,
+    args: argparse.Namespace,
+    argv: Optional[list[str]],
+    preflight: Dict[str, Any],
+    validated_eula: NvidiaEulaAcceptanceRecord,
+    report_path: Path,
+    manifest_path: Path,
+) -> int:
+    """Run live qualification in a child process so native C++ crashes still produce a verified FAIL report."""
+    started_at_utc = datetime.now(timezone.utc).isoformat()
+    meta_path = args.output_dir / "phase03g_execution_metadata.json"
+    meta_path.write_text(
+        json.dumps(
+            redact_secrets(
+                {
+                    "phase": "0.3G",
+                    "job_id": args.job_id,
+                    "started_at_utc": started_at_utc,
+                    "isaaclab_repo": str(args.isaaclab_repo),
+                    "physics_only": bool(args.physics_only),
+                    "preflight": preflight,
+                }
+            ),
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    stdout_log = args.output_dir / f"{args.job_id}_child.stdout.log"
+    stderr_log = args.output_dir / f"{args.job_id}_child.stderr.log"
+    child_args = list(argv) if argv is not None else list(sys.argv[1:])
+    if "--worker-child" not in child_args:
+        child_args.append("--worker-child")
+    cmd = [sys.executable, str(Path(__file__).resolve()), *child_args]
+
+    with stdout_log.open("w", encoding="utf-8") as out_fh, stderr_log.open("w", encoding="utf-8") as err_fh:
+        proc = subprocess.Popen(cmd, stdout=out_fh, stderr=err_fh, text=True)
+        returncode = proc.wait()
+
+    sig_name = _format_signal_name(returncode)
+    child_report_valid = False
+    child_overall = "FAIL"
+    if report_path.exists() and manifest_path.exists():
+        try:
+            rep = json.loads(report_path.read_text(encoding="utf-8"))
+            art = verify_report_against_detached_manifest(report_path, manifest_path)
+            if isinstance(rep, dict) and rep.get("job_id") == args.job_id and art.status == "PASS":
+                child_report_valid = True
+                child_overall = str(rep.get("overall_status", "FAIL"))
+        except Exception:
+            child_report_valid = False
+
+    if child_report_valid:
+        return 0 if (returncode == 0 and child_overall == "PASS") else 1
+
+    stdout_tail = stdout_log.read_text(encoding="utf-8", errors="replace")[-4000:] if stdout_log.exists() else ""
+    stderr_tail = stderr_log.read_text(encoding="utf-8", errors="replace")[-4000:] if stderr_log.exists() else ""
+    smi = _query_nvidia_smi()
+    checks = evaluate_eleven_point_runtime_evidence(
+        gpu_name=smi["gpu_name"],
+        driver_version=smi["driver_version"],
+        cuda_available=None,
+        vulkan_initialized=None,
+        rtx_rendering_verified=None,
+        isaacsim_version=None,
+        isaaclab_version=None,
+        franka_initialized=None,
+        physics_stepped=None,
+        gravity_drop_m=None,
+        contact_force_finite=None,
+        rgbd_frames_valid=None,
+        evidence_location=str(report_path),
+    )
+    runtime_checks = {k: v for k, v in checks.items() if k != "11_artifact_persistence_and_integrity"}
+    crash_reason = (
+        f"Qualification worker terminated abnormally before writing a valid report "
+        f"(returncode={returncode}, signal={sig_name})."
+    )
+    fail_payload = redact_secrets(
+        {
+            "phase": "0.3G",
+            "job_id": args.job_id,
+            "overall_status": "FAIL",
+            "reason": crash_reason,
+            "started_at_utc": started_at_utc,
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "eula_acceptance": asdict(validated_eula),
+            "child_process": {
+                "returncode": returncode,
+                "signal": sig_name,
+                "stdout_log": str(stdout_log),
+                "stderr_log": str(stderr_log),
+                "stdout_tail": stdout_tail,
+                "stderr_tail": stderr_tail,
+            },
+            "checks": {k: asdict(v) for k, v in runtime_checks.items()},
+            "detached_manifest_path": str(manifest_path),
+        }
+    )
+    report_path.write_text(json.dumps(fail_payload, indent=2), encoding="utf-8")
+    write_detached_sha256_manifest(report_path, manifest_path)
+    art_check = verify_report_against_detached_manifest(report_path, manifest_path)
+    print(
+        json.dumps(
+            {
+                "overall_status": "FAIL",
+                "reason": crash_reason,
+                "report_path": str(report_path),
+                "manifest_path": str(manifest_path),
+                "artifact_integrity": asdict(art_check),
+            },
+            indent=2,
+        )
+    )
+    return 1
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="HOROS PROBE-1 Phase 0.3G Qualification")
     parser.add_argument("--job-id", default="phase03g-local")
@@ -294,6 +438,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--eula-accepted-at", default="")
     parser.add_argument("--eula-version", default="NVIDIA-Isaac-Sim-5.1.0-EULA")
     parser.add_argument("--eula-source", default="cli_explicit_flag")
+    parser.add_argument("--physics-only", action="store_true")
+    parser.add_argument("--supervised", action="store_true")
+    parser.add_argument("--worker-child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     eula_record = (
@@ -368,7 +515,21 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     validated_eula = apply_nvidia_eula_env_after_validation(gate)
 
-    obs = _collect_live_observations(args.output_dir)
+    if args.supervised and not args.worker_child:
+        return _run_supervised_worker(
+            args=args,
+            argv=argv,
+            preflight=preflight,
+            validated_eula=validated_eula,
+            report_path=report_path,
+            manifest_path=manifest_path,
+        )
+
+    obs = (
+        _collect_live_observations(args.output_dir, physics_only=True)
+        if args.physics_only
+        else _collect_live_observations(args.output_dir)
+    )
     # Checks 01..10 are evaluated from live observations; check 11 is verified via
     # the detached sidecar manifest WITHOUT modifying report_path after writing.
     checks = evaluate_eleven_point_runtime_evidence(

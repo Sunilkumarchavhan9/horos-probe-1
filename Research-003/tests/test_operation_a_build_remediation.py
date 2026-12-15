@@ -140,3 +140,114 @@ def test_operation_a_dry_run_and_pre_image_approval_gate(
     assert rc_blk == 1
     assert create_called is False
     assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
+
+
+def test_import_and_dry_run_have_zero_modal_side_effects_and_verify_call_order(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import importlib.util
+
+    events: list[tuple[str, object]] = []
+
+    class _MockImageObj:
+        def env(self, _d: dict[str, str]) -> "_MockImageObj":
+            return self
+
+        def add_local_dir(self, *_a: object, **_kw: object) -> "_MockImageObj":
+            return self
+
+    class _MockImage:
+        @classmethod
+        def from_dockerfile(cls, path: str, build_args: dict[str, str] | None = None) -> _MockImageObj:
+            events.append(("Image.from_dockerfile", {"path": path, "build_args": build_args}))
+            return _MockImageObj()
+
+    class _MockVolume:
+        @classmethod
+        def from_name(cls, name: str, **_kw: object) -> object:
+            events.append(("Volume.from_name", name))
+            return object()
+
+    class _MockCtx:
+        def __enter__(self) -> "_MockCtx":
+            events.append(("App.run.enter", None))
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            events.append(("App.run.exit", None))
+
+    class _MockApp:
+        def __init__(self, name: str) -> None:
+            events.append(("App", name))
+
+        def function(self, **_kw: object):
+            def _dec(fn):
+                return type("_RemoteFn", (), {"remote": staticmethod(lambda **k: (events.append(("worker.remote", k["job_kind"])), {"returncode": 0})[1])})()
+            return _dec
+
+        def run(self) -> _MockCtx:
+            return _MockCtx()
+
+    fake_modal = type("FakeModal", (), {"Image": _MockImage, "Volume": _MockVolume, "App": _MockApp})()
+    monkeypatch.setitem(sys.modules, "modal", fake_modal)
+
+    spec = importlib.util.spec_from_file_location("modal_sim_app_side_effect_check", SCRIPTS_DIR / "modal_sim_app.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. Importing modal_sim_app.py MUST NOT call Image.from_dockerfile, Volume.from_name, or App()
+    assert events == []
+
+    # 2. Dry-run MUST NOT call Image.from_dockerfile, Volume.from_name, or App()
+    rc_dry = mod.main(
+        ["--job-id", "phase03g-qual-01", "--job-kind", "phase03g_qualification", "--max-spend-usd", "1.00"]
+    )
+    assert rc_dry == 0
+    capsys.readouterr()
+    assert events == []
+
+    # 3. Approved execution MUST validate gates first, then construct volumes, image (exactly once), app, and run
+    orig_builder = mod._build_validated_image_build_args
+
+    def _tracked_builder(g):
+        res = orig_builder(g)
+        events.append(("gate.validated", dict(res)))
+        return res
+
+    monkeypatch.setattr(mod, "_build_validated_image_build_args", _tracked_builder)
+    rc_exec = mod.main(
+        [
+            "--job-id",
+            "phase03g-qual-01",
+            "--job-kind",
+            "phase03g_qualification",
+            "--max-spend-usd",
+            "1.00",
+            "--execute",
+            "--accept-nvidia-eula",
+            "--eula-accepted-at",
+            "2026-12-15T06:54:32Z",
+            "--approve-remote-image-build",
+            "--approve-gpu-provisioning",
+            "--approve-paid-job-execution",
+            "--approve-remote-artifact-write",
+            "--approver",
+            "SUNIL KUMAR CHAVHAN",
+        ]
+    )
+    assert rc_exec == 0
+    capsys.readouterr()
+    names = [e[0] for e in events]
+    assert names == [
+        "gate.validated",
+        "Volume.from_name",
+        "Volume.from_name",
+        "Image.from_dockerfile",
+        "App",
+        "App.run.enter",
+        "worker.remote",
+        "App.run.exit",
+    ]
+    img_call = next(e for e in events if e[0] == "Image.from_dockerfile")
+    assert img_call[1]["build_args"] == {"ACCEPT_EULA": "Y", "OMNI_KIT_ACCEPT_EULA": "YES"}

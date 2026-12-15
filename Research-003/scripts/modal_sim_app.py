@@ -380,8 +380,8 @@ def _execute_remote_worker(
         )
 
 
-if modal is not None:  # pragma: no cover - requires Modal runtime
-    app, run_probe1_smoke_test_remote = _create_modal_app_and_worker(eula_build_args=None)
+app: Any = None
+run_probe1_smoke_test_remote: Any = None
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -466,6 +466,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
 
     gate.require_all_live_approvals()
+    gate.require_for_action("image_build")
+    eula_build_args: Optional[Dict[str, str]] = None
     if job_cfg.job_kind in (
         "phase03g_qualification",
         "phase043_smoke_collection",
@@ -476,12 +478,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         except PermissionError as exc:
             print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, indent=2))
             return 1
-        if callable(globals().get("_create_modal_app_and_worker")) and modal is not None and not hasattr(app, "_is_test_mock"):
-            live_app, live_worker = _create_modal_app_and_worker(eula_build_args=eula_build_args)
-        else:
-            live_app, live_worker = app, run_probe1_smoke_test_remote
-    else:
+
+    if app is not None and run_probe1_smoke_test_remote is not None:
         live_app, live_worker = app, run_probe1_smoke_test_remote
+    else:
+        live_app, live_worker = _create_modal_app_and_worker(eula_build_args=eula_build_args)
     with live_app.run():  # pragma: no cover - requires live Modal account
         result = live_worker.remote(
             job_id=job_cfg.job_id,

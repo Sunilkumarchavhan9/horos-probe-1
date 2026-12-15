@@ -409,7 +409,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
 
     gate.require_all_live_approvals()
-    if job_cfg.job_kind == "phase03g_qualification":
+    if job_cfg.job_kind in (
+        "phase03g_qualification",
+        "phase043_smoke_collection",
+        "phase043_pilot_collection",
+    ):
         try:
             gate.require_valid_eula_record()
         except PermissionError as exc:

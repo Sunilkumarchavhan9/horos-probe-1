@@ -213,17 +213,149 @@ class SimulationEpisodeBackend(Protocol):
         """Run one episode and return raw step telemetry + effective simulator config."""
 
 
+def resolve_body_index(articulation: Any, body_name: str = "panda_hand") -> int:
+    """Resolve exact body index by name via articulation API; never fall back to -1."""
+    if not body_name or not body_name.strip():
+        raise ValueError("body_name must be non-empty.")
+    ids: List[int] = []
+    if hasattr(articulation, "find_bodies"):
+        found = articulation.find_bodies(body_name)
+        raw_ids = found[0] if isinstance(found, tuple) else found
+        ids = [int(i) for i in raw_ids]
+    elif hasattr(articulation, "body_names"):
+        names = list(articulation.body_names)
+        ids = [idx for idx, n in enumerate(names) if n == body_name]
+    else:
+        raise ValueError("Articulation lacks find_bodies() and body_names for body-index resolution.")
+
+    if len(ids) != 1:
+        raise ValueError(f"Expected exactly 1 body named {body_name!r}, found {len(ids)}: {ids}")
+    idx = ids[0]
+    body_names = getattr(articulation, "body_names", None)
+    if body_names is not None and (idx < 0 or idx >= len(body_names)):
+        raise ValueError(f"Resolved body index {idx} out of range for {len(body_names)} bodies.")
+    return idx
+
+
+def extract_live_physx_effective_config(
+    *,
+    peg: Any,
+    hole_center_xy: Tuple[float, float],
+    stage: Any,
+    peg_prim_path: str = "/World/envs/env_0/Peg",
+    hole_prim_prefix: str = "/World/envs/env_0/HoleFixture",
+) -> Dict[str, Any]:
+    """Query live PhysX / USD properties from the simulator; fail closed if unavailable."""
+    # 1. Live mass from PhysX view
+    physx_view = getattr(peg, "root_physx_view", None)
+    if physx_view is None or not hasattr(physx_view, "get_masses"):
+        raise RuntimeError("Live PhysX view (peg.root_physx_view.get_masses) is unavailable.")
+    masses = physx_view.get_masses()
+    masses_np = masses.detach().cpu().numpy() if hasattr(masses, "detach") else np.asarray(masses)
+    if masses_np.size == 0 or not np.isfinite(float(masses_np.flat[0])):
+        raise RuntimeError("Live PhysX peg mass is missing or non-finite.")
+    eff_mass = float(masses_np.flat[0])
+
+    # 2. Live peg world position -> effective alignment offset
+    peg_data = getattr(peg, "data", None)
+    root_pos_w = getattr(peg_data, "root_pos_w", None)
+    if root_pos_w is None:
+        raise RuntimeError("Live peg.data.root_pos_w is unavailable.")
+    pos_np = root_pos_w[0].detach().cpu().numpy() if hasattr(root_pos_w, "detach") else np.asarray(root_pos_w[0])
+    eff_align = (float(pos_np[0]) - float(hole_center_xy[0]), float(pos_np[1]) - float(hole_center_xy[1]))
+
+    # 3. Live USD PhysicsMaterial & collision geometry
+    if stage is None:
+        raise RuntimeError("Live USD stage is unavailable for material/geometry verification.")
+    try:
+        from pxr import UsdGeom, UsdPhysics  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError("pxr.UsdPhysics / UsdGeom unavailable for live parameter inspection.") from exc
+
+    peg_prim = stage.GetPrimAtPath(peg_prim_path)
+    if not peg_prim or not peg_prim.IsValid():
+        raise RuntimeError(f"Live USD peg prim not found at {peg_prim_path!r}.")
+    cyl = UsdGeom.Cylinder(peg_prim)
+    eff_radius = cyl.GetRadiusAttr().Get()
+    eff_length = cyl.GetHeightAttr().Get()
+    if eff_radius is None or eff_length is None:
+        raise RuntimeError("Live USD peg Cylinder radius/height attributes are missing.")
+
+    # Inspect material bound to peg prim (or child material prim)
+    mat_api = UsdPhysics.MaterialAPI.Get(stage, peg_prim.GetPath())
+    static_mu = mat_api.GetStaticFrictionAttr().Get() if mat_api else None
+    dynamic_mu = mat_api.GetDynamicFrictionAttr().Get() if mat_api else None
+    if static_mu is None or dynamic_mu is None:
+        raise RuntimeError("Live UsdPhysics.MaterialAPI static/dynamic friction unavailable on peg prim.")
+
+    # Inspect hole aperture from pos_x / neg_x wall prims
+    wall_px = stage.GetPrimAtPath(f"{hole_prim_prefix}/wall_pos_x")
+    wall_nx = stage.GetPrimAtPath(f"{hole_prim_prefix}/wall_neg_x")
+    if not wall_px or not wall_px.IsValid() or not wall_nx or not wall_nx.IsValid():
+        raise RuntimeError("Live USD hole wall prims unavailable for aperture verification.")
+    cube_px = UsdGeom.Cube(wall_px)
+    size_px = cube_px.GetSizeAttr().Get()
+    tx_px = UsdGeom.Xformable(wall_px).GetLocalTransformation().ExtractTranslation()[0]
+    tx_nx = UsdGeom.Xformable(wall_nx).GetLocalTransformation().ExtractTranslation()[0]
+    # Center-to-center distance minus wall thickness gives inner aperture width (2 * hole_radius)
+    eff_hole_radius = 0.5 * (abs(float(tx_px) - float(tx_nx)) - float(size_px or 0.0))
+
+    return {
+        "object_mass_kg": eff_mass,
+        "static_friction": float(static_mu),
+        "dynamic_friction": float(dynamic_mu),
+        "peg_radius_m": float(eff_radius),
+        "peg_length_m": float(eff_length),
+        "hole_radius_m": float(eff_hole_radius),
+        "initial_alignment_offset_m": eff_align,
+    }
+
+
 class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.0 / Isaac Lab v2.3.2
-    """Live Isaac Sim 5.1.0 / Isaac Lab v2.3.2 trajectory execution backend."""
+    """Live Isaac Sim 5.1.0 / Isaac Lab v2.3.2 trajectory execution backend.
+
+    Initializes AppLauncher at most once per backend/process lifecycle and
+    reuses the SimulationApp across episodes.
+    """
 
     def __init__(self, *, enable_cameras: bool = False) -> None:
         self.enable_cameras = enable_cameras
+        self._app_launcher: Any = None
+        self._simulation_app: Any = None
+        self._sim: Any = None
+        self._scene: Any = None
+        self._last_scene_hash: Optional[str] = None
+        self.app_init_count: int = 0
+        self.app_close_count: int = 0
+
+    def start(self) -> None:
+        if self._simulation_app is not None:
+            return
+        from isaaclab.app import AppLauncher  # type: ignore
+
+        self._app_launcher = AppLauncher(headless=True, enable_cameras=self.enable_cameras)
+        self._simulation_app = self._app_launcher.app
+        self.app_init_count += 1
+
+    def close(self) -> None:
+        if self._simulation_app is None:
+            return
+        try:
+            if self._sim is not None and hasattr(self._sim, "stop"):
+                self._sim.stop()
+        finally:
+            self._simulation_app.close()
+            self._simulation_app = None
+            self._app_launcher = None
+            self._sim = None
+            self._scene = None
+            self.app_close_count += 1
 
     def run_episode(self, ep_spec: EpisodeCollectionSpec, scene_spec: Any) -> Dict[str, Any]:
         import torch  # type: ignore
         import isaacsim  # type: ignore
         import isaaclab  # type: ignore
-        from isaaclab.app import AppLauncher  # type: ignore
+        import omni.usd  # type: ignore
         from isaaclab.scene import InteractiveScene  # type: ignore
         from isaaclab.sim import SimulationCfg, SimulationContext  # type: ignore
 
@@ -234,144 +366,185 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             evaluate_episode_outcome,
         )
         from probe1_3d.isaac_live_scene import (
+            attach_peg_to_hand_usd,
             build_isaac_lab_interactive_scene_cfg,
+            compute_expected_peg_pose_from_hand,
             validate_contact_and_wrench_outputs,
             validate_rgbd_sensor_output,
+            verify_peg_hand_attachment,
         )
 
+        self.start()
         np.random.seed(ep_spec.random_seed)
         torch.manual_seed(ep_spec.random_seed)
-        app_launcher = AppLauncher(headless=True, enable_cameras=self.enable_cameras)
-        simulation_app = app_launcher.app
-        try:
-            sim = SimulationContext(SimulationCfg(dt=scene_spec.physics_dt, device="cuda:0"))
-            scene = InteractiveScene(build_isaac_lab_interactive_scene_cfg(scene_spec, num_envs=1))
-            sim.reset()
 
-            franka = scene["robot"]
-            peg = scene["peg"]
-            q_start = FRANKA_HOME_Q_RAD + np.asarray(ep_spec.robot_start_q_offset_rad, dtype=np.float32)
-            joint_pos_t = franka.data.joint_pos.clone()
-            joint_pos_t[0, :7] = torch.tensor(q_start, device=joint_pos_t.device, dtype=joint_pos_t.dtype)
-            franka.write_joint_state_to_sim(joint_pos_t, torch.zeros_like(franka.data.joint_vel))
-
-            controller = FrankaPegInHoleController()
-            controller.reset(ep_spec.random_seed)
-            hole_xyz = (NOMINAL_HOLE_CENTER_XY[0], NOMINAL_HOLE_CENTER_XY[1], scene_spec.hole.hole_depth_m)
-
-            steps_raw: List[Dict[str, Any]] = []
-            obj_hist: List[np.ndarray] = []
-            cf_hist: List[Optional[np.ndarray]] = []
-            step_dt = 1.0 / float(ep_spec.control_hz)
-
-            for step_idx in range(ep_spec.num_steps):
-                q_curr = franka.data.joint_pos[0, :7].detach().cpu().numpy().astype(np.float32)
-                dq_curr = franka.data.joint_vel[0, :7].detach().cpu().numpy().astype(np.float32)
-                ee_state = franka.data.body_state_w[0, -1].detach().cpu().numpy().astype(np.float32)
-                ee_pos = ee_state[0:3]
-                ee_quat = ee_state[3:7]
-                ee_vel = ee_state[7:10]
-                obj_pos = peg.data.root_pos_w[0].detach().cpu().numpy().astype(np.float32)
-                obj_quat = peg.data.root_quat_w[0].detach().cpu().numpy().astype(np.float32)
-                obj_lin_vel = peg.data.root_lin_vel_w[0].detach().cpu().numpy().astype(np.float32)
-                obj_ang_vel = peg.data.root_ang_vel_w[0].detach().cpu().numpy().astype(np.float32)
-
-                cw = validate_contact_and_wrench_outputs(contact_sensor_obj=scene["peg_contact_sensor"])
-                contact_force: Optional[np.ndarray] = None
-                if cw["contact_sensor"].get("passed"):
-                    contact_force = scene["peg_contact_sensor"].data.net_forces_w[0, 0].detach().cpu().numpy().astype(np.float32)
-
-                q_target, stage, mode = controller.compute_action(
-                    step_idx=step_idx,
-                    num_steps=ep_spec.num_steps,
-                    q_curr=q_curr,
-                    obj_pos_m=obj_pos,
-                    hole_center_xyz=hole_xyz,
-                    contact_force_n=contact_force,
-                    action_scale=ep_spec.action_scale_m_rad,
-                )
-                cmd_t = franka.data.joint_pos.clone()
-                cmd_t[0, :7] = torch.tensor(q_target, device=cmd_t.device, dtype=cmd_t.dtype)
-                franka.set_joint_position_target(cmd_t)
-
-                for _ in range(scene_spec.decimation):
-                    scene.write_data_to_sim()
-                    sim.step(render=self.enable_cameras)
-                    scene.update(dt=scene_spec.physics_dt)
-
-                rgb_status = "UNAVAILABLE"
-                depth_status = "UNAVAILABLE"
-                if self.enable_cameras:
-                    w_cam = validate_rgbd_sensor_output(scene["wrist_rgbd"])
-                    ws_cam = validate_rgbd_sensor_output(scene["workspace_rgbd"])
-                    if w_cam.get("passed") and ws_cam.get("passed"):
-                        rgb_status = "AVAILABLE"
-                        depth_status = "AVAILABLE"
-
-                avail = {
-                    "joint_efforts_nm": "UNAVAILABLE",
-                    "contact_net_force_n": "AVAILABLE" if contact_force is not None else "UNAVAILABLE",
-                    "wrench_6d": "NOT_IMPLEMENTED",
-                    "tactile_forces": "NOT_IMPLEMENTED",
-                    "rgb": rgb_status,
-                    "depth": depth_status,
-                }
-                steps_raw.append(
-                    {
-                        "timestep": step_idx,
-                        "timestamp_s": float((step_idx + 1) * step_dt),
-                        "joint_positions_rad": q_curr,
-                        "joint_velocities_rad_s": dq_curr,
-                        "ee_pos_m": ee_pos,
-                        "ee_quat_wxyz": ee_quat,
-                        "ee_vel_m_s": ee_vel,
-                        "obj_pos_m": obj_pos,
-                        "obj_quat_wxyz": obj_quat,
-                        "obj_lin_vel_m_s": obj_lin_vel,
-                        "obj_ang_vel_rad_s": obj_ang_vel,
-                        "action_type": "joint_pos_target_rad",
-                        "action_values": q_target,
-                        "task_stage": stage,
-                        "operational_mode": mode,
-                        "contact_net_force_n": contact_force,
-                        "sensor_availability": avail,
-                    }
-                )
-                obj_hist.append(obj_pos)
-                cf_hist.append(contact_force)
-
-            success, term_reason, fail_cat, rec_outcome = evaluate_episode_outcome(
-                obj_pos_history=obj_hist,
-                hole_center_xyz=hole_xyz,
-                hole_depth_m=scene_spec.hole.hole_depth_m,
-                clearance_m=scene_spec.hole.hole_radius_m - scene_spec.peg.radius_m,
-                contact_forces=cf_hist,
+        scene_hash = ep_spec.environment_config_hash()
+        if self._sim is None or self._scene is None or self._last_scene_hash != scene_hash:
+            self._sim = SimulationContext(SimulationCfg(dt=scene_spec.physics_dt, device="cuda:0"))
+            self._scene = InteractiveScene(build_isaac_lab_interactive_scene_cfg(scene_spec, num_envs=1))
+            stage = omni.usd.get_context().get_stage()
+            attach_peg_to_hand_usd(
+                stage,
+                robot_prim_path=scene_spec.robot_prim_path,
+                peg_prim_path=scene_spec.peg.prim_path,
+                attachment=scene_spec.peg_attachment,
             )
-            eff_peg_init = scene_spec.peg.init_pos_xyz
-            effective_cfg = {
-                "object_mass_kg": float(scene_spec.peg.mass_kg),
-                "static_friction": float(scene_spec.material.static_friction),
-                "dynamic_friction": float(scene_spec.material.dynamic_friction),
-                "peg_radius_m": float(scene_spec.peg.radius_m),
-                "peg_length_m": float(scene_spec.peg.length_m),
-                "hole_radius_m": float(scene_spec.hole.hole_radius_m),
-                "initial_alignment_offset_m": (
-                    float(eff_peg_init[0] - NOMINAL_HOLE_CENTER_XY[0]),
-                    float(eff_peg_init[1] - NOMINAL_HOLE_CENTER_XY[1]),
-                ),
+            self._last_scene_hash = scene_hash
+
+        sim = self._sim
+        scene = self._scene
+        sim.reset()
+
+        franka = scene["robot"]
+        peg = scene["peg"]
+        ee_body_idx = resolve_body_index(franka, scene_spec.peg_attachment.hand_body_name)
+
+        q_start = FRANKA_HOME_Q_RAD + np.asarray(ep_spec.robot_start_q_offset_rad, dtype=np.float32)
+        joint_pos_t = franka.data.joint_pos.clone()
+        joint_pos_t[0, :7] = torch.tensor(q_start, device=joint_pos_t.device, dtype=joint_pos_t.dtype)
+        franka.write_joint_state_to_sim(joint_pos_t, torch.zeros_like(franka.data.joint_vel))
+        scene.write_data_to_sim()
+        sim.step(render=False)
+        scene.update(dt=scene_spec.physics_dt)
+
+        ee_state_init = franka.data.body_state_w[0, ee_body_idx].detach().cpu().numpy().astype(np.float32)
+        exp_peg_pos, exp_peg_quat = compute_expected_peg_pose_from_hand(
+            ee_state_init[0:3], ee_state_init[3:7], scene_spec.peg_attachment
+        )
+        peg_pose_t = peg.data.root_state_w[:, :7].clone()
+        peg_pose_t[0, 0:3] = torch.tensor(exp_peg_pos, device=peg_pose_t.device, dtype=peg_pose_t.dtype)
+        peg_pose_t[0, 3:7] = torch.tensor(exp_peg_quat, device=peg_pose_t.device, dtype=peg_pose_t.dtype)
+        peg.write_root_pose_to_sim(peg_pose_t)
+        peg.write_root_velocity_to_sim(torch.zeros_like(peg.data.root_state_w[:, 7:13]))
+
+        stage = omni.usd.get_context().get_stage()
+        effective_cfg = extract_live_physx_effective_config(
+            peg=peg,
+            hole_center_xy=NOMINAL_HOLE_CENTER_XY,
+            stage=stage,
+        )
+
+        controller = FrankaPegInHoleController()
+        controller.reset(ep_spec.random_seed)
+        hole_xyz = (NOMINAL_HOLE_CENTER_XY[0], NOMINAL_HOLE_CENTER_XY[1], scene_spec.hole.hole_depth_m)
+
+        steps_raw: List[Dict[str, Any]] = []
+        obj_hist: List[np.ndarray] = []
+        cf_hist: List[Optional[np.ndarray]] = []
+        step_dt = 1.0 / float(ep_spec.control_hz)
+
+        for step_idx in range(ep_spec.num_steps):
+            q_curr = franka.data.joint_pos[0, :7].detach().cpu().numpy().astype(np.float32)
+            dq_curr = franka.data.joint_vel[0, :7].detach().cpu().numpy().astype(np.float32)
+            ee_state = franka.data.body_state_w[0, ee_body_idx].detach().cpu().numpy().astype(np.float32)
+            ee_pos = ee_state[0:3]
+            ee_quat = ee_state[3:7]
+            ee_vel = ee_state[7:10]
+            obj_pos = peg.data.root_pos_w[0].detach().cpu().numpy().astype(np.float32)
+            obj_quat = peg.data.root_quat_w[0].detach().cpu().numpy().astype(np.float32)
+            obj_lin_vel = peg.data.root_lin_vel_w[0].detach().cpu().numpy().astype(np.float32)
+            obj_ang_vel = peg.data.root_ang_vel_w[0].detach().cpu().numpy().astype(np.float32)
+
+            att_status = verify_peg_hand_attachment(
+                ee_pos, ee_quat, obj_pos, obj_quat, scene_spec.peg_attachment
+            )
+            if not att_status["attached"]:
+                raise RuntimeError(
+                    f"Peg-to-hand attachment drifted beyond tolerance at step {step_idx}: {att_status}"
+                )
+
+            cw = validate_contact_and_wrench_outputs(contact_sensor_obj=scene["peg_contact_sensor"])
+            contact_force: Optional[np.ndarray] = None
+            if cw["contact_sensor"].get("passed"):
+                contact_force = (
+                    scene["peg_contact_sensor"].data.net_forces_w[0, 0].detach().cpu().numpy().astype(np.float32)
+                )
+
+            step_res = controller.compute_safe_action(
+                step_idx=step_idx,
+                num_steps=ep_spec.num_steps,
+                q_curr=q_curr,
+                obj_pos_m=obj_pos,
+                hole_center_xyz=hole_xyz,
+                contact_force_n=contact_force,
+                action_scale=ep_spec.action_scale_m_rad,
+                dt_s=step_dt,
+            )
+            if step_res.rejected:
+                raise RuntimeError(f"Controller rejected step {step_idx}: {step_res.rejection_reason}")
+            q_target = step_res.q_target
+
+            cmd_t = franka.data.joint_pos.clone()
+            cmd_t[0, :7] = torch.tensor(q_target, device=cmd_t.device, dtype=cmd_t.dtype)
+            franka.set_joint_position_target(cmd_t)
+
+            for _ in range(scene_spec.decimation):
+                scene.write_data_to_sim()
+                sim.step(render=self.enable_cameras)
+                scene.update(dt=scene_spec.physics_dt)
+
+            rgb_status = "UNAVAILABLE"
+            depth_status = "UNAVAILABLE"
+            if self.enable_cameras:
+                w_cam = validate_rgbd_sensor_output(scene["wrist_rgbd"])
+                ws_cam = validate_rgbd_sensor_output(scene["workspace_rgbd"])
+                if w_cam.get("passed") and ws_cam.get("passed"):
+                    rgb_status = "AVAILABLE"
+                    depth_status = "AVAILABLE"
+
+            avail = {
+                "joint_efforts_nm": "UNAVAILABLE",
+                "contact_net_force_n": "AVAILABLE" if contact_force is not None else "UNAVAILABLE",
+                "wrench_6d": "NOT_IMPLEMENTED",
+                "tactile_forces": "NOT_IMPLEMENTED",
+                "rgb": rgb_status,
+                "depth": depth_status,
             }
-            sim_ver = f"isaacsim={getattr(isaacsim, '__version__', 'unknown')};isaaclab={getattr(isaaclab, '__version__', 'unknown')}"
-            return {
-                "simulation_version": sim_ver,
-                "effective_config": effective_cfg,
-                "steps": steps_raw,
-                "success": success,
-                "termination_reason": term_reason,
-                "failure_category": fail_cat,
-                "recovery_outcome": rec_outcome,
-            }
-        finally:
-            simulation_app.close()
+            steps_raw.append(
+                {
+                    "timestep": step_idx,
+                    "timestamp_s": float((step_idx + 1) * step_dt),
+                    "joint_positions_rad": q_curr,
+                    "joint_velocities_rad_s": dq_curr,
+                    "ee_pos_m": ee_pos,
+                    "ee_quat_wxyz": ee_quat,
+                    "ee_vel_m_s": ee_vel,
+                    "obj_pos_m": obj_pos,
+                    "obj_quat_wxyz": obj_quat,
+                    "obj_lin_vel_m_s": obj_lin_vel,
+                    "obj_ang_vel_rad_s": obj_ang_vel,
+                    "peg_rel_hand_pos_m": att_status["peg_rel_hand_pos_m"],
+                    "peg_rel_hand_quat_wxyz": att_status["peg_rel_hand_quat_wxyz"],
+                    "action_type": "joint_pos_target_rad",
+                    "action_values": q_target,
+                    "action_clipped": step_res.clipped,
+                    "action_clip_reasons": list(step_res.clip_reasons),
+                    "task_stage": step_res.task_stage,
+                    "operational_mode": step_res.operational_mode,
+                    "contact_net_force_n": contact_force,
+                    "sensor_availability": avail,
+                }
+            )
+            obj_hist.append(obj_pos)
+            cf_hist.append(contact_force)
+
+        success, term_reason, fail_cat, rec_outcome = evaluate_episode_outcome(
+            obj_pos_history=obj_hist,
+            hole_center_xyz=hole_xyz,
+            hole_depth_m=scene_spec.hole.hole_depth_m,
+            clearance_m=scene_spec.hole.hole_radius_m - scene_spec.peg.radius_m,
+            contact_forces=cf_hist,
+        )
+        sim_ver = f"isaacsim={getattr(isaacsim, '__version__', 'unknown')};isaaclab={getattr(isaaclab, '__version__', 'unknown')}"
+        return {
+            "simulation_version": sim_ver,
+            "effective_config": effective_cfg,
+            "steps": steps_raw,
+            "success": success,
+            "termination_reason": term_reason,
+            "failure_category": fail_cat,
+            "recovery_outcome": rec_outcome,
+        }
 
 
 def bundle_to_hdf5_payload(
@@ -464,62 +637,80 @@ def collect_franka_peginhole_trajectories(
     manifest_records: List[Dict[str, Any]] = []
     config_verifications: List[Dict[str, Any]] = []
 
-    for ep_spec in specs:
-        scene_spec = episode_spec_to_scene_spec(ep_spec, enable_cameras=enable_cameras)
-        raw = sim_backend.run_episode(ep_spec, scene_spec)
-        ver = verify_effective_simulator_config(ep_spec.physical_context, raw["effective_config"])
-        config_verifications.append({"episode_id": ep_spec.episode_id, **ver})
+    try:
+        if hasattr(sim_backend, "start"):
+            sim_backend.start()  # type: ignore[attr-defined]
+        for ep_spec in specs:
+            scene_spec = episode_spec_to_scene_spec(ep_spec, enable_cameras=enable_cameras)
+            h5_path = episodes_dir / f"{ep_spec.episode_id}.h5"
+            try:
+                raw = sim_backend.run_episode(ep_spec, scene_spec)
+                ver = verify_effective_simulator_config(ep_spec.physical_context, raw["effective_config"])
+                config_verifications.append({"episode_id": ep_spec.episode_id, **ver})
 
-        step_records = tuple(
-            Experiment01StepRecord(
-                timestep=int(st["timestep"]),
-                timestamp_s=float(st["timestamp_s"]),
-                joint_positions_rad=np.asarray(st["joint_positions_rad"], dtype=np.float32),
-                joint_velocities_rad_s=np.asarray(st["joint_velocities_rad_s"], dtype=np.float32),
-                ee_pos_m=np.asarray(st["ee_pos_m"], dtype=np.float32),
-                ee_quat_wxyz=np.asarray(st["ee_quat_wxyz"], dtype=np.float32),
-                ee_vel_m_s=np.asarray(st["ee_vel_m_s"], dtype=np.float32),
-                obj_pos_m=np.asarray(st["obj_pos_m"], dtype=np.float32),
-                obj_quat_wxyz=np.asarray(st["obj_quat_wxyz"], dtype=np.float32),
-                obj_lin_vel_m_s=np.asarray(st["obj_lin_vel_m_s"], dtype=np.float32),
-                obj_ang_vel_rad_s=np.asarray(st["obj_ang_vel_rad_s"], dtype=np.float32),
-                action_type=str(st["action_type"]),
-                action_values=np.asarray(st["action_values"], dtype=np.float32),
-                action_duration_s=ep_spec.action_duration_s,
-                control_hz=ep_spec.control_hz,
-                task_stage=str(st["task_stage"]),
-                operational_mode=int(st["operational_mode"]),
-                joint_efforts_nm=None,
-                contact_net_force_n=(
-                    np.asarray(st["contact_net_force_n"], dtype=np.float32)
-                    if st.get("contact_net_force_n") is not None
-                    else None
-                ),
-                wrench_6d=None,
-                tactile_forces=None,
-                sensor_availability=dict(st["sensor_availability"]),
-            )
-            for st in raw["steps"]
-        )
-        bundle = Experiment01EpisodeBundle(
-            episode_id=ep_spec.episode_id,
-            trajectory_id=ep_spec.trajectory_id,
-            simulation_version=str(raw["simulation_version"]),
-            environment_config_hash=ep_spec.environment_config_hash(),
-            random_seed=ep_spec.random_seed,
-            physical_context=ep_spec.physical_context,
-            steps=step_records,
-            termination_reason=str(raw["termination_reason"]),
-            success=bool(raw["success"]),
-            failure_category=raw.get("failure_category"),
-            recovery_outcome=raw.get("recovery_outcome"),
-        )
-        bundles.append(bundle)
+                step_records = tuple(
+                    Experiment01StepRecord(
+                        timestep=int(st["timestep"]),
+                        timestamp_s=float(st["timestamp_s"]),
+                        joint_positions_rad=np.asarray(st["joint_positions_rad"], dtype=np.float32),
+                        joint_velocities_rad_s=np.asarray(st["joint_velocities_rad_s"], dtype=np.float32),
+                        ee_pos_m=np.asarray(st["ee_pos_m"], dtype=np.float32),
+                        ee_quat_wxyz=np.asarray(st["ee_quat_wxyz"], dtype=np.float32),
+                        ee_vel_m_s=np.asarray(st["ee_vel_m_s"], dtype=np.float32),
+                        obj_pos_m=np.asarray(st["obj_pos_m"], dtype=np.float32),
+                        obj_quat_wxyz=np.asarray(st["obj_quat_wxyz"], dtype=np.float32),
+                        obj_lin_vel_m_s=np.asarray(st["obj_lin_vel_m_s"], dtype=np.float32),
+                        obj_ang_vel_rad_s=np.asarray(st["obj_ang_vel_rad_s"], dtype=np.float32),
+                        action_type=str(st["action_type"]),
+                        action_values=np.asarray(st["action_values"], dtype=np.float32),
+                        action_duration_s=ep_spec.action_duration_s,
+                        control_hz=ep_spec.control_hz,
+                        task_stage=str(st["task_stage"]),
+                        operational_mode=int(st["operational_mode"]),
+                        joint_efforts_nm=None,
+                        contact_net_force_n=(
+                            np.asarray(st["contact_net_force_n"], dtype=np.float32)
+                            if st.get("contact_net_force_n") is not None
+                            else None
+                        ),
+                        wrench_6d=None,
+                        tactile_forces=None,
+                        sensor_availability=dict(st["sensor_availability"]),
+                    )
+                    for st in raw["steps"]
+                )
+                bundle = Experiment01EpisodeBundle(
+                    episode_id=ep_spec.episode_id,
+                    trajectory_id=ep_spec.trajectory_id,
+                    simulation_version=str(raw["simulation_version"]),
+                    environment_config_hash=ep_spec.environment_config_hash(),
+                    random_seed=ep_spec.random_seed,
+                    physical_context=ep_spec.physical_context,
+                    steps=step_records,
+                    termination_reason=str(raw["termination_reason"]),
+                    success=bool(raw["success"]),
+                    failure_category=raw.get("failure_category"),
+                    recovery_outcome=raw.get("recovery_outcome"),
+                )
+                bundles.append(bundle)
 
-        payload = bundle_to_hdf5_payload(bundle, group_id=ep_spec.environment_config_hash())
-        h5_path = episodes_dir / f"{bundle.episode_id}.h5"
-        rec = save_episode_hdf5(h5_path, payload)
-        manifest_records.append({**asdict(rec), "hdf5_path": str(h5_path), "success": bundle.success, "termination_reason": bundle.termination_reason})
+                payload = bundle_to_hdf5_payload(bundle, group_id=ep_spec.environment_config_hash())
+                rec = save_episode_hdf5(h5_path, payload)
+                manifest_records.append(
+                    {
+                        **asdict(rec),
+                        "hdf5_path": str(h5_path),
+                        "success": bundle.success,
+                        "termination_reason": bundle.termination_reason,
+                    }
+                )
+            except Exception:
+                if h5_path.exists():
+                    h5_path.unlink()
+                raise
+    finally:
+        if hasattr(sim_backend, "close"):
+            sim_backend.close()  # type: ignore[attr-defined]
 
     # Build leakage-free group splits and validate dataset quality before training
     windows = [

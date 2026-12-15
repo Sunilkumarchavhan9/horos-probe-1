@@ -1,14 +1,17 @@
-"""Phase 0.4.3 Franka Peg-in-Hole Interaction Controller & Simulator Config Verifier.
+"""Phase 0.4.3 / 0.4.4 Safe Franka Peg-in-Hole Controller & Simulator Config Verifier.
 
-Keeps robot control and physical parameter verification strictly separate from
-world-model prediction logic. Never fabricates sensor measurements or forces
-a success label when physical insertion did not occur.
+Implements:
+- Franka Panda 7-DoF joint position, velocity, and acceleration limits.
+- Damped-least-squares (DLS) differential IK with explicit singularity detection.
+- Explicit clipping/rejection telemetry (never silently clamps invalid targets).
+- Episode-to-scene mapping and fail-closed simulator configuration verification.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -16,6 +19,7 @@ from probe1_3d.experiment01_protocol import PhysicalContextSpec
 from probe1_3d.isaac_live_scene import (
     HoleFixtureSpec,
     LivePegInHoleSceneSpec,
+    PegHandAttachmentSpec,
     PegRigidBodySpec,
 )
 from probe1_3d.isaac_peginhole_env import PhysicsMaterialConfig
@@ -27,6 +31,119 @@ FRANKA_HOME_Q_RAD = np.array(
     dtype=np.float32,
 )
 NOMINAL_HOLE_CENTER_XY = (0.50, 0.0)
+
+# Official Franka Emika Panda 7-DoF joint limits (rad, rad/s, rad/s^2).
+FRANKA_JOINT_LOWER_RAD = np.array(
+    [-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973],
+    dtype=np.float32,
+)
+FRANKA_JOINT_UPPER_RAD = np.array(
+    [2.8973, 1.7628, 2.8973, -0.0698, 2.8973, 3.7525, 2.8973],
+    dtype=np.float32,
+)
+FRANKA_MAX_JOINT_VEL_RAD_S = np.array(
+    [2.1750, 2.1750, 2.1750, 2.1750, 2.6100, 2.6100, 2.6100],
+    dtype=np.float32,
+)
+FRANKA_MAX_JOINT_ACC_RAD_S2 = np.array(
+    [15.0, 7.5, 10.0, 12.5, 15.0, 20.0, 20.0],
+    dtype=np.float32,
+)
+
+
+@dataclass(frozen=True)
+class ControllerStepResult:
+    """Auditable outcome of a single controller step."""
+
+    q_target: np.ndarray
+    task_stage: str
+    operational_mode: int
+    clipped: bool
+    clip_reasons: Tuple[str, ...]
+    rejected: bool
+    rejection_reason: Optional[str]
+    min_singular_value: float
+
+
+def _rot_x(a: float) -> np.ndarray:
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=np.float64)
+
+
+def _rot_z(a: float) -> np.ndarray:
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+def compute_franka_7dof_fk_and_jacobian(q: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute approximate 7-DoF Franka Panda EE position (3,) and positional Jacobian (3, 7)."""
+    q_arr = np.asarray(q, dtype=np.float64).reshape(7)
+    # Standard Franka Panda modified-DH parameters: (a, d, alpha)
+    dh = (
+        (0.0, 0.333, 0.0),
+        (0.0, 0.0, -math.pi / 2.0),
+        (0.0, 0.316, math.pi / 2.0),
+        (0.0825, 0.0, math.pi / 2.0),
+        (-0.0825, 0.384, -math.pi / 2.0),
+        (0.0, 0.0, math.pi / 2.0),
+        (0.088, 0.107, math.pi / 2.0),
+    )
+
+    def _fk(qv: np.ndarray) -> np.ndarray:
+        T = np.eye(4, dtype=np.float64)
+        for i, (a, d, alpha) in enumerate(dh):
+            R_x = _rot_x(alpha)
+            R_z = _rot_z(float(qv[i]))
+            T_i = np.eye(4, dtype=np.float64)
+            T_i[:3, :3] = R_x @ R_z
+            T_i[:3, 3] = np.array([a, 0.0, 0.0], dtype=np.float64) + R_x @ np.array([0.0, 0.0, d], dtype=np.float64)
+            T = T @ T_i
+        return T[:3, 3]
+
+    p0 = _fk(q_arr)
+    J = np.zeros((3, 7), dtype=np.float64)
+    eps = 1e-6
+    for j in range(7):
+        qp = q_arr.copy()
+        qp[j] += eps
+        J[:, j] = (_fk(qp) - p0) / eps
+    return p0.astype(np.float32), J.astype(np.float32)
+
+
+def compute_dls_ik_step(
+    jacobian: np.ndarray,
+    dx_ee: np.ndarray,
+    *,
+    damping: float = 0.05,
+    min_sv_threshold: float = 1e-4,
+) -> Tuple[Optional[np.ndarray], float, Optional[str]]:
+    """Compute damped-least-squares joint delta dq = J^T (J J^T + lambda^2 I)^-1 dx.
+
+    Returns (dq, min_singular_value, rejection_reason). Rejects non-finite or
+    singular Jacobians explicitly.
+    """
+    J = np.asarray(jacobian, dtype=np.float64)
+    dx = np.asarray(dx_ee, dtype=np.float64).reshape(-1)
+    if J.ndim != 2 or J.shape[0] != dx.shape[0] or J.shape[1] != 7:
+        return None, 0.0, f"invalid_jacobian_or_dx_shape: J={J.shape}, dx={dx.shape}"
+    if not bool(np.isfinite(J).all()) or not bool(np.isfinite(dx).all()):
+        return None, 0.0, "non_finite_jacobian_or_dx"
+    if not math.isfinite(damping) or damping <= 0.0:
+        return None, 0.0, f"invalid_damping: {damping!r}"
+
+    sv = np.linalg.svd(J, compute_uv=False)
+    min_sv = float(sv.min()) if sv.size > 0 else 0.0
+    if not math.isfinite(min_sv) or min_sv < min_sv_threshold:
+        return None, min_sv, f"singular_jacobian: min_sv={min_sv:.6g} < {min_sv_threshold}"
+
+    jjt = J @ J.T + (damping * damping) * np.eye(J.shape[0], dtype=np.float64)
+    try:
+        dq = J.T @ np.linalg.solve(jjt, dx)
+    except np.linalg.LinAlgError as exc:
+        return None, min_sv, f"dls_solve_failed: {exc}"
+    if not bool(np.isfinite(dq).all()):
+        return None, min_sv, "non_finite_dls_solution"
+    return dq.astype(np.float32), min_sv, None
 
 
 def episode_spec_to_scene_spec(
@@ -56,6 +173,9 @@ def episode_spec_to_scene_spec(
         material=PhysicsMaterialConfig(
             static_friction=float(ctx.static_friction),
             dynamic_friction=float(ctx.dynamic_friction),
+        ),
+        peg_attachment=PegHandAttachmentSpec(
+            offset_pos_m=(0.0, 0.0, 0.1034 + 0.5 * float(ctx.peg_length_m)),
         ),
         enable_cameras=enable_cameras,
     )
@@ -110,7 +230,7 @@ def verify_effective_simulator_config(
 
 
 class FrankaPegInHoleController:
-    """Deterministic multi-stage joint-space controller for Experiment 01."""
+    """Safe deterministic multi-stage controller with DLS IK & joint/vel/acc limits."""
 
     STAGE_TO_MODE = {
         "approach": 0,
@@ -121,16 +241,28 @@ class FrankaPegInHoleController:
         "terminal": 4,
     }
 
-    def __init__(self, *, contact_force_threshold_n: float = 0.5) -> None:
+    def __init__(
+        self,
+        *,
+        contact_force_threshold_n: float = 0.5,
+        damping: float = 0.05,
+        min_sv_threshold: float = 1e-4,
+    ) -> None:
         self.contact_force_threshold_n = contact_force_threshold_n
+        self.damping = damping
+        self.min_sv_threshold = min_sv_threshold
         self._rng = np.random.default_rng(0)
         self._recovery_steps_remaining = 0
+        self._prev_dq = np.zeros((7,), dtype=np.float32)
+        self.last_step_result: Optional[ControllerStepResult] = None
 
     def reset(self, seed: int) -> None:
         self._rng = np.random.default_rng(seed)
         self._recovery_steps_remaining = 0
+        self._prev_dq = np.zeros((7,), dtype=np.float32)
+        self.last_step_result = None
 
-    def compute_action(
+    def compute_safe_action(
         self,
         *,
         step_idx: int,
@@ -140,10 +272,37 @@ class FrankaPegInHoleController:
         hole_center_xyz: Tuple[float, float, float],
         contact_force_n: Optional[np.ndarray],
         action_scale: float,
-    ) -> Tuple[np.ndarray, str, int]:
-        """Compute next 7-DoF joint-position target and classify task stage."""
+        dt_s: float = 0.01,
+        jacobian: Optional[np.ndarray] = None,
+    ) -> ControllerStepResult:
+        """Compute bounded 7-DoF joint target via DLS IK, enforcing pos/vel/acc limits."""
         q_curr_arr = np.asarray(q_curr, dtype=np.float32).reshape(7)
         obj_arr = np.asarray(obj_pos_m, dtype=np.float32).reshape(3)
+        if (
+            not bool(np.isfinite(q_curr_arr).all())
+            or not bool(np.isfinite(obj_arr).all())
+            or not math.isfinite(action_scale)
+            or action_scale < 0.0
+            or not math.isfinite(dt_s)
+            or dt_s <= 0.0
+        ):
+            res = ControllerStepResult(
+                q_target=np.clip(
+                    np.nan_to_num(q_curr_arr, nan=0.0),
+                    FRANKA_JOINT_LOWER_RAD,
+                    FRANKA_JOINT_UPPER_RAD,
+                ).astype(np.float32),
+                task_stage="terminal",
+                operational_mode=4,
+                clipped=False,
+                clip_reasons=(),
+                rejected=True,
+                rejection_reason="non_finite_state_or_invalid_dt_scale",
+                min_singular_value=0.0,
+            )
+            self.last_step_result = res
+            return res
+
         hx, hy, hz = hole_center_xyz
         radial_err = float(math.hypot(float(obj_arr[0]) - hx, float(obj_arr[1]) - hy))
         force_norm = (
@@ -171,29 +330,131 @@ class FrankaPegInHoleController:
         else:
             stage = "alignment"
 
-        # Deterministic downward/alignment joint-space delta profile
-        delta = np.zeros((7,), dtype=np.float32)
+        # Desired Cartesian EE/peg delta dx_ee (m)
+        dx_ee = np.zeros((3,), dtype=np.float32)
         if stage == "approach":
-            delta[1] = 0.4 * action_scale
-            delta[3] = -0.5 * action_scale
-            delta[5] = 0.3 * action_scale
+            dx_ee = np.array(
+                [
+                    np.clip((hx - float(obj_arr[0])) * 0.4, -0.004, 0.004),
+                    np.clip((hy - float(obj_arr[1])) * 0.4, -0.004, 0.004),
+                    -0.005 * (action_scale / 0.015 if action_scale > 0 else 1.0),
+                ],
+                dtype=np.float32,
+            )
         elif stage == "alignment":
-            # Bias joint 0 toward nominal hole x/y alignment
-            delta[0] = float(np.clip((hy - float(obj_arr[1])) * 2.0, -action_scale, action_scale))
-            delta[1] = 0.25 * action_scale
-            delta[3] = -0.25 * action_scale
+            dx_ee = np.array(
+                [
+                    np.clip((hx - float(obj_arr[0])) * 0.8, -0.005, 0.005),
+                    np.clip((hy - float(obj_arr[1])) * 0.8, -0.005, 0.005),
+                    -0.003 * (action_scale / 0.015 if action_scale > 0 else 1.0),
+                ],
+                dtype=np.float32,
+            )
         elif stage in ("contact", "insertion"):
-            delta[1] = 0.20 * action_scale
-            delta[3] = -0.30 * action_scale
-            delta[5] = 0.15 * action_scale
+            dx_ee = np.array(
+                [
+                    np.clip((hx - float(obj_arr[0])) * 0.5, -0.002, 0.002),
+                    np.clip((hy - float(obj_arr[1])) * 0.5, -0.002, 0.002),
+                    -0.004 * (action_scale / 0.015 if action_scale > 0 else 1.0),
+                ],
+                dtype=np.float32,
+            )
         elif stage == "recovery":
-            # Slight upward retraction + lateral dither
-            delta[1] = -0.35 * action_scale
-            delta[3] = 0.35 * action_scale
-            delta[0] = float(self._rng.uniform(-0.25 * action_scale, 0.25 * action_scale))
+            dx_ee = np.array(
+                [
+                    float(self._rng.uniform(-0.003, 0.003)),
+                    float(self._rng.uniform(-0.003, 0.003)),
+                    0.006,
+                ],
+                dtype=np.float32,
+            )
 
-        q_target = q_curr_arr + delta
-        return q_target.astype(np.float32), stage, self.STAGE_TO_MODE[stage]
+        if jacobian is None:
+            _, J = compute_franka_7dof_fk_and_jacobian(q_curr_arr)
+        else:
+            J = np.asarray(jacobian, dtype=np.float32)
+
+        dq_raw, min_sv, rej = compute_dls_ik_step(
+            J, dx_ee, damping=self.damping, min_sv_threshold=self.min_sv_threshold
+        )
+        if dq_raw is None or rej is not None:
+            res = ControllerStepResult(
+                q_target=np.clip(q_curr_arr, FRANKA_JOINT_LOWER_RAD, FRANKA_JOINT_UPPER_RAD).astype(np.float32),
+                task_stage="terminal",
+                operational_mode=4,
+                clipped=False,
+                clip_reasons=(),
+                rejected=True,
+                rejection_reason=rej or "ik_rejected",
+                min_singular_value=min_sv,
+            )
+            self.last_step_result = res
+            return res
+
+        clip_reasons: List[str] = []
+        dq_cmd = dq_raw / float(dt_s)
+
+        # 1. Acceleration limit enforcement
+        max_ddq = FRANKA_MAX_JOINT_ACC_RAD_S2 * float(dt_s)
+        dq_diff = dq_cmd - self._prev_dq
+        if bool(np.any(np.abs(dq_diff) > max_ddq)):
+            clip_reasons.append("joint_acceleration_limit")
+            dq_cmd = self._prev_dq + np.clip(dq_diff, -max_ddq, max_ddq)
+
+        # 2. Velocity limit enforcement
+        if bool(np.any(np.abs(dq_cmd) > FRANKA_MAX_JOINT_VEL_RAD_S)):
+            clip_reasons.append("joint_velocity_limit")
+            dq_cmd = np.clip(dq_cmd, -FRANKA_MAX_JOINT_VEL_RAD_S, FRANKA_MAX_JOINT_VEL_RAD_S)
+
+        q_unclipped = q_curr_arr + dq_cmd * float(dt_s)
+
+        # 3. Joint position limit enforcement
+        q_target = np.clip(q_unclipped, FRANKA_JOINT_LOWER_RAD, FRANKA_JOINT_UPPER_RAD).astype(np.float32)
+        if not np.allclose(q_target, q_unclipped, atol=1e-7):
+            clip_reasons.append("joint_position_limit")
+
+        self._prev_dq = ((q_target - q_curr_arr) / float(dt_s)).astype(np.float32)
+        res = ControllerStepResult(
+            q_target=q_target,
+            task_stage=stage,
+            operational_mode=self.STAGE_TO_MODE[stage],
+            clipped=len(clip_reasons) > 0,
+            clip_reasons=tuple(clip_reasons),
+            rejected=False,
+            rejection_reason=None,
+            min_singular_value=min_sv,
+        )
+        self.last_step_result = res
+        return res
+
+    def compute_action(
+        self,
+        *,
+        step_idx: int,
+        num_steps: int,
+        q_curr: np.ndarray,
+        obj_pos_m: np.ndarray,
+        hole_center_xyz: Tuple[float, float, float],
+        contact_force_n: Optional[np.ndarray],
+        action_scale: float,
+        dt_s: float = 0.01,
+        jacobian: Optional[np.ndarray] = None,
+    ) -> Tuple[np.ndarray, str, int]:
+        """Compute next 7-DoF joint-position target; raises ValueError if rejected."""
+        res = self.compute_safe_action(
+            step_idx=step_idx,
+            num_steps=num_steps,
+            q_curr=q_curr,
+            obj_pos_m=obj_pos_m,
+            hole_center_xyz=hole_center_xyz,
+            contact_force_n=contact_force_n,
+            action_scale=action_scale,
+            dt_s=dt_s,
+            jacobian=jacobian,
+        )
+        if res.rejected:
+            raise ValueError(f"Controller rejected unsafe/singular action: {res.rejection_reason}")
+        return res.q_target, res.task_stage, res.operational_mode
 
 
 def evaluate_episode_outcome(

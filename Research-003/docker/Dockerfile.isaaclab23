@@ -93,7 +93,7 @@ ARG OMNI_KIT_ACCEPT_EULA=""
 RUN git clone https://github.com/isaac-sim/IsaacLab.git "${ISAACLAB_PATH}" && \
     git -C "${ISAACLAB_PATH}" checkout "${ISAACLAB_COMMIT}" && \
     cd "${ISAACLAB_PATH}" && \
-    ACCEPT_EULA="${ACCEPT_EULA}" OMNI_KIT_ACCEPT_EULA="${OMNI_KIT_ACCEPT_EULA}" ./isaaclab.sh --install
+    TERM=xterm ACCEPT_EULA="${ACCEPT_EULA}" OMNI_KIT_ACCEPT_EULA="${OMNI_KIT_ACCEPT_EULA}" ./isaaclab.sh --install
 
 # Pinned franka_ros URDF/mesh reference (exact commit required by sim_assets.py)
 ARG FRANKA_ROS_COMMIT=ddd2fffd9de44b02ad15b4bbb2bfa2cec4d60d98

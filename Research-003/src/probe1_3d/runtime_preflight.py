@@ -23,6 +23,7 @@ TARGET_ARCH = "x86_64"
 REQUIRED_PYTHON_MAJOR_MINOR = (3, 11)
 MIN_GLIBC_VERSION = (2, 35)
 MIN_NVIDIA_DRIVER = (580, 65, 6)
+REQUIRED_NVIDIA_DRIVER_BRANCH = 580
 MIN_GPU_VRAM_MIB = 16384
 RECOMMENDED_GPU_VRAM_MIB = 24576
 MIN_SYSTEM_RAM_GIB = 32.0
@@ -244,9 +245,14 @@ def evaluate_runtime_compatibility(
 
     drv_parts = _parse_ver_tuple(snap.nvidia_driver_version) if snap.nvidia_driver_version else None
     if drv_parts is None:
-        blockers.append("NVIDIA driver version is missing/unverified (requires >= 580.65.06).")
+        blockers.append("NVIDIA driver version is missing/unverified (requires R580 >= 580.65.06).")
     elif (drv_parts + (0, 0, 0))[:3] < MIN_NVIDIA_DRIVER:
         blockers.append(f"NVIDIA driver {snap.nvidia_driver_version} < minimum 580.65.06.")
+    elif drv_parts[0] != REQUIRED_NVIDIA_DRIVER_BRANCH:
+        blockers.append(
+            f"NVIDIA driver {snap.nvidia_driver_version} is outside validated R580 branch "
+            f"(580.65.06 - 580.x) required by Isaac Sim 5.1.0; post-R580 drivers crash in librtx.scenedb.plugin.so."
+        )
 
     rt_ok, rt_err = _is_rt_capable_gpu(snap.gpu_name)
     if not rt_ok and rt_err is not None:

@@ -181,8 +181,18 @@ def train_probe1_world_model(
 
     if resume_from is not None:
         bundle = torch.load(resume_from, map_location="cpu", weights_only=False)
-        model.load_state_dict(bundle["state_dict"])
         if exact_resume and "optimizer_state_dict" in bundle and "scheduler_state_dict" in bundle:
+            if bundle.get("config_sha256") != model_cfg.config_sha256():
+                raise ValueError(
+                    f"Exact resume rejected: config_sha256 mismatch "
+                    f"{bundle.get('config_sha256')!r} != {model_cfg.config_sha256()!r}."
+                )
+            if bundle.get("dataset_sha256") != train_ds.dataset_sha256:
+                raise ValueError(
+                    f"Exact resume rejected: dataset_sha256 mismatch "
+                    f"{bundle.get('dataset_sha256')!r} != {train_ds.dataset_sha256!r}."
+                )
+            model.load_state_dict(bundle["state_dict"])
             optimizer.load_state_dict(bundle["optimizer_state_dict"])
             scheduler.load_state_dict(bundle["scheduler_state_dict"])
             normalizer = _restore_normalizer_state(bundle["normalizer_state"])
@@ -195,6 +205,7 @@ def train_probe1_world_model(
                 rng.bit_generator.state = bundle["numpy_rng_state"]
             resume_mode = "exact_resume"
         else:
+            model.load_state_dict(bundle["state_dict"])
             normalizer = fit_masked_train_normalizer(train_ds)
             resume_mode = "warm_start"
     else:

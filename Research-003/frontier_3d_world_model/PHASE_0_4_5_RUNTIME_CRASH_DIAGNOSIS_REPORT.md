@@ -1,54 +1,55 @@
 # HOROS PROBE-1 — Phase 0.4.5 Runtime Crash Diagnosis Report
 
-**Date:** 2026-12-15  
-**Base `main` Commit:** `eca46ba8e61d6d6e46acef0033f2549388db2f51` (PR #138 merged)  
+**Date:** 2026-12-16  
+**Base `main` Commit:** `5276ed7` (PR #145 merged)  
 **Branch:** `research/probe1-phase0-4-5-runtime-diagnosis`  
-**Status:** Diagnostic investigation only (`ZERO` paid GPU jobs launched in Phase 0.4.5)
+**Status:** Offline diagnostic investigation only (`ZERO` new GPU instances or cloud jobs launched during this diagnosis pass)
 
 ---
 
-## 1. Operation A Execution Evidence Table (Confirmed vs. Missing)
+## 1. Operation A Execution Evidence Table (Modal + Brev)
 
-| Job ID / App ID | Runtime & GPU | Driver | Isaac Sim / Lab | Last Successful Stage | Failure Stage | Exit / Signal | Available Logs & Reports | Missing Evidence |
-|---|---|---|---|---|---|---|---|---|
-| `phase03g-qual-01` (`ap-0Grik0Wy77eYYe1Ayv7meE`) | Modal Ubuntu 22.04, `4.19.0-gvisor`, `NVIDIA L40S` (`46068 MiB`) | `620.70.10` | `5.1.0.0` / `0.54.2` (`37ddf62`) | Container boot, CUDA (`torch.cuda`), `runtime_preflight` data collection | `runtime_preflight` version string mismatch (`5.1.0.0` vs `5.1.0`, `0.54.2` vs `2.3.x`) | `NOT_VERIFIED` | Archived `smoke_test_reports/phase03g-qual-01/phase03g_qualification_report.json` (`sha256: 54d86c1a...`) | Live Isaac Sim startup (never reached) |
-| `phase03g-qual-02` (`ap-hbXTR2d5lQvQmQCD3bj0GW`) | Modal Ubuntu 22.04, `NVIDIA L40S` (`48562 MiB` via `torch.cuda`) | `620.70.10` | `5.1.0.0` / `0.54.2` | `runtime_preflight` PASS; `AppLauncher` launched `isaaclab.python.headless.rendering.kit` | `carb.graphics-vulkan.plugin` (`VkResult: ERROR_INCOMPATIBLE_DRIVER`), missing `libXt.so.6`, `omni.physx.plugin` (`no suitable CUDA GPU`) | `returncode=0` (early `SimulationApp.close()` `SystemExit(0)` masked failure) | Modal run `stdout`/`stderr` in task log; stale `qual-01` report untouched after archival | Fresh `qual-02` JSON report (suppressed by `SimulationApp.close()`) |
-| `phase03g-qual-03` (`ap-u3KAytPzuUeNuhxCCT4rkR`) | Modal Ubuntu 22.04.5, `4.19.0-gvisor`, `NVIDIA L40S` (`46068 MB` Vulkan / `45508 MiB` CUDA) | `620.70.10` | `5.1.0.0` / `0.54.2` | `runtime_preflight` PASS, `libXt.so.6` resolved, **Vulkan GPU Foundation initialized** (`Graphics API: Vulkan`), `omni.physics.physx.plugin` & `omni.replicator.core` loaded | Native C++ crash in `librtx.scenedb.plugin.so!carbOnPluginStartup+0x3b4de` via `omni::usd::UsdManager::createHydraEngine` (`UptimeSeconds = 21`) | `returncode=1` (Breakpad crash; `modal_sim_app.py` rejected missing report) | Full `stdout`/`stderr` crash stack trace; archived prior report in `smoke_test_reports/archive/prior_20261215T124617Z_*` | Breakpad `.dmp` (`/opt/isaac_venv/.../915145de-69db-4c7a-570ac1a6-a52ef075.dmp`, `3277408 B`) not persisted off ephemeral container; `vulkaninfo --summary` output |
-
----
-
-## 2. Confirmed Facts vs. Hypotheses
-
-### Confirmed Observations
-1. `NVIDIA L40S` hardware, `CUDA`, `libXt.so.6`, and `gpu.foundation.plugin` Vulkan initialization (`Driver Version: 620.70.10 | Graphics API: Vulkan`) all succeeded on Modal in `phase03g-qual-03`.
-2. Immediately before the crash, `rtx.neuraylib.plugin` logged: `It appears that the "nvidia" kernel module is not loaded.`
-3. The fatal crash occurred natively inside `omni::usd::UsdManager::createHydraEngine` → `libomni.hydra.rtx.plugin.so` → `libcarb.scenerenderer-rtx.plugin.so` → `librtx.scenedb.plugin.so!carbOnPluginStartup+0x3b4de`.
-4. With PR #138 merged (`eca46ba`), an out-of-process supervisor (`--supervised`) persists pre-launch metadata, captures continuous `stdout`/`stderr` logs, survives child `SIGSEGV`/`os._exit(139)`, writes a `FAIL` JSON report with detached SHA-256 manifest, and rejects stale reports.
-
-### Remaining Hypotheses (Unverified Until Isolated Runtime Test)
-1. **H1 (Driver ABI mismatch):** Modal host driver `620.70.10` is outside Isaac Sim `5.1.0`'s validated R580 (`580.65.06+`) driver branch; bypassing `--/rtx/verifyDriverVersion/enabled=false` allowed GPU Foundation to start, after which `librtx.scenedb.plugin.so` faulted on `620.70.10`.
-2. **H2 (gVisor `nvproxy` / missing `nvidia` kernel module visibility):** `librtx.scenedb.plugin.so` or `rtx.neuraylib.plugin` relies on kernel-module/ioctl behavior or `/proc/driver/nvidia` / `lsmod` semantics not exposed identically by `4.19.0-gvisor`.
-3. **H3 (Physics-only bypasses `createHydraEngine`):** Running `AppLauncher(headless=True, enable_cameras=False)` + `LivePegInHoleSceneSpec(enable_cameras=False)` + `sim.step(render=False)` may avoid `librtx.scenedb.plugin.so` entirely (`NOT_VERIFIED` until executed live).
+| Job ID / Run Ref | Provider, Kernel & GPU | Driver | Isaac Sim / Lab | Last Successful Stage | Failure Stage | Exit / Signal | Preserved Logs & Artifacts |
+|---|---|---|---|---|---|---|---|
+| `phase03g-qual-01` (`ap-0Grik0Wy77eYYe1Ayv7meE`) | Modal Ubuntu 22.04, `4.19.0-gvisor`, `NVIDIA L40S` (`46068 MiB`) | `620.70.10` | `5.1.0.0` / `0.54.2` (`37ddf62`) | Container boot, CUDA (`torch.cuda`), `runtime_preflight` probe | `runtime_preflight` version string mismatch (`5.1.0.0` vs `5.1.0`, `0.54.2` vs `2.3.x`) | `NOT_VERIFIED` | `phase03g_qualification_report.json` (`sha256: 54d86c1a...`) |
+| `phase03g-qual-02` (`ap-hbXTR2d5lQvQmQCD3bj0GW`) | Modal Ubuntu 22.04, `NVIDIA L40S` (`48562 MiB` via `torch.cuda`) | `620.70.10` | `5.1.0.0` / `0.54.2` | `runtime_preflight` PASS; `AppLauncher` launched `isaaclab.python.headless.rendering.kit` | `carb.graphics-vulkan.plugin` (`VkResult: ERROR_INCOMPATIBLE_DRIVER`), missing `libXt.so.6`, `omni.physx.plugin` (`no suitable CUDA GPU`) | `returncode=0` (early `SimulationApp.close()` masked failure) | Modal task `stdout`/`stderr` log |
+| `phase03g-qual-03` (`ap-u3KAytPzuUeNuhxCCT4rkR`) | Modal Ubuntu 22.04.5, `4.19.0-gvisor`, `NVIDIA L40S` (`46068 MB` Vulkan / `45508 MiB` CUDA) | `620.70.10` | `5.1.0.0` / `0.54.2` | `runtime_preflight` PASS, `libXt.so.6` resolved, `gpu.foundation.plugin` Vulkan initialized (`Graphics API: Vulkan`), `omni.physics.physx.plugin` & `omni.replicator.core` loaded | Native C++ crash in `librtx.scenedb.plugin.so!carbOnPluginStartup+0x3b4de` via `omni::usd::UsdManager::createHydraEngine` (`UptimeSeconds = 21`) | `returncode=1` (Breakpad crash; missing report rejected) | Modal `stdout`/`stderr` stack trace (`915145de-69db-4c7a-570ac1a6-a52ef075.dmp` lost on ephemeral container) |
+| `phase03g-brev-qual-01` (`horos-probe1-operation-a`, ID `gixntelmwv`) | NVIDIA Brev / AWS `g6e.2xlarge`, **native Linux `6.8.0-1073-aws`** (non-gVisor), `NVIDIA L40S` (`46068 MiB`) | `595.112.13` | `5.1.0.0` / `0.54.2` (`37ddf62`) | Host & container `brev_runtime_preflight.py` (`READY_FOR_BREV_QUALIFICATION`), `vulkaninfo --summary` (`Vulkan 1.3.204`, `NVIDIA L40S`), `gpu.foundation.plugin` Vulkan initialized, `omni.physics.physx.plugin` & `omni.replicator.core` loaded | Native C++ crash in `librtx.scenedb.plugin.so!carbOnPluginStartup+0x3b4de` via `omni::usd::UsdContext::newStage()` → `omni::usd::UsdManager::createHydraEngine` (`UptimeSeconds = 11`) | `returncode=-11` (`SIGSEGV`) | Local preserved bundle: `phase03g_qualification_report.json` (`13470 B`, `sha256: 5dfc9750...`), `.manifest.json`, `child.stdout.log`, `child.stderr.log` (`DumpId: 9c1e8be0-5940-4202-2d6de888-b5c6c6f4`), `brev_host_preflight.json`, `brev_container_preflight.json`, `docker_build.log` |
 
 ---
 
-## 3. Eleven-Stage Startup & Rendering Diagnostic Matrix
+## 2. Common Crash Signature (Modal vs. Brev)
 
-Defined in code at `Research-003/src/probe1_3d/phase045_runtime_diagnosis.py` (`ELEVEN_STAGE_DIAGNOSTIC_MATRIX`):
+Both `phase03g-qual-03` (Modal, `4.19.0-gvisor`, driver `620.70.10`) and `phase03g-brev-qual-01` (Brev/AWS `g6e.2xlarge`, native Linux `6.8.0-1073-aws`, driver `595.112.13`) died with the **exact same native C++ backtrace** during `AppLauncher(headless=True, enable_cameras=True)` initialization of `/opt/IsaacLab/apps/isaaclab.python.headless.rendering.kit`:
 
-| Stage | Name | Local CPU Testable? | Requires Approved GPU? |
-|---|---|---|---|
-| 1 | Python process startup and dependency imports | Yes (`can_run_without_gpu=True`) | No |
-| 2 | Isaac Sim Kit startup and clean shutdown | No | Yes |
-| 3 | Empty USD stage creation | No | Yes |
-| 4 | Empty Isaac Lab `SimulationContext` initialization | No | Yes |
-| 5 | Empty scene with physics stepping and rendering disabled | No | Yes |
-| 6 | Franka asset loading without rendering | No | Yes |
-| 7 | RTX Hydra engine initialization (`createHydraEngine`) | No | Yes |
-| 8 | Headless RTX rendering without cameras | No | Yes |
-| 9 | Single RGB camera initialization | No | Yes |
-| 10 | Single depth camera initialization | No | Yes |
-| 11 | Complete two-camera RGB-D scene | No | Yes |
+```text
+026: libomni.usd.so!omni::usd::UsdContext::newStage()+0x17c
+014: libomni.usd.so!omni::usd::UsdManager::createHydraEngine(char const*, omni::usd::UsdContext*)+0x85
+012: libomni.usd.so!omni::usd::UsdManager::destroyHydraEngine(unsigned int)+0x3b7
+009: libomni.hydra.rtx.plugin.so!+0x4459
+006-008: libcarb.scenerenderer-rtx.plugin.so!...
+004: librtx.scenedb.plugin.so!carbOnPluginStartup+0x3b4de
+001-003: librtx.scenedb.plugin.so!std::vector<std::tuple<char const*, float, float, unsigned int, unsigned int, unsigned int>...>::_M_realloc_insert...
+000: libc.so.6!__sigaction+0x50  (SIGSEGV, returncode=-11)
+```
+
+---
+
+## 3. Confirmed Findings vs. Hypotheses
+
+### Confirmed Findings
+1. **The crash is NOT gVisor-only:** Brev `phase03g-brev-qual-01` ran on a native AWS Linux kernel (`6.8.0-1073-aws`) with `nvidia`, `nvidia_uvm`, `nvidia_modeset`, `nvidia_fs`, and `ecc` kernel modules loaded, `vulkaninfo --summary` passing (`Vulkan 1.3.204`, `NVIDIA L40S`, driver `595.112.13`), and zero `"nvidia kernel module is not loaded"` warnings — yet it crashed at the exact same symbol (`librtx.scenedb.plugin.so!carbOnPluginStartup+0x3b4de`).
+2. **Both failing environments used post-R580 driver branches:** Modal used `620.70.10` and Brev's AWS DLAMI used `595.112.13`. Neither tested environment ran Isaac Sim `5.1.0`'s validated **R580 production branch (`580.65.06+`)**.
+3. **Codebase bypassed Kit's driver-version check:** `Research-003/scripts/run_phase03g_qualification.py:136` sets `kit_args = "--/rtx/verifyDriverVersion/enabled=false"`, suppressing Isaac Sim `5.1.0`'s built-in driver compatibility gate and allowing `gpu.foundation.plugin` to proceed into `librtx.scenedb.plugin.so` on unvalidated R595/R620 drivers.
+4. **Crash-safe supervisor works end-to-end:** On Brev `phase03g-brev-qual-01`, `--supervised` captured full `stdout`/`stderr`, survived child `SIGSEGV`, wrote `overall_status: "FAIL"` with `01_modal_gpu_allocation_and_identity=PASS`, `02..10=NOT_VERIFIED`, `11_artifact_persistence_and_integrity=PASS`, and verified the detached SHA-256 manifest (`5dfc9750dfa37662c1cd36c4d82d5cc6ae060762c871176fe656b67cbdfe206f`, `13470` bytes).
+5. **Container build & storage operational findings on Brev/AWS:**
+   - `isaaclab.sh` runs `set -e` and `tabs 4`, which fails with `'ansi+tabs': unknown terminal type.` when `TERM=dumb` in non-interactive `docker build`; passing `TERM=xterm` resolves it without changing pinned dependencies.
+   - Docker 29 uses `/var/lib/containerd` (containerd overlayfs snapshotter) for image extraction; on `g6e.2xlarge`, `/var/lib/containerd` must reside on `/opt/dlami/nvme` (391 GB free) rather than `/dev/root` (62 GB free).
+
+### Hypotheses (Remaining Uncertainties)
+1. **H1 — Primary Most Likely Cause (R595/R620 vs. R580 Driver ABI Mismatch):** Isaac Sim `5.1.0` (`Kit 107.3.3`, `lib_isaacSim_buildVersion = 5.1.0-rc.19`) RTX SceneDB (`librtx.scenedb.plugin.so`) segfaults during `carbOnPluginStartup` on R595 (`595.112.13`) and R620 (`620.70.10`) drivers due to driver/Vulkan-RTX ABI incompatibility outside the validated R580 (`580.65.06+`) branch. *Status: Unverified until tested live on an R580 (`580.65.06`–`580.x`) native Linux L40S/L4/RTX 4090 host.*
+2. **H2 — Secondary Container/Kit Factor (Headless Rendering Kit / ComputeCache / IPC):** `carb.windowing-glfw.plugin` logged 6 startup warnings (`failed to open the default display`), and `docker run` did not pass `--ipc=host` or mount `~/.nv/ComputeCache` / `/isaac-sim/.cache`. While GLFW warnings are normal in headless mode, missing `ComputeCache` or Kit experience flags (`isaaclab.python.headless.rendering.kit` vs `--no-window`) could contribute if R580 alone does not resolve the crash.
+3. **H3 — `--physics-only` Path:** Running `AppLauncher(headless=True, enable_cameras=False)` + `LivePegInHoleSceneSpec(enable_cameras=False)` + `sim.step(render=False)` may avoid `createHydraEngine` / `librtx.scenedb.plugin.so` and validate Stages 2–6 independently. *Status: `NOT_VERIFIED` live.*
 
 ---
 
@@ -61,4 +62,4 @@ Inspected `Research-003/scripts/run_phase03g_qualification.py` and `Research-003
   - Physics loop calls `sim.step(render=False)`.
   - `obs["rgbd_frames_valid"] = None` and `obs["rtx_rendering_verified"] = None`.
   - `evaluate_eleven_point_runtime_evidence()` marks `04_rtx_rendering_capability` and `10_camera_rgbd_frames` as **`NOT_VERIFIED`**, and `_aggregate_eleven_checks()` returns **`NOT_VERIFIED`** (never `PASS`), with exit code `1`.
-- Verified by `audit_physics_only_report()` and automated regression tests in `test_phase045_runtime_diagnosis.py`.
+- Verified offline by `audit_physics_only_report()` and automated regression tests in `test_phase045_runtime_diagnosis.py`.

@@ -1,31 +1,21 @@
-# HOROS PROBE-1 — Phase 0.4.9 Corrected R580 Execution Plan
+# HOROS PROBE-1 — Phase 0.4.9 / 0.4.10 Corrected R580 Execution Plan
 
 **Status:** `PENDING_FOUNDER_AUTHORIZATION` (`ZERO` GPUs provisioned, `$0.00` spent)  
-**Scope:** Stages A–C (`--physics-only` smoke test) ONLY. Stage D (Operation A) requires separate founder authorization and a verified `--physics-only` report (`--physics-only-report` + `--approve-operation-a`).
+**Proposed Limits (Supersedes 45-Minute Proposal):** **`$5.00 USD` hard spend ceiling** | **`75-minute` (`4500s`) wall-clock deadline** (clock starts **before** `brev create`)  
+**Scope:** Stages A–C (`--physics-only`) ONLY. Stage D / Operation A is **excluded** and requires a verified `--physics-only` report (`--physics-only-report` + `--approve-operation-a`) and separate founder authorization.
 
 ---
 
-## Step-by-Step Fail-Closed Procedure (Do Not Execute Without Approval)
+## Step-by-Step Guarded Execution Sequence (Do Not Execute Without Approval)
 
-1. **Pre-Provisioning Checks (Zero Cost):** Confirm `brev ls` = 0 active instances and `origin/main` CI green.
-2. **GPU Instance Creation (Only After Explicit Founder Authorization):**
-   `brev create horos-probe1-r580-phys --type g6e.2xlarge --min-disk 150 --rebootable`
-3. **Initial Driver Inspection:** Run `nvidia-smi` and `mokutil --sb-state 2>/dev/null || true`. If already `580.65.06 <= driver < 581.0.0`, skip Step 4–5.
-4. **R580 Installation (Option A Primary — Narrow Purge):**
-   - `sudo systemctl stop docker.socket docker containerd`
-   - Narrow purge (`nvidia-driver-*`, `nvidia-dkms-*`, `nvidia-kernel-*`, `nvidia-utils-*`, `libnvidia-gl-*`, `libnvidia-compute-*`, `libnvidia-decode-*`, `libnvidia-encode-*`, `libnvidia-cfg1-*`)
-   - `sudo add-apt-repository -y restricted multiverse && sudo apt-get update`
-   - `sudo apt-get install -y nvidia-driver-580-server-open nvidia-container-toolkit`
-   - `sudo apt-mark hold nvidia-driver-580-server-open nvidia-dkms-580-server-open nvidia-utils-580-server`
-   - `sudo nvidia-ctk runtime configure --runtime=docker --set-as-default`
-5. **Reboot & Recovery:** `sudo reboot`. Wait for SSH; if `nvidia-smi` fails after reboot, attempt Option B (`580.65.06` `.run -m=kernel-open --dkms` if Secure Boot is off) or **immediately `brev delete`** and abort.
-6. **Post-Reboot Driver Verification:** Confirm `nvidia-smi` shows `580.65.06 <= driver < 581.0.0` and `lsmod | grep nvidia` shows `nvidia`, `nvidia_uvm`, `nvidia_modeset`. **STOP & DELETE on mismatch.**
-7. **Host Preflight + NVMe Setup:** Move Docker `data-root` and `/var/lib/containerd` to `/opt/dlami/nvme`; run `brev_runtime_preflight.py --host-only --skip-vulkan` -> require `READY_FOR_BREV_QUALIFICATION`. **STOP & DELETE on failure.**
-8. **Docker & GPU Runtime Validation:** `docker run --rm --gpus all ubuntu:22.04 nvidia-smi`.
-9. **Container Build & Validation:** `docker build -f Research-003/docker/Dockerfile.isaaclab23 --build-arg ACCEPT_EULA=Y --build-arg OMNI_KIT_ACCEPT_EULA=YES -t horos-probe1-isaaclab23:r580 .`, then run `vulkaninfo --summary` + `brev_runtime_preflight.py --no-docker` inside container -> require `READY_FOR_BREV_QUALIFICATION`.
-10. **Physics-Only Smoke Test:** Run `run_phase03g_qualification.py --supervised --physics-only --provider nvidia_brev --job-id phase03g-r580-phys-01 --execute ...`. **STOP immediately on failure or budget violation.**
-11. **Artifact Preservation & SHA-256 Verification:** `brev copy` `/home/ubuntu/workspace/horos_artifacts` locally and verify `phase03g_qualification_report.json` against `phase03g_qualification_report.manifest.json`.
-12. **Mandatory Instance Deletion:** `brev delete horos-probe1-r580-phys` and verify `brev ls` shows `0` active instances (always executed on both `PASS` and `FAIL`).
+1. **Pre-Provisioning Checks:** Revalidate `brev search gpu` pricing (`--hourly-rate-usd`), confirm `brev ls` = 0 active instances, and verify `StageACBudgetAndDeadlineGuard` starts **before** provisioning.
+2. **Provisioning (`brev create horos-probe1-r580-phys --type g6e.2xlarge --min-disk 150 --rebootable`):** Bounded by the 75-minute deadline; fail closed if instance name/ID is missing.
+3. **Initial Driver Inspection & R580 Install/Reboot:** Narrow APT purge + `nvidia-driver-580-server-open` + `nvidia-container-toolkit` + `sudo reboot` (all elapsed time counts toward the 75-minute clock and `$5.00` budget).
+4. **Post-Reboot Verification & Host Preflight:** Confirm `580.65.06 <= driver < 581.0.0`, relocate Docker/containerd to `/opt/dlami/nvme`, run `brev_runtime_preflight.py --host-only --skip-vulkan` -> `READY_FOR_BREV_QUALIFICATION`.
+5. **Container Build & Physics-Only Smoke Test:** Check `guard.check_limits(...)` before `docker build` and before `run_phase03g_qualification.py --supervised --physics-only --provider nvidia_brev --execute ...`.
+6. **Artifact Preservation & Idempotent Cleanup:** Always execute `brev copy`, verify SHA-256 manifest, run `cleanup_brev_instance_idempotent()`, and record timestamps, elapsed time, estimated accrued cost (marked as estimate, not confirmed billing), and cleanup outcome.
 
-**Separate Operation A Gate (Future, Only After Stage C `PASS` + Separate Founder Approval):**
-Must pass `--physics-only-report <path> --approve-operation-a --provider nvidia_brev` to `run_phase03g_qualification.py`.
+## Operator Procedure on Failures
+- **Wall-Clock Timeout / `$5.00` Budget Violation:** Subprocess tree is killed immediately, `cleanup_brev_instance_idempotent()` deletes the instance and verifies `brev ls`, and execution stops.
+- **Driver Mismatch / Failed Preflight / Failed Physics-Only:** Preserve logs if present, run `brev delete` immediately, verify `brev ls` = 0, and **do not** proceed to Stage D.
+- **Failed Deletion (`DELETE_FAILED`):** Immediately run `brev delete <instance>` manually and confirm deletion in the Brev web console.

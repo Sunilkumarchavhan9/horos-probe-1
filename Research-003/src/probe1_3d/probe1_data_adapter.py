@@ -71,8 +71,8 @@ class ActionContractSpec:
 SUPPORTED_ACTION_CONTRACTS: Dict[str, ActionContractSpec] = {
     "ee_delta_pose_world_m_rad_per_10ms": ActionContractSpec(
         action_representation="ee_delta_pose_world_m_rad_per_10ms",
-        action_dim=7,
-        units="(dx_m, dy_m, dz_m, droll_rad, dpitch_rad, dyaw_rad, gripper_cmd) per 10ms step",
+        action_dim=6,
+        units="(dx_m, dy_m, dz_m, droll_rad, dpitch_rad, dyaw_rad) per 10ms step (or 7D with gripper)",
         coordinate_frame="env_world_frame",
         control_hz=100,
         observation_hz=20,
@@ -117,8 +117,9 @@ def validate_action_contract(
         )
     spec = SUPPORTED_ACTION_CONTRACTS[action_representation]
     arr = np.asarray(actions, dtype=np.float32)
-    if arr.ndim != 2 or arr.shape[1] != spec.action_dim:
-        raise ValueError(f"Actions must have shape (T, {spec.action_dim}), got {arr.shape}.")
+    allowed_dims = (6, 7) if action_representation == "ee_delta_pose_world_m_rad_per_10ms" else (spec.action_dim,)
+    if arr.ndim != 2 or arr.shape[1] not in allowed_dims:
+        raise ValueError(f"Actions must have shape (T, {allowed_dims}), got {arr.shape}.")
     if not bool(np.isfinite(arr).all()):
         raise ValueError("Actions contain non-finite values.")
     if int(control_hz) != spec.control_hz or int(observation_hz) != spec.observation_hz:
@@ -254,11 +255,28 @@ def _compute_trajectory_sha256(states_37d: np.ndarray, actions: np.ndarray) -> s
     return h.hexdigest()
 
 
+def _extract_subactions(sub: np.ndarray, subaction_mode: str) -> np.ndarray:
+    if sub.ndim == 2:
+        return sub
+    if sub.ndim != 3:
+        raise ValueError(f"control_subactions must be 2D or 3D, got {sub.shape}.")
+    if subaction_mode == "first":
+        return sub[:, 0, :]
+    if subaction_mode == "last":
+        return sub[:, -1, :]
+    if subaction_mode == "mean":
+        return sub.mean(axis=1)
+    if subaction_mode == "sum":
+        return sub.sum(axis=1)
+    raise ValueError(f"Unsupported subaction_mode={subaction_mode!r}; expected first|last|mean|sum.")
+
+
 def load_hdf5_episode_for_probe1(
     path: Path | str,
     *,
     context_spec: Optional[PhysicalContextSpec] = None,
     expected_action_representation: Optional[str] = None,
+    subaction_mode: str = "first",
     require_object_velocities: bool = True,
     require_context: bool = False,
 ) -> Probe1EpisodeData:
@@ -276,32 +294,39 @@ def load_hdf5_episode_for_probe1(
         ts = np.asarray(obs["timestamps_s"], dtype=np.float64)
         validate_episode_timestamps(ts, observation_hz=observation_hz)
 
-        q = np.asarray(obs["joint_pos_rad"], dtype=np.float32)
-        dq = np.asarray(obs["joint_vel_rad_s"], dtype=np.float32)
+        q_key = "joint_positions_rad" if "joint_positions_rad" in obs else "joint_pos_rad"
+        dq_key = "joint_velocities_rad_s" if "joint_velocities_rad_s" in obs else "joint_vel_rad_s"
+        obj_pos_key = "obj_pos_m" if "obj_pos_m" in priv else "object_pos_m"
+        obj_quat_key = "obj_quat_wxyz" if "obj_quat_wxyz" in priv else "object_quat_wxyz"
+        obj_vel_key = "obj_lin_vel_m_s" if "obj_lin_vel_m_s" in priv else "object_lin_vel_m_s"
+        obj_ang_key = "obj_ang_vel_rad_s" if "obj_ang_vel_rad_s" in priv else "object_ang_vel_rad_s"
+
+        q = np.asarray(obs[q_key], dtype=np.float32)
+        dq = np.asarray(obs[dq_key], dtype=np.float32)
         ee_pos = np.asarray(obs["ee_pos_m"], dtype=np.float32)
         ee_quat = normalize_quat_wxyz(np.asarray(obs["ee_quat_wxyz"], dtype=np.float32))
         ee_vel = np.asarray(obs["ee_vel_m_s"], dtype=np.float32)
-        obj_pos = np.asarray(priv["object_pos_m"], dtype=np.float32)
-        obj_quat = normalize_quat_wxyz(np.asarray(priv["object_quat_wxyz"], dtype=np.float32))
+        obj_pos = np.asarray(priv[obj_pos_key], dtype=np.float32)
+        obj_quat = normalize_quat_wxyz(np.asarray(priv[obj_quat_key], dtype=np.float32))
 
         t_len = ts.shape[0]
         state_feature_mask = np.ones((t_len, CANONICAL_STATE_DIM), dtype=np.float32)
 
-        if "object_lin_vel_m_s" in priv:
-            obj_vel = np.asarray(priv["object_lin_vel_m_s"], dtype=np.float32)
+        if obj_vel_key in priv:
+            obj_vel = np.asarray(priv[obj_vel_key], dtype=np.float32)
             lin_vel_avail = True
         elif require_object_velocities:
-            raise ValueError(f"Episode {episode_id!r} missing required 'object_lin_vel_m_s'.")
+            raise ValueError(f"Episode {episode_id!r} missing required 'object_lin_vel_m_s' / 'obj_lin_vel_m_s'.")
         else:
             obj_vel = np.zeros_like(obj_pos)
             state_feature_mask[:, STATE_SLICES_37D["obj_lin_vel_m_s"]] = 0.0
             lin_vel_avail = False
 
-        if "object_ang_vel_rad_s" in priv:
-            obj_ang = np.asarray(priv["object_ang_vel_rad_s"], dtype=np.float32)
+        if obj_ang_key in priv:
+            obj_ang = np.asarray(priv[obj_ang_key], dtype=np.float32)
             ang_vel_avail = True
         elif require_object_velocities:
-            raise ValueError(f"Episode {episode_id!r} missing required 'object_ang_vel_rad_s'.")
+            raise ValueError(f"Episode {episode_id!r} missing required 'object_ang_vel_rad_s' / 'obj_ang_vel_rad_s'.")
         else:
             obj_ang = np.zeros_like(obj_pos)
             state_feature_mask[:, STATE_SLICES_37D["obj_ang_vel_rad_s"]] = 0.0
@@ -311,13 +336,15 @@ def load_hdf5_episode_for_probe1(
         if states_37d.shape != (t_len, CANONICAL_STATE_DIM) or not bool(np.isfinite(states_37d).all()):
             raise ValueError(f"Expected finite ({t_len}, 37) state, got {states_37d.shape}.")
 
-        if "actions" in obs:
+        if "action_values" in obs:
+            actions = np.asarray(obs["action_values"], dtype=np.float32)
+        elif "actions" in obs:
             actions = np.asarray(obs["actions"], dtype=np.float32)
         elif "control_subactions" in obs:
             sub = np.asarray(obs["control_subactions"], dtype=np.float32)
-            actions = sub[:, 0, :] if sub.ndim == 3 else sub
+            actions = _extract_subactions(sub, subaction_mode)
         else:
-            raise KeyError("HDF5 observables missing 'actions' or 'control_subactions'.")
+            raise KeyError("HDF5 observables missing 'action_values', 'actions', or 'control_subactions'.")
 
         validate_action_contract(
             action_repr,

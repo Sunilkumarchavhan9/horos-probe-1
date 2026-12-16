@@ -130,13 +130,27 @@ def _probe_container_graphics_environment(expected_gpu_name: Optional[str]) -> D
     }
 
 
-def _launch_isaaclab_app(*, enable_cameras: bool = True) -> Any:  # pragma: no cover - requires live Isaac Sim 5.1.0
+def build_isaaclab_kit_args(*, allow_driver_bypass: bool = False) -> str:
+    """Return Kit CLI args for AppLauncher; never bypass driver verification by default."""
+    if allow_driver_bypass:
+        return "--/rtx/verifyDriverVersion/enabled=false"
+    return ""
+
+
+def _launch_isaaclab_app(
+    *,
+    enable_cameras: bool = True,
+    allow_driver_bypass: bool = False,
+) -> Any:  # pragma: no cover - requires live Isaac Sim 5.1.0
     from isaaclab.app import AppLauncher  # type: ignore
 
-    kit_args = "--/rtx/verifyDriverVersion/enabled=false"
-    try:
-        app_launcher = AppLauncher(headless=True, enable_cameras=enable_cameras, kit_args=kit_args)
-    except TypeError:
+    kit_args = build_isaaclab_kit_args(allow_driver_bypass=allow_driver_bypass)
+    if kit_args:
+        try:
+            app_launcher = AppLauncher(headless=True, enable_cameras=enable_cameras, kit_args=kit_args)
+        except TypeError:
+            app_launcher = AppLauncher(headless=True, enable_cameras=enable_cameras)
+    else:
         app_launcher = AppLauncher(headless=True, enable_cameras=enable_cameras)
     return app_launcher.app
 
@@ -145,6 +159,7 @@ def _collect_live_observations(
     output_dir: Path,
     *,
     physics_only: bool = False,
+    allow_driver_bypass: bool = False,
 ) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim 5.1.0
     """Execute live Isaac Sim 5.1.0 / Isaac Lab v2.3.2 50-step qualification and return observations."""
     smi = _query_nvidia_smi()
@@ -170,7 +185,14 @@ def _collect_live_observations(
 
     simulation_app: Any = None
     try:
-        simulation_app = _launch_isaaclab_app(enable_cameras=False) if physics_only else _launch_isaaclab_app()
+        if allow_driver_bypass:
+            simulation_app = (
+                _launch_isaaclab_app(enable_cameras=False, allow_driver_bypass=True)
+                if physics_only
+                else _launch_isaaclab_app(allow_driver_bypass=True)
+            )
+        else:
+            simulation_app = _launch_isaaclab_app(enable_cameras=False) if physics_only else _launch_isaaclab_app()
 
         import torch  # type: ignore
         import isaacsim  # type: ignore
@@ -439,6 +461,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--eula-version", default="NVIDIA-Isaac-Sim-5.1.0-EULA")
     parser.add_argument("--eula-source", default="cli_explicit_flag")
     parser.add_argument("--physics-only", action="store_true")
+    parser.add_argument("--allow-unverified-driver-bypass", action="store_true")
     parser.add_argument("--supervised", action="store_true")
     parser.add_argument("--worker-child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -525,11 +548,18 @@ def main(argv: Optional[list[str]] = None) -> int:
             manifest_path=manifest_path,
         )
 
-    obs = (
-        _collect_live_observations(args.output_dir, physics_only=True)
-        if args.physics_only
-        else _collect_live_observations(args.output_dir)
-    )
+    if args.allow_unverified_driver_bypass:
+        obs = (
+            _collect_live_observations(args.output_dir, physics_only=True, allow_driver_bypass=True)
+            if args.physics_only
+            else _collect_live_observations(args.output_dir, allow_driver_bypass=True)
+        )
+    else:
+        obs = (
+            _collect_live_observations(args.output_dir, physics_only=True)
+            if args.physics_only
+            else _collect_live_observations(args.output_dir)
+        )
     # Checks 01..10 are evaluated from live observations; check 11 is verified via
     # the detached sidecar manifest WITHOUT modifying report_path after writing.
     checks = evaluate_eleven_point_runtime_evidence(

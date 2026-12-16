@@ -61,7 +61,7 @@ class HostSystemSnapshot:
 
 
 def _parse_ver_tuple(ver_str: str) -> Optional[Tuple[int, ...]]:
-    m = re.match(r"^\s*(\d+(?:\.\d+)*)", str(ver_str))
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)*)\s*", str(ver_str))
     if not m:
         return None
     return tuple(int(p) for p in m.group(1).split("."))

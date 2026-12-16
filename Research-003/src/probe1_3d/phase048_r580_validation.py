@@ -39,7 +39,6 @@ PHYSICS_ONLY_REQUIRED_PASS_CHECKS = (
     "07_franka_scene_initialization",
     "08_physics_stepping",
     "09_gravity_and_contact_measurable",
-    "11_artifact_persistence_and_integrity",
 )
 
 
@@ -155,10 +154,23 @@ def should_proceed_to_operation_a(
     physics_only_report: Optional[Dict[str, Any]],
     *,
     full_qual_authorized: bool = False,
+    report_path: Optional[Path] = None,
+    manifest_path: Optional[Path] = None,
 ) -> Tuple[bool, str]:
-    """Fail-closed stage gate: stop if physics-only failed or Operation A is unauthorized."""
+    """Fail-closed stage gate: stop if physics-only failed, manifest invalid, or Operation A unauthorized."""
+    if report_path is not None:
+        from probe1_3d.phase03g_qualification import verify_report_against_detached_manifest
+
+        m_path = manifest_path or report_path.with_suffix(".manifest.json")
+        art = verify_report_against_detached_manifest(report_path, m_path)
+        if art.status != "PASS":
+            return False, f"STOPPED: physics-only artifact manifest check failed: {art.failure_reason}"
+
     if physics_only_report is None:
         return False, "NOT_VERIFIED: physics-only smoke test has not been executed."
+
+    if physics_only_report.get("overall_status") == "FAIL":
+        return False, f"STOPPED: physics-only stage overall_status=FAIL ({physics_only_report.get('reason')})."
 
     checks = physics_only_report.get("checks", {})
     failed_or_missing = [

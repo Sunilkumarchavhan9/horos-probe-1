@@ -461,6 +461,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--eula-version", default="NVIDIA-Isaac-Sim-5.1.0-EULA")
     parser.add_argument("--eula-source", default="cli_explicit_flag")
     parser.add_argument("--physics-only", action="store_true")
+    parser.add_argument("--physics-only-report", type=Path, default=None)
+    parser.add_argument("--approve-operation-a", action="store_true")
+    parser.add_argument("--provider", default="modal")
     parser.add_argument("--allow-unverified-driver-bypass", action="store_true")
     parser.add_argument("--supervised", action="store_true")
     parser.add_argument("--worker-child", action="store_true", help=argparse.SUPPRESS)
@@ -501,6 +504,22 @@ def main(argv: Optional[list[str]] = None) -> int:
             gate.require_valid_eula_record()
         except (PermissionError, ValueError) as exc:
             approval_error = str(exc)
+
+    if approval_error is None and args.execute and not args.physics_only and args.physics_only_report is not None:
+        from probe1_3d.phase048_r580_validation import should_proceed_to_operation_a
+
+        phys_rep = (
+            json.loads(args.physics_only_report.read_text(encoding="utf-8"))
+            if args.physics_only_report.exists()
+            else None
+        )
+        ok_op_a, gate_reason = should_proceed_to_operation_a(
+            phys_rep,
+            full_qual_authorized=bool(args.approve_operation_a),
+            report_path=args.physics_only_report,
+        )
+        if not ok_op_a:
+            approval_error = gate_reason
 
     if approval_error is not None or preflight.get("status") != "READY_FOR_SMOKE_TEST":
         checks = evaluate_eleven_point_runtime_evidence(
@@ -562,21 +581,39 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
     # Checks 01..10 are evaluated from live observations; check 11 is verified via
     # the detached sidecar manifest WITHOUT modifying report_path after writing.
-    checks = evaluate_eleven_point_runtime_evidence(
-        gpu_name=obs["gpu_name"],
-        driver_version=obs["driver_version"],
-        cuda_available=obs["cuda_available"],
-        vulkan_initialized=obs["vulkan_initialized"],
-        rtx_rendering_verified=obs["rtx_rendering_verified"],
-        isaacsim_version=obs["isaacsim_version"],
-        isaaclab_version=obs["isaaclab_version"],
-        franka_initialized=obs["franka_initialized"],
-        physics_stepped=obs["physics_stepped"],
-        gravity_drop_m=obs["gravity_drop_m"],
-        contact_force_finite=obs["contact_force_finite"],
-        rgbd_frames_valid=obs["rgbd_frames_valid"],
-        evidence_location=str(report_path),
-    )
+    if args.provider != "modal":
+        checks = evaluate_eleven_point_runtime_evidence(
+            gpu_name=obs["gpu_name"],
+            driver_version=obs["driver_version"],
+            cuda_available=obs["cuda_available"],
+            vulkan_initialized=obs["vulkan_initialized"],
+            rtx_rendering_verified=obs["rtx_rendering_verified"],
+            isaacsim_version=obs["isaacsim_version"],
+            isaaclab_version=obs["isaaclab_version"],
+            franka_initialized=obs["franka_initialized"],
+            physics_stepped=obs["physics_stepped"],
+            gravity_drop_m=obs["gravity_drop_m"],
+            contact_force_finite=obs["contact_force_finite"],
+            rgbd_frames_valid=obs["rgbd_frames_valid"],
+            evidence_location=str(report_path),
+            provider=args.provider,
+        )
+    else:
+        checks = evaluate_eleven_point_runtime_evidence(
+            gpu_name=obs["gpu_name"],
+            driver_version=obs["driver_version"],
+            cuda_available=obs["cuda_available"],
+            vulkan_initialized=obs["vulkan_initialized"],
+            rtx_rendering_verified=obs["rtx_rendering_verified"],
+            isaacsim_version=obs["isaacsim_version"],
+            isaaclab_version=obs["isaaclab_version"],
+            franka_initialized=obs["franka_initialized"],
+            physics_stepped=obs["physics_stepped"],
+            gravity_drop_m=obs["gravity_drop_m"],
+            contact_force_finite=obs["contact_force_finite"],
+            rgbd_frames_valid=obs["rgbd_frames_valid"],
+            evidence_location=str(report_path),
+        )
     runtime_checks = {k: v for k, v in checks.items() if k != "11_artifact_persistence_and_integrity"}
     runtime_status = "FAIL" if obs.get("failure_reason") else _aggregate_eleven_checks(runtime_checks)
     final_payload = redact_secrets(

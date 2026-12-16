@@ -274,6 +274,7 @@ def evaluate_eleven_point_runtime_evidence(
     rgbd_frames_valid: Optional[bool],
     artifact_check: Optional[Phase03FCheckResult] = None,
     evidence_location: str = "modal:l40s_qualification",
+    provider: str = "modal",
 ) -> Dict[str, Phase03FCheckResult]:
     """Evaluate all 11 Phase 0.3G checks strictly from observed runtime evidence."""
 
@@ -304,31 +305,41 @@ def evaluate_eleven_point_runtime_evidence(
 
     checks: Dict[str, Phase03FCheckResult] = {}
 
+    expected_gpu_desc = (
+        "NVIDIA L40S allocated on Modal."
+        if provider == "modal"
+        else f"RT-capable NVIDIA GPU (L40S/L4/RTX 4090) allocated on {provider}."
+    )
+    gpu_ok = False
+    if gpu_name is not None:
+        gl = gpu_name.lower()
+        gpu_ok = ("l40s" in gl) if provider == "modal" else any(tok in gl for tok in ("l40s", "l4", "rtx 4090"))
+
     if gpu_name is None:
         checks["01_modal_gpu_allocation_and_identity"] = Phase03FCheckResult(
             check_name="01_modal_gpu_allocation_and_identity",
             status="NOT_VERIFIED",
-            expected_behavior="NVIDIA L40S allocated on Modal.",
+            expected_behavior=expected_gpu_desc,
             actual_observation="GPU identity not observed.",
             evidence_location=evidence_location,
             failure_reason="Missing GPU identity.",
         )
-    elif "l40s" in gpu_name.lower():
+    elif gpu_ok:
         checks["01_modal_gpu_allocation_and_identity"] = Phase03FCheckResult(
             check_name="01_modal_gpu_allocation_and_identity",
             status="PASS",
-            expected_behavior="NVIDIA L40S allocated on Modal.",
-            actual_observation=f"Observed GPU: {gpu_name}",
+            expected_behavior=expected_gpu_desc,
+            actual_observation=f"Observed GPU: {gpu_name} (provider={provider})",
             evidence_location=evidence_location,
         )
     else:
         checks["01_modal_gpu_allocation_and_identity"] = Phase03FCheckResult(
             check_name="01_modal_gpu_allocation_and_identity",
             status="FAIL",
-            expected_behavior="NVIDIA L40S allocated on Modal.",
+            expected_behavior=expected_gpu_desc,
             actual_observation=f"Unexpected GPU: {gpu_name}",
             evidence_location=evidence_location,
-            failure_reason=f"Expected L40S, got {gpu_name!r}.",
+            failure_reason=f"Expected {expected_gpu_desc}, got {gpu_name!r}.",
         )
 
     drv_cuda_ok = (

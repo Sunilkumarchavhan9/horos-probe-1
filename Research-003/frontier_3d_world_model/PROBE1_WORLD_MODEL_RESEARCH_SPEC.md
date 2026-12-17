@@ -20,6 +20,8 @@ It separates **physical outcome prediction** from **action selection / recovery 
 
 The Research-003 extension adds **online physical-context adaptation**: detect prediction mismatch against new observations, infer supported changes in physical dynamics, update a bounded context/latent representation, and evaluate whether subsequent predictions and actions improve. The world model, adaptation module, planner, and low-level controller remain distinct interfaces.
 
+The required end-to-end behavior is a seven-step closed loop: (1) understand the robot embodiment and surrounding physical scene; (2) simulate candidate actions and predict their consequences; (3) detect prediction-versus-observation mismatch; (4) identify what physical or operational conditions changed; (5) update bounded physical context without full-model retraining; (6) evaluate alternatives and support next-action/recovery selection through a separate planner/controller; and (7) verify the executed correction against the observed outcome. The binding details and staged acceptance criteria are in the adaptive world-model charter.
+
 ---
 
 ## 2. Literature Comparison & Positioning

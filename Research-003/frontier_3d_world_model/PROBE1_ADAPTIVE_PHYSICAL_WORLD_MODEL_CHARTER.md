@@ -19,7 +19,7 @@ The research direction is:
 
 **Adaptive Physical World Modeling under Changing Dynamics and Contact-Rich Distribution Shift.**
 
-The research platform should let robotics teams represent and simulate robot embodiments, train and evaluate world-model candidates, predict multi-step consequences of candidate actions, identify when predictions become unreliable, adapt to changed physical conditions, and support replanning and recovery.
+The research platform should let robotics teams represent and simulate robot embodiments; train, fine-tune, and evaluate robot policies/controllers and world-model candidates using simulator-grounded trajectories and carefully qualified model-generated rollouts; predict multi-step consequences of candidate actions; identify when predictions become unreliable; adapt to changed physical conditions; and support replanning and recovery.
 
 This is a research objective and architecture direction. It is not a claim that all capabilities are already implemented or validated.
 
@@ -28,7 +28,7 @@ This is a research objective and architecture direction. It is not a claim that 
 The following remain first-class PROBE-1 capabilities:
 
 1. **Robot and environment simulation:** construct controllable physical environments with articulated robot embodiments, objects, fixtures, contact, and physical parameters.
-2. **World-model training:** train and compare action-conditioned models using simulation and collected trajectories, with explicit dataset, split, and reproducibility controls.
+2. **Robot-policy and world-model training:** train, fine-tune, and evaluate robot policies/controllers in simulation, and train/compare action-conditioned world-model candidates using governed simulator and recorded trajectories. Keep the learned policy/controller and predictive world model as separate components. Model-generated rollouts are synthetic, uncertainty-qualified training data—not ground truth—and policies trained with them must still be validated in the physics simulator.
 3. **Future prediction:** predict multi-step robot, object, scene, and contact outcomes under proposed action sequences.
 4. **Candidate-action evaluation:** roll out alternative action sequences in the learned model and estimate task progress, physical consequences, and risk.
 5. **Mistake detection and correction:** compare predictions against subsequent observations, identify divergence, and support replanning or recovery.

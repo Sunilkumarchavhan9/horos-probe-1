@@ -48,6 +48,10 @@ class ExecutionBlockedError(PermissionError):
     """Raised when founder authorization, pricing, or instance identity fails closed."""
 
 
+class PreexistingInstanceError(ExecutionBlockedError):
+    """Raised when the planned instance name already exists before provisioning."""
+
+
 @dataclass(frozen=True)
 class StageACBudgetConfig:
     """Single source of truth for proposed Stage A-C R580 physics-only limits."""
@@ -359,6 +363,7 @@ def execute_stage_ac_with_guards(
     provision_fn: Callable[[StageACBudgetAndDeadlineGuard], Dict[str, Any]],
     stage_steps: Sequence[tuple[str, float, float, Callable[[StageACBudgetAndDeadlineGuard, str], Dict[str, Any]]]],
     cleanup_fn: Callable[[Optional[str], Optional[str], Optional[CleanupOutcome]], CleanupOutcome],
+    planned_instance_name: Optional[str] = None,
     clock_fn: Callable[[], float] = time.monotonic,
     utc_now_fn: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> Dict[str, Any]:
@@ -379,6 +384,8 @@ def execute_stage_ac_with_guards(
 
     instance_name: Optional[str] = None
     instance_id: Optional[str] = None
+    provisioning_attempted = False
+    preexisting_conflict = False
     cleanup_outcome: Optional[CleanupOutcome] = None
     step_results: Dict[str, Any] = {}
     failure_reason: Optional[str] = None
@@ -386,6 +393,7 @@ def execute_stage_ac_with_guards(
 
     try:
         guard.check_limits("provision_and_boot", min_required_seconds=1.0, estimated_step_duration_seconds=480.0)
+        provisioning_attempted = True
         prov = provision_fn(guard)
         instance_name = prov.get("instance_name")
         instance_id = prov.get("instance_id")
@@ -409,19 +417,33 @@ def execute_stage_ac_with_guards(
         else:
             guard.check_limits("post_stage_completion", min_required_seconds=0.0, estimated_step_duration_seconds=0.0)
             overall_status = "PHYSICS_ONLY_COMPLETE"
+    except PreexistingInstanceError as exc:
+        preexisting_conflict = True
+        failure_reason = f"{type(exc).__name__}: {exc}"
+        overall_status = "FAIL"
     except BaseException as exc:
         failure_reason = f"{type(exc).__name__}: {exc}"
         overall_status = "ABORTED_INTERRUPTED" if isinstance(exc, KeyboardInterrupt) else "FAIL"
-        if isinstance(exc, KeyboardInterrupt):
-            # Perform cleanup before re-raising or returning interrupted status
-            pass
     finally:
-        if instance_name is not None or instance_id is not None:
-            cleanup_outcome = cleanup_fn(instance_name, instance_id, cleanup_outcome)
+        target_name = instance_name or (planned_instance_name if provisioning_attempted and not preexisting_conflict else None)
+        target_id = instance_id or target_name
+        if target_name is not None or target_id is not None:
+            try:
+                cleanup_outcome = cleanup_fn(target_name, target_id, cleanup_outcome)
+            except Exception as cleanup_exc:
+                cleanup_outcome = CleanupOutcome(
+                    attempted=True,
+                    instance_name=target_name,
+                    instance_id=target_id,
+                    deleted_verified=False,
+                    status="DELETE_FAILED",
+                    error=f"Cleanup exception: {type(cleanup_exc).__name__}: {cleanup_exc}",
+                    attempts=1,
+                )
         else:
             cleanup_outcome = CleanupOutcome(status="NOT_NEEDED_NO_INSTANCE")
 
-    if cleanup_outcome is not None and cleanup_outcome.status == "DELETE_FAILED":
+    if cleanup_outcome is not None and (cleanup_outcome.status == "DELETE_FAILED" or (cleanup_outcome.attempted and not cleanup_outcome.deleted_verified)):
         overall_status = "FAIL_CLEANUP_INCOMPLETE"
         failure_reason = (failure_reason or "") + f" | Cleanup failed: {cleanup_outcome.error}"
 
@@ -430,6 +452,7 @@ def execute_stage_ac_with_guards(
         "authorization_status": AUTHORIZATION_STATUS,
         "qualification_mode": config.qualification_mode,
         "operation_a_excluded": config.operation_a_excluded,
+        "provisioning_attempted": provisioning_attempted,
         "instance_name": instance_name,
         "instance_id": instance_id,
         "reason": failure_reason,

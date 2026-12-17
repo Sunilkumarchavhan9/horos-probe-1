@@ -21,6 +21,21 @@ from probe1_3d.phase03f_qualification import Phase03FCheckResult
 
 MANIFEST_SCHEMA_VERSION = "probe1_phase03g_manifest_v1"
 
+PHYSICS_ONLY_REQUIRED_CHECKS: Tuple[str, ...] = (
+    "01_modal_gpu_allocation_and_identity",
+    "02_nvidia_driver_and_cuda",
+    "03_vulkan_device_enumeration",
+    "05_isaac_sim_startup",
+    "06_isaac_lab_compatibility",
+    "07_franka_scene_initialization",
+    "08_physics_stepping",
+    "09_gravity_and_contact_measurable",
+)
+PHYSICS_ONLY_PERMITTED_SKIPPED_CHECKS: Tuple[str, ...] = (
+    "04_rtx_rendering_capability",
+    "10_camera_rgbd_frames",
+)
+
 ELEVEN_CHECK_NAMES: Tuple[str, ...] = (
     "01_modal_gpu_allocation_and_identity",
     "02_nvidia_driver_and_cuda",
@@ -197,6 +212,105 @@ def verify_report_against_detached_manifest(
             "manifest_schema_version": MANIFEST_SCHEMA_VERSION,
         },
     )
+
+
+def evaluate_physics_only_status(
+    checks: Dict[str, Any],
+    *,
+    failure_reason: Optional[str] = None,
+    shutdown_error: Optional[str] = None,
+) -> Tuple[str, Optional[str]]:
+    """Evaluate physics-only qualification separately from full 11-point qualification."""
+    if failure_reason:
+        return "FAIL", f"Simulation/runtime failure: {failure_reason}"
+    if shutdown_error:
+        return "FAIL", f"Shutdown error: {shutdown_error}"
+
+    for name in PHYSICS_ONLY_REQUIRED_CHECKS:
+        item = checks.get(name)
+        status = item.get("status") if isinstance(item, dict) else getattr(item, "status", None)
+        if status != "PASS":
+            return "FAIL", f"Required physics-only check {name!r} status={status!r} != 'PASS'."
+
+    for name in PHYSICS_ONLY_PERMITTED_SKIPPED_CHECKS:
+        item = checks.get(name)
+        status = item.get("status") if isinstance(item, dict) else getattr(item, "status", None)
+        if status not in ("NOT_VERIFIED", "SKIPPED"):
+            return "FAIL", f"Permitted skipped check {name!r} has unexpected status={status!r}."
+
+    allowed = set(PHYSICS_ONLY_REQUIRED_CHECKS) | set(PHYSICS_ONLY_PERMITTED_SKIPPED_CHECKS) | {"11_artifact_persistence_and_integrity"}
+    for name, item in checks.items():
+        if name not in allowed:
+            status = item.get("status") if isinstance(item, dict) else getattr(item, "status", None)
+            if status in ("NOT_VERIFIED", "SKIPPED", "FAIL"):
+                return "FAIL", f"Unexpected check {name!r} with status={status!r}."
+
+    return "PASS", None
+
+
+def validate_physics_only_qualification_report(
+    report_path: Path,
+    manifest_path: Path,
+    *,
+    expected_job_id: str,
+    expected_phase: str = "0.3G",
+    expected_started_after_utc: Optional[str] = None,
+) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+    """Strictly validate a persisted physics-only qualification report and its SHA-256 manifest."""
+    if not report_path.exists() or not report_path.is_file():
+        return False, f"Qualification report missing at {report_path}.", None
+
+    art = verify_report_against_detached_manifest(report_path, manifest_path)
+    if art.status != "PASS":
+        return False, f"Detached SHA-256 manifest verification failed: {art.failure_reason}", None
+
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return False, f"Invalid JSON in qualification report: {exc}", None
+
+    if not isinstance(report, dict):
+        return False, "Qualification report root must be a JSON object.", None
+    if report.get("phase") != expected_phase:
+        return False, f"Unexpected phase {report.get('phase')!r} != {expected_phase!r}.", report
+    if report.get("job_id") != expected_job_id:
+        return False, f"Report job_id {report.get('job_id')!r} != expected {expected_job_id!r}.", report
+
+    exec_mode = report.get("execution_mode")
+    phys_flag = (report.get("measurements") or {}).get("physics_only") if isinstance(report.get("measurements"), dict) else None
+    if exec_mode != "physics_only" and phys_flag is not True:
+        return False, f"Report does not identify physics-only execution mode (execution_mode={exec_mode!r}).", report
+
+    if expected_started_after_utc is not None:
+        gen_ts = report.get("generated_at_utc")
+        if not isinstance(gen_ts, str) or not gen_ts.strip():
+            return False, "Report missing generated_at_utc for freshness check.", report
+        try:
+            gen_dt = datetime.fromisoformat(gen_ts.replace("Z", "+00:00"))
+            min_dt = datetime.fromisoformat(expected_started_after_utc.replace("Z", "+00:00"))
+            if gen_dt < min_dt:
+                return False, f"Stale qualification report ({gen_ts} < {expected_started_after_utc}).", report
+        except ValueError as exc:
+            return False, f"Invalid timestamp in report freshness check: {exc}", report
+
+    if report.get("overall_status") == "FAIL":
+        return False, f"Report overall_status is FAIL: {report.get('reason')}", report
+    if report.get("physics_only_status") != "PASS":
+        return False, f"Report physics_only_status={report.get('physics_only_status')!r} != 'PASS'.", report
+
+    checks = report.get("checks")
+    if not isinstance(checks, dict):
+        return False, "Report missing checks dictionary.", report
+
+    phys_status, phys_reason = evaluate_physics_only_status(
+        checks,
+        failure_reason=report.get("reason"),
+        shutdown_error=report.get("shutdown_error"),
+    )
+    if phys_status != "PASS":
+        return False, phys_reason or "Physics-only check validation failed.", report
+
+    return True, "PHYSICS_ONLY_REPORT_VERIFIED", report
 
 
 def persist_and_verify_modal_artifacts(

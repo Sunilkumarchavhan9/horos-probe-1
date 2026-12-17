@@ -48,6 +48,7 @@ from probe1_3d.phase03f_qualification import (  # noqa: E402
 )
 from probe1_3d.phase03g_qualification import (  # noqa: E402
     evaluate_eleven_point_runtime_evidence,
+    evaluate_physics_only_status,
     verify_report_against_detached_manifest,
     write_detached_sha256_manifest,
 )
@@ -616,10 +617,22 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
     runtime_checks = {k: v for k, v in checks.items() if k != "11_artifact_persistence_and_integrity"}
     runtime_status = "FAIL" if obs.get("failure_reason") else _aggregate_eleven_checks(runtime_checks)
+    physics_only_status: Optional[str] = None
+    if args.physics_only:
+        physics_only_status, phys_reason = evaluate_physics_only_status(
+            runtime_checks,
+            failure_reason=obs.get("failure_reason"),
+            shutdown_error=obs.get("shutdown_error"),
+        )
+        if physics_only_status != "PASS" and not obs.get("failure_reason"):
+            obs["physics_only_failure_reason"] = phys_reason
+
     final_payload = redact_secrets(
         {
             "phase": "0.3G",
             "job_id": args.job_id,
+            "execution_mode": "physics_only" if args.physics_only else "full_eleven_point",
+            "physics_only_status": physics_only_status,
             "overall_status": runtime_status,
             "reason": obs.get("failure_reason"),
             "shutdown_error": obs.get("shutdown_error"),
@@ -641,11 +654,21 @@ def main(argv: Optional[list[str]] = None) -> int:
     report_path.write_text(json.dumps(final_payload, indent=2), encoding="utf-8")
     write_detached_sha256_manifest(report_path, manifest_path)
     art_check = verify_report_against_detached_manifest(report_path, manifest_path)
-    overall = runtime_status if (art_check.status == "PASS" and not obs.get("failure_reason")) else "FAIL"
+    if args.physics_only:
+        overall = (
+            runtime_status
+            if (art_check.status == "PASS" and physics_only_status == "PASS" and not obs.get("failure_reason"))
+            else "FAIL"
+        )
+        ok_exit = art_check.status == "PASS" and physics_only_status == "PASS" and not obs.get("failure_reason")
+    else:
+        overall = runtime_status if (art_check.status == "PASS" and not obs.get("failure_reason")) else "FAIL"
+        ok_exit = overall == "PASS"
     print(
         json.dumps(
             {
                 "overall_status": overall,
+                "physics_only_status": physics_only_status,
                 "report_path": str(report_path),
                 "manifest_path": str(manifest_path),
                 "artifact_integrity": asdict(art_check),
@@ -653,7 +676,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             indent=2,
         )
     )
-    return 0 if overall == "PASS" else 1
+    return 0 if ok_exit else 1
 
 
 if __name__ == "__main__":

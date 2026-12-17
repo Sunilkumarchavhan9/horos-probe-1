@@ -39,12 +39,13 @@ from probe1_3d.modal_sim_infra import (  # noqa: E402
     HumanApprovalGate,
     NvidiaEulaAcceptanceRecord,
 )
-from probe1_3d.phase03g_qualification import verify_report_against_detached_manifest  # noqa: E402
+from probe1_3d.phase03g_qualification import validate_physics_only_qualification_report  # noqa: E402
 from probe1_3d.phase0410_budget_guard import (  # noqa: E402
     AUTHORIZATION_STATUS,
     CleanupOutcome,
     PROPOSED_MAX_SPEND_USD,
     PROPOSED_MAX_WALL_CLOCK_MINUTES,
+    PreexistingInstanceError,
     StageACBudgetAndDeadlineGuard,
     StageACBudgetConfig,
     cleanup_brev_instance_idempotent,
@@ -114,6 +115,16 @@ def orchestrate_brev_stage_ac(
         )
 
     def _provision_and_boot(guard: StageACBudgetAndDeadlineGuard) -> Dict[str, Any]:
+        pre_ls = run_fn(_wsl_brev_cmd(f"{brev_bin} ls </dev/null", use_wsl=use_wsl))
+        if pre_ls.returncode != 0:
+            raise PreexistingInstanceError(
+                f"Pre-provisioning brev ls failed (rc={pre_ls.returncode}); refusing to provision."
+            )
+        if any(instance_name in line.split() for line in (pre_ls.stdout or "").splitlines()):
+            raise PreexistingInstanceError(
+                f"Instance name {instance_name!r} already exists in Brev inventory; refusing to overwrite or delete it."
+            )
+
         create_res = _run_guarded(
             guard,
             "provision_instance",
@@ -271,8 +282,12 @@ def orchestrate_brev_stage_ac(
             min_required_seconds=60.0,
             estimated_step_duration_seconds=180.0,
         )
-        # --physics-only intentionally exits 1 because checks 04 & 10 are NOT_VERIFIED;
-        # require report verification in artifact_collection_and_sha256.
+        if res.returncode != 0:
+            return {
+                "status": "FAIL",
+                "runner_returncode": res.returncode,
+                "reason": f"Physics-only runner exited with code {res.returncode}: {res.stderr}",
+            }
         return {"status": "PASS", "runner_returncode": res.returncode}
 
     def _collect_and_verify_artifacts(guard: StageACBudgetAndDeadlineGuard, inst: str) -> Dict[str, Any]:
@@ -289,10 +304,20 @@ def orchestrate_brev_stage_ac(
             return {"status": "FAIL", "reason": f"brev copy failed: {res.stderr}"}
         rep = local_artifact_dir / "smoke_test_reports" / "phase03g_qualification_report.json"
         man = local_artifact_dir / "smoke_test_reports" / "phase03g_qualification_report.manifest.json"
-        art_check = verify_report_against_detached_manifest(rep, man)
-        if art_check.status != "PASS":
-            return {"status": "FAIL", "reason": f"SHA-256 manifest verification failed: {art_check.failure_reason}"}
-        return {"status": "PASS", "artifact_check": asdict(art_check)}
+        valid, msg, parsed = validate_physics_only_qualification_report(
+            rep,
+            man,
+            expected_job_id=job_id,
+            expected_started_after_utc=guard.started_utc,
+        )
+        if not valid:
+            return {"status": "FAIL", "reason": f"Physics-only qualification validation failed: {msg}"}
+        return {
+            "status": "PASS",
+            "validation": msg,
+            "physics_only_status": parsed.get("physics_only_status") if parsed else None,
+            "overall_status": parsed.get("overall_status") if parsed else None,
+        }
 
     def _cleanup(inst_name: Optional[str], inst_id: Optional[str], prior: Optional[CleanupOutcome]) -> CleanupOutcome:
         return cleanup_brev_instance_idempotent(
@@ -308,6 +333,7 @@ def orchestrate_brev_stage_ac(
         authorized=True,
         eula_accepted=True,
         provision_fn=_provision_and_boot,
+        planned_instance_name=instance_name,
         stage_steps=[
             ("r580_driver_install", 60.0, 360.0, _r580_driver_install),
             ("warm_reboot_and_ssh_recovery", 30.0, 120.0, _warm_reboot_and_recover),

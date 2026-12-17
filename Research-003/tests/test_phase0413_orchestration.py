@@ -16,7 +16,11 @@ for p in (SRC_DIR, SCRIPTS_DIR):
 
 import run_brev_r580_physics_only as brev_runner  # noqa: E402
 from probe1_3d.modal_sim_infra import HumanApprovalGate, NvidiaEulaAcceptanceRecord  # noqa: E402
-from probe1_3d.phase03g_qualification import write_detached_sha256_manifest  # noqa: E402
+from probe1_3d.phase03g_qualification import (  # noqa: E402
+    PHYSICS_ONLY_PERMITTED_SKIPPED_CHECKS,
+    PHYSICS_ONLY_REQUIRED_CHECKS,
+    write_detached_sha256_manifest,
+)
 from probe1_3d.phase0410_budget_guard import StageACBudgetConfig  # noqa: E402
 
 
@@ -79,7 +83,23 @@ def test_orchestrate_brev_stage_ac_full_lifecycle_and_cleanup(tmp_path: Path) ->
             rep_dir.mkdir(parents=True, exist_ok=True)
             rep = rep_dir / "phase03g_qualification_report.json"
             man = rep_dir / "phase03g_qualification_report.manifest.json"
-            rep.write_text(json.dumps({"overall_status": "NOT_VERIFIED", "job_id": "phys-test"}), encoding="utf-8")
+            checks = {k: {"status": "PASS"} for k in PHYSICS_ONLY_REQUIRED_CHECKS}
+            for k in PHYSICS_ONLY_PERMITTED_SKIPPED_CHECKS:
+                checks[k] = {"status": "NOT_VERIFIED"}
+            rep.write_text(
+                json.dumps(
+                    {
+                        "phase": "0.3G",
+                        "job_id": "phys-test",
+                        "execution_mode": "physics_only",
+                        "physics_only_status": "PASS",
+                        "overall_status": "NOT_VERIFIED",
+                        "generated_at_utc": "2099-01-01T00:00:00+00:00",
+                        "checks": checks,
+                    }
+                ),
+                encoding="utf-8",
+            )
             write_detached_sha256_manifest(rep, man)
             return _FakeProc(0, "copied", "")
         return _FakeProc(0, "OK", "")

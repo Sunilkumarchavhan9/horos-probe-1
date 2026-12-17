@@ -36,6 +36,21 @@ The following remain first-class PROBE-1 capabilities:
 
 The model predicts physical consequences. A separate planner/controller consumes those predictions to choose and execute actions. PROBE-1 may provide candidate next actions and recovery recommendations through that planning interface, but model prediction, action selection, and low-level control must remain explicitly separable and independently testable.
 
+### Complete end-to-end robot intelligence loop — required system behavior
+
+PROBE-1 must ultimately support the following connected loop for humanoid robots and dexterous arms/hands. These are system-level capabilities, not seven unrelated optional features:
+
+1. **Understand the robot and physical scene.** Build and maintain an embodiment-aware representation of the robot's morphology, links, joints, kinematics, available actuator state/limits, and current configuration, together with the surrounding scene, object geometry, surfaces, materials, contact relationships, and relevant physical context. Fuse the sensor modalities that are actually available and calibrated. Track uncertainty and explicitly mark unobserved or unsupported quantities.
+2. **Simulate candidate actions and predict consequences.** Given the current robot/scene state and candidate action sequences, roll out possible futures in the simulator and learned world model. Predict multi-step robot and object motion, contact transitions, forces where supported, task outcomes, and uncertainty. Support both controlled simulation/training workflows and inference-time candidate-action evaluation.
+3. **Detect prediction-versus-reality mismatch.** After an action is executed and new observations arrive, align the observations with the prior prediction and quantify residuals. Detect when the observed trajectory, contact event, force, or task outcome differs materially from what the model predicted. Distinguish likely physical change from sensing, timing, calibration, and execution faults where evidence allows.
+4. **Identify what changed.** Infer the most likely changed physical or operational factors from available evidence: object/payload mass or center of mass, friction/traction, compliance/stiffness/damping, geometry/clearance, support surface, contact state, external disturbance, or robot/actuator response. Report uncertainty and ambiguity; do not assert a uniquely identified cause when observations cannot distinguish alternatives.
+5. **Update physical understanding without full retraining.** Adapt a bounded physical-context or latent-dynamics representation so subsequent predictions reflect the newly observed conditions. Preserve model weights/checkpoints by default in the first implementation; log updates, constrain their magnitude, support reset/rollback, and test retention. Full-model online weight updates are a later research option, not a prerequisite for the first demonstration.
+6. **Evaluate alternatives and support next-action/recovery selection.** Re-roll candidate action sequences using the updated representation, compare predicted task progress and risk, and expose the best-supported alternatives to a separate planner/controller. Include recovery candidates when the task has failed or is at risk. The world model predicts outcomes; the planner/controller owns action selection and execution.
+7. **Verify the correction.** Compare the executed corrective action's predicted result with the new observed result. Determine whether the task recovered, whether the physical mismatch decreased, and whether safety/task constraints were respected. Record the result as a governed trajectory with prediction, adaptation, planning, and execution provenance.
+
+The loop must be closed: a predicted future is not considered a successful correction until an action has been executed and its outcome verified. The first implementation may validate the complete loop in simulation before any real-robot claim.
+
+
 ## 3. Added differentiator — continuous physical adaptation
 
 A robot's physical operating conditions can change after training. PROBE-1 must recognize and adapt to such changes rather than silently trusting a stale model.
@@ -71,18 +86,17 @@ After execution, compare the predicted and observed result. Record whether the m
 
 ## 4. System boundary and conceptual architecture
 
-The intended loop is:
+The intended end-to-end loop is:
 
-Robot + environment observations  
-→ 3D / embodiment-aware state representation  
-→ action-conditioned physical world model  
-→ future state, contact, force, and uncertainty predictions  
-→ prediction-residual and shift detector  
-→ physical-context identification and bounded adaptation  
-→ candidate-action rollout and risk-aware planner  
-→ robot/controller execution  
-→ outcome verification  
-→ updated context and governed trajectory record
+1. Robot embodiment + physical-scene understanding.
+2. Candidate-action simulation and action-conditioned multi-step prediction.
+3. Execution/observation alignment and prediction-versus-reality mismatch detection.
+4. Physical-change identification with uncertainty and ambiguity reporting.
+5. Bounded online physical-context adaptation without full-model retraining.
+6. Updated candidate-action evaluation, planner/controller selection, and recovery execution.
+7. Post-action verification, outcome assessment, and governed trajectory recording.
+
+The seven steps form one closed operational cycle. The learned world model supplies physical predictions; the adaptation layer updates its current physical context; the planner/controller chooses and executes actions; and the verifier measures the actual result.
 
 The world model must expose predictions and uncertainty; the shift/adaptation module must expose what changed and how confidently; the planner must expose why it selected a candidate action. These interfaces must be separately measurable.
 
@@ -197,15 +211,16 @@ These hypotheses must be preregistered with metrics, baselines, splits, and stop
 
 ## 11. Definition of success
 
-PROBE-1 succeeds at this research direction when it can demonstrate, on a reproducible held-out benchmark, that it can:
+PROBE-1 succeeds at this research direction when it can demonstrate, on a reproducible held-out benchmark, the complete seven-step loop:
 
-1. simulate and predict action-conditioned physical futures;
-2. detect when the observed world no longer matches its predictions;
-3. identify a measurable change in physical dynamics;
-4. adapt its predictive context without full retraining;
-5. use the updated model to evaluate and support a better next action or recovery;
-6. verify that the correction improved the physical result;
-7. retain performance on unchanged tasks; and
-8. progressively demonstrate the same principles on dexterous and humanoid embodiments.
+1. represent the robot embodiment and surrounding physical scene with measured state and explicit uncertainty;
+2. simulate candidate actions and predict multi-step physical consequences;
+3. detect material divergence between predicted and observed outcomes;
+4. identify supported changes in physical or operational conditions, with calibrated uncertainty;
+5. improve subsequent predictions through bounded adaptation without retraining the full model;
+6. use updated predictions to evaluate alternatives and support next-action/recovery selection; and
+7. execute and verify that the corrective action improved the actual outcome.
+
+The demonstration must also report retention on unchanged tasks and then progressively validate the same principles on dexterous and humanoid embodiments.
 
 **Locked positioning:** HOROS PROBE-1 is an adaptive, action-conditioned 3D physical world model and simulation/training platform for humanoid robots and dexterous manipulators — predicting what will happen, detecting when its physical assumptions are wrong, adapting to the changed dynamics, and supporting better actions.

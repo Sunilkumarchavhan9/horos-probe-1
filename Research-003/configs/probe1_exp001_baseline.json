@@ -1,0 +1,44 @@
+{
+  "experiment_id": "PROBE-1-EXP-001",
+  "title": "Action-Conditioned Physical Dynamics Prediction (Franka Peg-in-Hole)",
+  "dataset": {
+    "source": "Isaac Sim 5.1.0 / Isaac Lab v2.3.2 HDF5 trajectories",
+    "split_unit": "environment_config_hash",
+    "train_val_test_ratio": [0.7, 0.15, 0.15],
+    "history_len": 10,
+    "horizon": 10,
+    "action_type": "joint_pos_target_rad"
+  },
+  "model": {
+    "architecture": "gru",
+    "obs_dim": 37,
+    "action_dim": 7,
+    "state_dim": 37,
+    "context_dim": 8,
+    "history_len": 10,
+    "horizon": 10,
+    "hidden_dim": 128,
+    "num_layers": 2,
+    "num_modes": 5,
+    "min_std": 0.0001,
+    "seed": 3402026
+  },
+  "training": {
+    "epochs": 25,
+    "batch_size": 16,
+    "lr": 0.0003,
+    "weight_decay": 0.0001,
+    "grad_clip_norm": 1.0,
+    "seed": 3402026
+  },
+  "evaluation": {
+    "horizons": [1, 3, 5, 10],
+    "baselines": ["persistence", "simple_linear", "probe1_world_model"]
+  },
+  "adaptation": {
+    "mismatch_mse_threshold": 0.0001,
+    "num_context_steps": 8,
+    "step_size": 0.05,
+    "max_context_delta_norm": 1.5
+  }
+}

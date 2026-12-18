@@ -45,13 +45,13 @@ def test_positive_and_negative_x_target_displacement_preserve_cartesian_directio
     p_home, J_home = compute_franka_7dof_fk_and_jacobian(FRANKA_HOME_Q_RAD)
     ctrl = FrankaPegInHoleController()
 
-    # Positive X target (+0.50 m > 0.337 m)
+    # Positive X target (+0.50 m > 0.337 m): gross misalignment -> XY_APPROACH, zero downward Z
     ctrl.reset(1)
     res_pos = ctrl.compute_safe_action(
         step_idx=0,
         num_steps=200,
         q_curr=FRANKA_HOME_Q_RAD,
-        obj_pos_m=p_home,
+        peg_tip_pos_m=p_home,
         hole_center_xyz=(0.50, 0.0, 0.035),
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
@@ -60,15 +60,15 @@ def test_positive_and_negative_x_target_displacement_preserve_cartesian_directio
     assert not res_pos.rejected
     dx_pos = J_home @ (res_pos.q_target - FRANKA_HOME_Q_RAD)
     assert dx_pos[0] > 0.0, f"Expected +X motion toward 0.50m, got {dx_pos}"
-    assert dx_pos[2] < 0.0, f"Expected -Z descent toward hole, got {dx_pos}"
+    assert res_pos.commanded_cartesian_delta_m[2] == 0.0
 
-    # Negative X target (+0.20 m < 0.337 m)
+    # Negative X target (+0.20 m < 0.337 m): gross misalignment -> XY_APPROACH, zero downward Z
     ctrl.reset(2)
     res_neg = ctrl.compute_safe_action(
         step_idx=0,
         num_steps=200,
         q_curr=FRANKA_HOME_Q_RAD,
-        obj_pos_m=p_home,
+        peg_tip_pos_m=p_home,
         hole_center_xyz=(0.20, 0.0, 0.035),
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
@@ -77,7 +77,7 @@ def test_positive_and_negative_x_target_displacement_preserve_cartesian_directio
     assert not res_neg.rejected
     dx_neg = J_home @ (res_neg.q_target - FRANKA_HOME_Q_RAD)
     assert dx_neg[0] < 0.0, f"Expected -X motion toward 0.20m, got {dx_neg}"
-    assert dx_neg[2] < 0.0, f"Expected -Z descent toward hole, got {dx_neg}"
+    assert res_neg.commanded_cartesian_delta_m[2] == 0.0
 
 
 def test_dls_ik_numerical_stability_and_singularity_rejection() -> None:
@@ -108,7 +108,7 @@ def test_deterministic_kinematic_rollout_converges_toward_hole_xy() -> None:
             step_idx=step_idx,
             num_steps=150,
             q_curr=q,
-            obj_pos_m=p_curr,
+            peg_tip_pos_m=p_curr,
             hole_center_xyz=hole_xyz,
             contact_force_n=np.zeros(3, dtype=np.float32),
             action_scale=0.015,

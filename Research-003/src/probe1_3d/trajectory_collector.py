@@ -955,7 +955,10 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             ),
         )
 
-        controller = FrankaPegInHoleController()
+        controller = FrankaPegInHoleController(
+            peg_radius_m=scene_spec.peg.radius_m,
+            hole_radius_m=scene_spec.hole.hole_radius_m,
+        )
         _run_op("controller_reset", lambda: controller.reset(ep_spec.random_seed))
         hole_xyz = (NOMINAL_HOLE_CENTER_XY[0], NOMINAL_HOLE_CENTER_XY[1], scene_spec.hole.hole_depth_m)
 
@@ -963,6 +966,7 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
         obj_hist: List[np.ndarray] = []
         peg_tip_hist: List[np.ndarray] = []
         geom_hist: List[Dict[str, Any]] = []
+        ctrl_telemetry_hist: List[Dict[str, Any]] = []
         cf_hist: List[Optional[np.ndarray]] = []
         step_dt = 1.0 / float(ep_spec.control_hz)
 
@@ -1016,16 +1020,21 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
                 else _read_contact_sensor()
             )
 
+            peg_tip_step = compute_peg_tip_pos_w(obj_pos, obj_quat, peg_length_m=scene_spec.peg.length_m)
+
             def _update_controller() -> Any:
                 s_res = controller.compute_safe_action(
                     step_idx=step_idx,
                     num_steps=ep_spec.num_steps,
                     q_curr=q_curr,
-                    obj_pos_m=obj_pos,
+                    peg_tip_pos_m=peg_tip_step,
                     hole_center_xyz=hole_xyz,
                     contact_force_n=contact_force,
                     action_scale=ep_spec.action_scale_m_rad,
                     dt_s=step_dt,
+                    contact_sensor_valid=(contact_force is not None),
+                    peg_radius_m=scene_spec.peg.radius_m,
+                    hole_radius_m=scene_spec.hole.hole_radius_m,
                 )
                 if s_res.rejected:
                     raise RuntimeError(f"Controller rejected step {step_idx}: {s_res.rejection_reason}")
@@ -1092,7 +1101,7 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
                     }
                 )
                 obj_hist.append(obj_pos)
-                peg_tip = compute_peg_tip_pos_w(obj_pos, obj_quat, peg_length_m=scene_spec.peg.length_m)
+                peg_tip = peg_tip_step
                 peg_tip_hist.append(peg_tip)
                 geom_hist.append(
                     compute_peg_geometry_metrics(
@@ -1104,6 +1113,19 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
                         peg_length_m=scene_spec.peg.length_m,
                         contact_force_n=contact_force,
                     )
+                )
+                ctrl_telemetry_hist.append(
+                    {
+                        "controller_state": step_res.controller_state,
+                        "descent_gate_active": step_res.descent_gate_active,
+                        "descent_gate_reason": step_res.descent_gate_reason,
+                        "insertion_allowed": step_res.insertion_allowed,
+                        "radial_alignment_error_m": step_res.radial_alignment_error_m,
+                        "coarse_alignment_threshold_m": step_res.coarse_alignment_threshold_m,
+                        "fine_alignment_threshold_m": step_res.fine_alignment_threshold_m,
+                        "available_radial_clearance_m": step_res.available_radial_clearance_m,
+                        "commanded_cartesian_delta_m": list(step_res.commanded_cartesian_delta_m),
+                    }
                 )
                 cf_hist.append(contact_force)
 
@@ -1128,9 +1150,13 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             default=0.0,
         )
         final_geom = dict(geom_hist[-1]) if geom_hist else {}
+        final_tel = dict(ctrl_telemetry_hist[-1]) if ctrl_telemetry_hist else {}
         geometry_summary = {
             **final_geom,
             "max_insertion_depth_m": round(max_insertion_depth_m, 6),
+            "controller_states_visited": sorted({str(t["controller_state"]) for t in ctrl_telemetry_hist}),
+            "insertion_allowed_steps": sum(1 for t in ctrl_telemetry_hist if t["insertion_allowed"]),
+            "final_controller_telemetry": final_tel,
         }
         sim_ver = f"isaacsim={getattr(isaacsim, '__version__', 'unknown')};isaaclab={getattr(isaaclab, '__version__', 'unknown')}"
         return {

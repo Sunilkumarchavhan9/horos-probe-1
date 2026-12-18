@@ -226,6 +226,6 @@ def test_scientific_qualification_flags_incomplete_approach_only_dataset(tmp_pat
     report = evaluate_scientific_dataset_qualification(tmp_path)
     assert report["scientifically_qualified"] is False
     assert report["status"] == "SCIENTIFICALLY_INCOMPLETE"
-    assert "missing_stage:contact" in report["missing_transitions"]
+    assert "missing_real_contact" in report["missing_transitions"]
     assert "missing_stage:insertion" in report["missing_transitions"]
     assert report["usable_causal_windows"]["total"] == 0

@@ -382,7 +382,11 @@ def load_hdf5_episode_for_probe1(
         task_stages = (
             np.asarray(obs["operational_mode"], dtype=np.int64)
             if "operational_mode" in obs
-            else np.zeros((t_len,), dtype=np.int64)
+            else (
+                np.asarray(priv["operational_mode"], dtype=np.int64)
+                if "operational_mode" in priv
+                else np.zeros((t_len,), dtype=np.int64)
+            )
         )
         contact_events = np.asarray(priv["contact_events"], dtype=np.int64) if "contact_events" in priv else None
         failure_labels = np.asarray(priv["failure_labels"], dtype=np.float32) if "failure_labels" in priv else None
@@ -392,7 +396,7 @@ def load_hdf5_episode_for_probe1(
             "object_lin_vel_m_s": "AVAILABLE" if lin_vel_avail else "NOT_AVAILABLE",
             "object_ang_vel_rad_s": "AVAILABLE" if ang_vel_avail else "NOT_AVAILABLE",
             "physical_context": "AVAILABLE" if ctx_avail else "NOT_AVAILABLE",
-            "task_stages": "AVAILABLE" if "operational_mode" in obs else "NOT_AVAILABLE",
+            "task_stages": "AVAILABLE" if ("operational_mode" in obs or "operational_mode" in priv) else "NOT_AVAILABLE",
             "contact_events": "AVAILABLE" if contact_events is not None else "NOT_AVAILABLE",
             "failure_labels": "AVAILABLE" if failure_labels is not None else "NOT_AVAILABLE",
             "recovery_labels": "NOT_IMPLEMENTED",

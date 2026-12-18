@@ -2,22 +2,22 @@
 
 Structural validation (HDF5 schema, timestamps, SHA-256 manifest, split disjointness)
 is necessary but NOT sufficient. This module evaluates whether a collected dataset is
-scientifically qualified for world-model training and evaluation:
-- Episode count, duration, and valid observation frames
-- Stage/regime coverage across the collection (approach, alignment, contact, insertion, recovery)
-- Outcome and termination distribution
-- Free-air contact-force sanity and contact sensor availability
-- Actual peg-tip insertion depth
-- Configuration diversity and train/val/test separation
-- Usable causal windows for (history_len=10, horizon=10)
+scientifically qualified for world-model training and evaluation under two distinct
+qualification profiles:
+- Insertion-model qualification (`insertion_qualification`)
+- Recovery-model qualification (`recovery_qualification`)
+
+Contact is never inferred solely from controller operational mode; real filtered
+peg-wall contact force measurements (`contact_net_force_n`) are validated per episode
+for availability, free-air sanity, threshold/persistence, and controller-transition
+consistency.
 """
 
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import h5py
 import numpy as np
@@ -30,6 +30,19 @@ from probe1_3d.probe1_data_adapter import (
 )
 
 
+def _max_consecutive_true(mask: np.ndarray) -> int:
+    best = 0
+    cur = 0
+    for val in mask:
+        if bool(val):
+            cur += 1
+            if cur > best:
+                best = cur
+        else:
+            cur = 0
+    return best
+
+
 def evaluate_scientific_dataset_qualification(
     dataset_dir: Path,
     *,
@@ -40,12 +53,16 @@ def evaluate_scientific_dataset_qualification(
     peg_length_m: float = 0.060,
     free_air_force_max_n: float = 0.5,
     contact_force_threshold_n: float = 0.5,
+    min_contact_persistence_frames: int = 1,
+    min_episodes_for_qualification: int = 12,
 ) -> Dict[str, Any]:
     """Compute the scientific qualification report for a collected HDF5 dataset directory."""
     d_dir = Path(dataset_dir)
     if not d_dir.exists() or not d_dir.is_dir():
         return {
             "scientifically_qualified": False,
+            "insertion_model_qualified": False,
+            "recovery_model_qualified": False,
             "status": "BLOCKED",
             "reason": f"Dataset directory missing: {d_dir}",
         }
@@ -54,11 +71,12 @@ def evaluate_scientific_dataset_qualification(
     if not h5_files:
         return {
             "scientifically_qualified": False,
+            "insertion_model_qualified": False,
+            "recovery_model_qualified": False,
             "status": "BLOCKED",
             "reason": f"No HDF5 files found in {d_dir}",
         }
 
-    # Optional manifest lookup for outcome/termination metadata
     resolved_manifest = manifest_path
     if resolved_manifest is None:
         for cand in (d_dir / "collection_manifest.json", d_dir.parent / "collection_manifest.json"):
@@ -94,9 +112,19 @@ def evaluate_scientific_dataset_qualification(
     }
     outcome_dist: Dict[str, int] = {}
     termination_dist: Dict[str, int] = {}
+
     contact_sensor_available_eps = 0
+    real_contact_episodes = 0
+    real_contact_frames_total = 0
+    false_controller_contact_episodes: List[str] = []
+    measured_contact_without_transition_episodes: List[str] = []
+    invalid_or_missing_contact_episodes: List[str] = []
     free_air_max_force_n = 0.0
     free_air_violations = 0
+
+    valid_recovery_outcome_episodes = 0
+    failure_triggering_episodes = 0
+
     max_insertion_depths: List[float] = []
     final_insertion_depths: List[float] = []
     unique_configs: set[str] = set()
@@ -119,7 +147,11 @@ def evaluate_scientific_dataset_qualification(
             durations_s.append(float(ep.timestamps_s[-1]))
 
         modes = np.asarray(ep.task_stages, dtype=np.int64)
-        rec_labels = np.asarray(ep.recovery_labels, dtype=np.int64) if ep.recovery_labels is not None else np.zeros_like(modes)
+        rec_labels = (
+            np.asarray(ep.recovery_labels, dtype=np.int64)
+            if ep.recovery_labels is not None
+            else np.zeros_like(modes)
+        )
         if np.any(modes == 0):
             stage_episode_counts["approach"] += 1
         stage_frame_counts["approach"] += int(np.sum(modes == 0))
@@ -150,22 +182,43 @@ def evaluate_scientific_dataset_qualification(
                 or m_rec.get("termination_reason")
                 or "unknown"
             )
+            rec_outcome = f.attrs.get("recovery_outcome") or m_rec.get("recovery_outcome")
+            has_valid_rec_outcome = bool(rec_outcome and str(rec_outcome).strip() not in ("", "None", "null"))
+            if has_valid_rec_outcome:
+                valid_recovery_outcome_episodes += 1
+            if term_reason in ("high_contact_jam", "contact_without_insertion") or np.any(rec_labels > 0) or (np.any(modes == 4) and has_valid_rec_outcome):
+                failure_triggering_episodes += 1
+            if not np.any(rec_labels > 0) and np.any(modes == 4) and has_valid_rec_outcome:
+                stage_episode_counts["recovery"] += 1
+                stage_frame_counts["recovery"] += int(np.sum(modes == 4))
+
             outcome_dist[ep_outcome] = outcome_dist.get(ep_outcome, 0) + 1
             termination_dist[term_reason] = termination_dist.get(term_reason, 0) + 1
 
-            # Contact sensor availability & free-air sanity
-            c_avail = ep.label_availability.get("contact_labels") == "AVAILABLE" or (
-                "contact_net_force_n" in obs
+            # Real contact validation (never infer contact solely from operational mode)
+            cf_ds = (
+                obs["contact_net_force_n"]
+                if "contact_net_force_n" in obs
+                else (priv["contact_net_force_n"] if "contact_net_force_n" in priv else None)
             )
-            if c_avail and "contact_net_force_n" in obs:
-                cf = np.asarray(obs["contact_net_force_n"], dtype=np.float32)
-                if bool(np.isfinite(cf).all()):
+            c_avail = cf_ds is not None
+            has_valid_sensor = False
+            ep_has_real_contact = False
+            if c_avail:
+                cf = np.asarray(cf_ds, dtype=np.float32)
+                if cf.ndim == 2 and cf.shape[0] == n_frames and bool(np.isfinite(cf).all()):
+                    has_valid_sensor = True
                     contact_sensor_available_eps += 1
                     norms = np.linalg.norm(cf, axis=-1)
-                    if np.any(norms >= contact_force_threshold_n) and stage_episode_counts["contact"] == 0:
-                        # Real contact observed even if controller hadn't entered mode 2
-                        pass
-                    # Free-air frames: early approach frames (mode == 0) before any contact
+                    contact_mask = norms >= contact_force_threshold_n
+                    max_persist = _max_consecutive_true(contact_mask)
+                    n_contact_frames = int(np.sum(contact_mask))
+                    real_contact_frames_total += n_contact_frames
+                    ep_has_real_contact = max_persist >= int(min_contact_persistence_frames)
+                    if ep_has_real_contact:
+                        real_contact_episodes += 1
+
+                    # Free-air frames: early approach frames (mode == 0) before contact
                     free_air_mask = (modes == 0) & (np.arange(n_frames) < max(1, n_frames // 4))
                     if np.any(free_air_mask):
                         fa_max = float(np.max(norms[free_air_mask]))
@@ -173,13 +226,35 @@ def evaluate_scientific_dataset_qualification(
                         if fa_max > free_air_force_max_n:
                             free_air_violations += 1
 
+                    # Transition consistency:
+                    # 1. Controller entered contact mode (2) without measured force
+                    if np.any(modes == 2) and not np.any(contact_mask):
+                        false_controller_contact_episodes.append(ep.episode_id)
+                    # 2. Persistent real contact measured without controller transition (2/3/recovery)
+                    if ep_has_real_contact and not (
+                        np.any(modes == 2)
+                        or np.any(modes == 3)
+                        or np.any(rec_labels > 0)
+                        or (np.any(modes == 4) and has_valid_rec_outcome)
+                    ):
+                        measured_contact_without_transition_episodes.append(ep.episode_id)
+                else:
+                    invalid_or_missing_contact_episodes.append(ep.episode_id)
+            else:
+                invalid_or_missing_contact_episodes.append(ep.episode_id)
+                if np.any(modes == 2):
+                    false_controller_contact_episodes.append(ep.episode_id)
+
             # Actual peg-tip insertion depth
             obj_pos_key = "obj_pos_m" if "obj_pos_m" in priv else "object_pos_m"
             obj_quat_key = "obj_quat_wxyz" if "obj_quat_wxyz" in priv else "object_quat_wxyz"
             obj_pos = np.asarray(priv[obj_pos_key], dtype=np.float32)
             obj_quat = np.asarray(priv[obj_quat_key], dtype=np.float32)
             ep_depths = [
-                float(hole_mouth_z_m - float(compute_peg_tip_pos_w(obj_pos[i], obj_quat[i], peg_length_m=peg_length_m)[2]))
+                float(
+                    hole_mouth_z_m
+                    - float(compute_peg_tip_pos_w(obj_pos[i], obj_quat[i], peg_length_m=peg_length_m)[2])
+                )
                 for i in range(obj_pos.shape[0])
             ]
             if ep_depths:
@@ -218,36 +293,71 @@ def evaluate_scientific_dataset_qualification(
     except Exception as exc:
         split_separation["error"] = str(exc)
 
-    missing_transitions: List[str] = []
-    for stage_name in ("approach", "alignment", "contact", "insertion", "recovery"):
-        if stage_episode_counts[stage_name] == 0:
-            missing_transitions.append(f"missing_stage:{stage_name}")
-    if outcome_dist.get("SUCCESS", 0) == 0:
-        missing_transitions.append("missing_outcome:SUCCESS")
-    if usable_windows["total"] == 0:
-        missing_transitions.append(f"insufficient_frames_for_causal_window(history_len={history_len},horizon={horizon})")
+    common_missing: List[str] = []
+    if len(episodes) < min_episodes_for_qualification:
+        common_missing.append(f"insufficient_episodes:{len(episodes)}<{min_episodes_for_qualification}")
+    if len(unique_configs) < 3 or not split_separation.get("disjoint", False):
+        common_missing.append("invalid_or_non_disjoint_splits")
+    if usable_windows["train"] == 0 or usable_windows["val"] == 0:
+        common_missing.append(
+            f"insufficient_causal_windows(history_len={history_len},horizon={horizon})"
+        )
     if contact_sensor_available_eps < len(episodes):
-        missing_transitions.append("incomplete_contact_sensor_availability")
+        common_missing.append("incomplete_contact_sensor_availability")
     if free_air_violations > 0:
-        missing_transitions.append("free_air_contact_force_violation")
+        common_missing.append("free_air_contact_force_violation")
+    if false_controller_contact_episodes:
+        common_missing.append("false_controller_contact_without_measured_force")
+    if measured_contact_without_transition_episodes:
+        common_missing.append("measured_contact_without_controller_transition")
 
-    scientifically_qualified = (
-        len(episodes) >= 12
-        and len(unique_configs) >= 3
-        and split_separation.get("disjoint", False)
-        and usable_windows["train"] > 0
-        and usable_windows["val"] > 0
-        and contact_sensor_available_eps == len(episodes)
-        and free_air_violations == 0
-        and stage_episode_counts["approach"] > 0
-        and stage_episode_counts["alignment"] > 0
-        and stage_episode_counts["contact"] > 0
-        and stage_episode_counts["insertion"] > 0
-    )
+    # Profile A: Insertion-model qualification
+    insertion_missing = list(common_missing)
+    if stage_episode_counts["approach"] == 0:
+        insertion_missing.append("missing_stage:approach")
+    if stage_episode_counts["alignment"] == 0:
+        insertion_missing.append("missing_stage:alignment")
+    if real_contact_episodes == 0:
+        insertion_missing.append("missing_real_contact")
+    if stage_episode_counts["insertion"] == 0:
+        insertion_missing.append("missing_stage:insertion")
+    if outcome_dist.get("SUCCESS", 0) == 0:
+        insertion_missing.append("missing_outcome:SUCCESS")
+    if not max_insertion_depths or max(max_insertion_depths) <= 0.0:
+        insertion_missing.append("no_positive_peg_tip_insertion_depth")
+
+    insertion_qualified = len(insertion_missing) == 0
+
+    # Profile B: Recovery-model qualification
+    recovery_missing = list(common_missing)
+    if real_contact_episodes == 0 and failure_triggering_episodes == 0:
+        recovery_missing.append("missing_contact_or_failure_trigger")
+    if stage_episode_counts["recovery"] == 0:
+        recovery_missing.append("missing_stage:recovery")
+    if valid_recovery_outcome_episodes == 0:
+        recovery_missing.append("missing_valid_recovery_outcomes")
+
+    recovery_qualified = len(recovery_missing) == 0
+
+    missing_transitions = sorted(set(insertion_missing + recovery_missing))
 
     return {
-        "scientifically_qualified": bool(scientifically_qualified),
-        "status": "SCIENTIFICALLY_QUALIFIED" if scientifically_qualified else "SCIENTIFICALLY_INCOMPLETE",
+        "scientifically_qualified": bool(insertion_qualified),
+        "insertion_model_qualified": bool(insertion_qualified),
+        "recovery_model_qualified": bool(recovery_qualified),
+        "status": (
+            "SCIENTIFICALLY_QUALIFIED"
+            if insertion_qualified
+            else "SCIENTIFICALLY_INCOMPLETE"
+        ),
+        "insertion_qualification": {
+            "qualified": bool(insertion_qualified),
+            "missing_requirements": insertion_missing,
+        },
+        "recovery_qualification": {
+            "qualified": bool(recovery_qualified),
+            "missing_requirements": recovery_missing,
+        },
         "episode_count": len(episodes),
         "episode_duration_s": {
             "min": round(min(durations_s), 6) if durations_s else 0.0,
@@ -258,6 +368,15 @@ def evaluate_scientific_dataset_qualification(
         "stage_coverage": {
             "episode_counts": stage_episode_counts,
             "frame_counts": stage_frame_counts,
+        },
+        "contact_validation": {
+            "contact_force_threshold_n": contact_force_threshold_n,
+            "min_contact_persistence_frames": min_contact_persistence_frames,
+            "real_contact_episodes": real_contact_episodes,
+            "real_contact_frames_total": real_contact_frames_total,
+            "false_controller_contact_episodes": false_controller_contact_episodes,
+            "measured_contact_without_transition_episodes": measured_contact_without_transition_episodes,
+            "invalid_or_missing_contact_episodes": invalid_or_missing_contact_episodes,
         },
         "outcome_distribution": outcome_dist,
         "termination_distribution": termination_dist,

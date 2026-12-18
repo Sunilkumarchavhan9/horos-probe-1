@@ -317,6 +317,7 @@ def extract_live_physx_effective_config(
     stage: Any,
     peg_prim_path: str = "/World/envs/env_0/Peg",
     hole_prim_prefix: str = "/World/envs/env_0/HoleFixture",
+    joint_prim_path: str = "/World/envs/env_0/PegHandFixedJoint",
 ) -> Dict[str, Any]:
     """Query live PhysX / USD properties from the simulator; fail closed if unavailable.
 
@@ -346,7 +347,7 @@ def extract_live_physx_effective_config(
         "reason": None,
     }
 
-    # 2. Live peg world position -> effective alignment offset
+    # 2. Live peg world position (validated finite; kept distinct from target alignment)
     peg_data = getattr(peg, "data", None)
     root_pos_w = getattr(peg_data, "root_pos_w", None)
     if root_pos_w is None:
@@ -354,13 +355,6 @@ def extract_live_physx_effective_config(
     pos_np = root_pos_w[0].detach().cpu().numpy() if hasattr(root_pos_w, "detach") else np.asarray(root_pos_w[0])
     if pos_np.size < 2 or not np.all(np.isfinite(pos_np[:2])):
         raise RuntimeError("Live peg.data.root_pos_w is missing or non-finite.")
-    eff_align = (float(pos_np[0]) - float(hole_center_xy[0]), float(pos_np[1]) - float(hole_center_xy[1]))
-    availability["initial_alignment_offset_m"] = {
-        "available": True,
-        "source": "physx_rigid_object.data.root_pos_w",
-        "prim_path": peg_prim_path,
-        "reason": None,
-    }
 
     # 3. Live USD PhysicsMaterial & collision geometry
     if stage is None:
@@ -369,6 +363,30 @@ def extract_live_physx_effective_config(
         from pxr import Usd, UsdGeom, UsdPhysics, UsdShade  # type: ignore
     except ImportError as exc:
         raise RuntimeError("pxr.UsdPhysics / UsdGeom / UsdShade unavailable for live parameter inspection.") from exc
+
+    # Target hole-alignment offset: prefer live UsdPhysics.FixedJoint.localPos0 (peg-to-hand mount),
+    # which directly encodes the configured target alignment independent of Franka's home pose.
+    eff_align: Optional[Tuple[float, float]] = None
+    align_source = "physx_rigid_object.data.root_pos_w_minus_hole_center"
+    align_prim_path = peg_prim_path
+    joint_prim = stage.GetPrimAtPath(joint_prim_path)
+    if joint_prim and joint_prim.IsValid() and hasattr(UsdPhysics, "FixedJoint"):
+        fj = UsdPhysics.FixedJoint(joint_prim)
+        lp0_attr = fj.GetLocalPos0Attr() if hasattr(fj, "GetLocalPos0Attr") else None
+        lp0 = lp0_attr.Get() if lp0_attr is not None else None
+        if lp0 is not None and len(lp0) >= 2 and np.isfinite(float(lp0[0])) and np.isfinite(float(lp0[1])):
+            eff_align = (float(lp0[0]), float(lp0[1]))
+            align_source = "usd_physics.FixedJoint.localPos0"
+            align_prim_path = joint_prim_path
+
+    if eff_align is None:
+        eff_align = (float(pos_np[0]) - float(hole_center_xy[0]), float(pos_np[1]) - float(hole_center_xy[1]))
+    availability["initial_alignment_offset_m"] = {
+        "available": True,
+        "source": align_source,
+        "prim_path": align_prim_path,
+        "reason": None,
+    }
 
     peg_prim = stage.GetPrimAtPath(peg_prim_path)
     if not peg_prim or not peg_prim.IsValid():
@@ -750,15 +768,15 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
 
         t0 = time.monotonic()
         close_errors: List[str] = []
-        try:
-            if self._sim is not None and hasattr(self._sim, "stop"):
-                self._sim.stop()
-        except Exception as stop_exc:
-            close_errors.append(f"sim.stop(): {type(stop_exc).__name__}: {stop_exc}")
-
+        sim_obj = self._sim
         sim_app = self._simulation_app
 
         def _do_close() -> None:
+            try:
+                if sim_obj is not None and hasattr(sim_obj, "stop"):
+                    sim_obj.stop()
+            except Exception as stop_exc:
+                close_errors.append(f"sim.stop(): {type(stop_exc).__name__}: {stop_exc}")
             try:
                 sim_app.close()
             except (Exception, SystemExit) as close_exc:
@@ -771,7 +789,7 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
 
         timed_out = closer.is_alive()
         if timed_out:
-            close_errors.append(f"simulation_app.close() timed out after {float(timeout_seconds):.1f}s")
+            close_errors.append(f"bounded shutdown (sim.stop/simulation_app.close) timed out after {float(timeout_seconds):.1f}s")
         err_str = "; ".join(close_errors) if close_errors else None
         status = {
             "shutdown_duration_seconds": elapsed,

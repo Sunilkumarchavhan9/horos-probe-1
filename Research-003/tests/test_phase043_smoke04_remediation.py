@@ -83,6 +83,9 @@ def _install_pxr_stubs(monkeypatch: pytest.MonkeyPatch) -> type:
         GetStaticFrictionAttr=lambda: _Attr(prim._data.get("static_mu")),
         GetDynamicFrictionAttr=lambda: _Attr(prim._data.get("dynamic_mu")),
     )
+    usd_phys.FixedJoint = lambda prim: SimpleNamespace(  # type: ignore[attr-defined]
+        GetLocalPos0Attr=lambda: _Attr(prim._data.get("local_pos0")),
+    )
     usd_shade.MaterialBindingAPI = lambda prim: SimpleNamespace(  # type: ignore[attr-defined]
         GetDirectBinding=lambda purpose="": SimpleNamespace(
             GetMaterial=lambda: (
@@ -456,3 +459,101 @@ def test_post_loop_stage_markers_and_atomic_hdf5_cleanup(tmp_path: Path, monkeyp
         "artifact_persistence",
     ):
         assert expected in stages
+
+
+@pytest.mark.parametrize("expected_offset", [(0.0, 0.0), (0.004, -0.001)])
+def test_alignment_provenance_uses_fixed_joint_despite_franka_home_pose(
+    monkeypatch: pytest.MonkeyPatch, expected_offset: tuple[float, float]
+) -> None:
+    from probe1_3d.experiment01_protocol import PhysicalContextSpec
+    from probe1_3d.franka_peginhole_controller import verify_effective_simulator_config
+
+    _Prim = _install_pxr_stubs(monkeypatch)
+    mat_prim = _Prim("/World/envs/env_0/Peg/physicsMaterial", {"static_mu": 0.50, "dynamic_mu": 0.45})
+    joint_prim = _Prim(
+        "/World/envs/env_0/PegHandFixedJoint",
+        {"local_pos0": (expected_offset[0], expected_offset[1], 0.1334)},
+    )
+    prims = {
+        "/World/envs/env_0/PegHandFixedJoint": joint_prim,
+        "/World/envs/env_0/Peg": _Prim(
+            "/World/envs/env_0/Peg", {"radius": 0.010, "height": 0.060, "bound_mat": mat_prim}
+        ),
+        "/World/envs/env_0/HoleFixture/wall_pos_x": _Prim(
+            "/World/envs/env_0/HoleFixture/wall_pos_x",
+            {"size": 1.0, "scale": (0.04955, 0.12, 0.035), "tx": 0.535225},
+        ),
+        "/World/envs/env_0/HoleFixture/wall_neg_x": _Prim(
+            "/World/envs/env_0/HoleFixture/wall_neg_x",
+            {"size": 1.0, "scale": (0.04955, 0.12, 0.035), "tx": 0.464775},
+        ),
+    }
+    stage = SimpleNamespace(GetPrimAtPath=lambda p: prims.get(p))
+    # Peg is currently at Franka home pose (x=0.339m -> -0.161m from hole_center_x=0.50m)
+    peg = SimpleNamespace(
+        is_initialized=True,
+        root_physx_view=SimpleNamespace(get_masses=lambda: np.array([[0.350]], dtype=np.float32)),
+        data=SimpleNamespace(root_pos_w=np.array([[0.339, -0.00013, 0.250]], dtype=np.float32)),
+    )
+
+    eff = extract_live_physx_effective_config(peg=peg, hole_center_xy=NOMINAL_HOLE_CENTER_XY, stage=stage)
+    assert eff["initial_alignment_offset_m"] == pytest.approx(expected_offset, abs=1e-6)
+    assert eff["availability"]["initial_alignment_offset_m"]["source"] == "usd_physics.FixedJoint.localPos0"
+
+    ctx_match = PhysicalContextSpec(
+        object_mass_kg=0.350,
+        static_friction=0.50,
+        dynamic_friction=0.45,
+        peg_radius_m=0.010,
+        peg_length_m=0.060,
+        hole_radius_m=0.01045,
+        initial_alignment_offset_m=expected_offset,
+    )
+    ver = verify_effective_simulator_config(ctx_match, eff)
+    assert ver["verified"] is True
+
+    # Genuine alignment mismatch must still fail closed
+    ctx_mismatch = PhysicalContextSpec(
+        object_mass_kg=0.350,
+        static_friction=0.50,
+        dynamic_friction=0.45,
+        peg_radius_m=0.010,
+        peg_length_m=0.060,
+        hole_radius_m=0.01045,
+        initial_alignment_offset_m=(0.009, 0.0),
+    )
+    with pytest.raises(ValueError, match="initial_alignment_offset_m"):
+        verify_effective_simulator_config(ctx_mismatch, eff)
+
+
+def test_hanging_sim_stop_is_bounded_by_shutdown_worker() -> None:
+    stages: List[str] = []
+    backend = IsaacLabEpisodeBackend(progress_cb=lambda s, _e, _d: stages.append(s))
+    release_stop = threading.Event()
+
+    class _HangingSim:
+        def stop(self) -> None:
+            release_stop.wait(timeout=2.0)
+
+    class _FastApp:
+        def close(self) -> None:
+            return None
+
+    backend._sim = _HangingSim()
+    backend._simulation_app = _FastApp()
+    exit_codes: List[int] = []
+    try:
+        status = backend.close(
+            timeout_seconds=0.05,
+            force_exit_on_timeout=True,
+            exit_code=1,
+            exit_fn=lambda code: exit_codes.append(code),
+        )
+    finally:
+        release_stop.set()
+
+    assert exit_codes == [1]
+    assert status["shutdown_timed_out"] is True
+    assert status["shutdown_forced_exit"] is True
+    assert "timed out" in str(status["shutdown_error"])
+    assert "simulation_shutdown_timeout" in stages

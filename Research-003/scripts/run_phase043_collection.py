@@ -9,26 +9,37 @@ Never fabricates trajectories.
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import json
 import os
+import shutil
+import signal
+import subprocess
 import sys
 import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "Research-003" / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from probe1_3d.experiment01_protocol import (  # noqa: E402
+    EXP01_SCHEMA_VERSION,
+    TrajectoryWindowRef,
+    build_leakage_free_exp01_splits,
+)
 from probe1_3d.modal_sim_infra import (  # noqa: E402
     HumanApprovalGate,
     NvidiaEulaAcceptanceRecord,
     apply_nvidia_eula_env_after_validation,
 )
+from probe1_3d.phase03g_qualification import write_detached_sha256_manifest  # noqa: E402
 from probe1_3d.trajectory_collector import (  # noqa: E402
+    EpisodeCollectionSpec,
     build_physical_variation_matrix,
     collect_franka_peginhole_trajectories,
 )
@@ -123,6 +134,312 @@ class CollectionProgressTracker:
         )
 
 
+def group_specs_by_scene_hash(
+    specs: Sequence[EpisodeCollectionSpec],
+) -> List[Tuple[str, List[EpisodeCollectionSpec]]]:
+    """Group specs by unique environment_config_hash(), rejecting duplicate episode IDs."""
+    seen_ep_ids: set[str] = set()
+    groups: Dict[str, List[EpisodeCollectionSpec]] = {}
+    for sp in specs:
+        if sp.episode_id in seen_ep_ids:
+            raise ValueError(f"Duplicate episode_id in collection plan: {sp.episode_id!r}")
+        seen_ep_ids.add(sp.episode_id)
+        h = sp.environment_config_hash()
+        groups.setdefault(h, []).append(sp)
+    return list(groups.items())
+
+
+def _terminate_child_tree(proc: subprocess.Popen[str], *, grace_seconds: float = 5.0) -> None:
+    try:
+        if os.name != "nt" and hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=grace_seconds)
+        return
+    except Exception:
+        pass
+    try:
+        if os.name != "nt" and hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=5.0)
+    except Exception:
+        pass
+
+
+def run_isolated_pilot_orchestration(
+    *,
+    specs: Sequence[EpisodeCollectionSpec],
+    args: argparse.Namespace,
+    tracker: CollectionProgressTracker,
+    spawn_fn: Optional[Callable[..., Any]] = None,
+) -> int:
+    """Run one isolated simulator subprocess per unique scene_hash and reconcile all outcomes."""
+    groups = group_specs_by_scene_hash(specs)
+    out_dir = Path(args.output_dir)
+    episodes_dir = out_dir / "episodes"
+    workers_root = out_dir / "workers"
+    episodes_dir.mkdir(parents=True, exist_ok=True)
+    workers_root.mkdir(parents=True, exist_ok=True)
+
+    completed_episodes: List[Dict[str, Any]] = []
+    config_verifications: List[Dict[str, Any]] = []
+    incomplete_episodes: List[Dict[str, Any]] = []
+    worker_summaries: List[Dict[str, Any]] = []
+    seen_completed_ids: set[str] = set()
+
+    for idx, (scene_hash, group_specs) in enumerate(groups):
+        short_hash = scene_hash[:12]
+        worker_dir = workers_root / f"{idx:02d}_{short_hash}"
+        worker_dir.mkdir(parents=True, exist_ok=True)
+        stdout_log = worker_dir / "worker.stdout.log"
+        stderr_log = worker_dir / "worker.stderr.log"
+
+        for sp in group_specs:
+            dest_h5 = episodes_dir / f"{sp.episode_id}.h5"
+            if dest_h5.exists():
+                raise ValueError(f"Conflicting episode artifact already exists: {dest_h5}")
+
+        tracker.record(
+            "worker_spawn",
+            group_specs[0].episode_id,
+            {
+                "worker_index": idx,
+                "scene_hash": scene_hash,
+                "episode_ids": [s.episode_id for s in group_specs],
+            },
+        )
+
+        cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--job-id",
+            f"{args.job_id}-w{idx:02d}",
+            "--mode",
+            args.mode,
+            "--output-dir",
+            str(worker_dir),
+            "--worker-scene-hash",
+            scene_hash,
+            "--execute",
+        ]
+        if args.physics_only:
+            cmd.append("--physics-only")
+        if args.enable_cameras:
+            cmd.append("--enable-cameras")
+        if args.accept_nvidia_eula:
+            cmd.append("--accept-nvidia-eula")
+        if args.approve_remote_image_build:
+            cmd.append("--approve-remote-image-build")
+        if args.approve_existing_image_use:
+            cmd.append("--approve-existing-image-use")
+        if args.approve_gpu_provisioning:
+            cmd.append("--approve-gpu-provisioning")
+        if args.approve_paid_job_execution:
+            cmd.append("--approve-paid-job-execution")
+        if args.approve_remote_artifact_write:
+            cmd.append("--approve-remote-artifact-write")
+        if args.approver:
+            cmd.extend(["--approver", args.approver])
+        if args.eula_accepted_at:
+            cmd.extend(["--eula-accepted-at", args.eula_accepted_at])
+        if args.eula_version:
+            cmd.extend(["--eula-version", args.eula_version])
+        if args.eula_source:
+            cmd.extend(["--eula-source", args.eula_source])
+
+        t_w0 = time.monotonic()
+        timed_out = False
+        returncode = 1
+        if spawn_fn is not None:
+            res = spawn_fn(
+                cmd=cmd,
+                worker_dir=worker_dir,
+                scene_hash=scene_hash,
+                group_specs=group_specs,
+                timeout=float(args.child_timeout_seconds),
+                stdout_log=stdout_log,
+                stderr_log=stderr_log,
+            )
+            returncode = int(res.get("returncode", 1))
+            timed_out = bool(res.get("timed_out", False))
+        else:
+            popen_kwargs: Dict[str, Any] = {}
+            if os.name != "nt":
+                popen_kwargs["start_new_session"] = True
+            with stdout_log.open("w", encoding="utf-8") as out_fh, stderr_log.open("w", encoding="utf-8") as err_fh:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(REPO_ROOT),
+                    stdout=out_fh,
+                    stderr=err_fh,
+                    text=True,
+                    **popen_kwargs,
+                )
+                try:
+                    returncode = proc.wait(timeout=float(args.child_timeout_seconds))
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    returncode = 124
+                    _terminate_child_tree(proc, grace_seconds=5.0)
+                    err_fh.write(
+                        f"\n[HOROS][ORCHESTRATOR] Worker {short_hash} timed out after {args.child_timeout_seconds}s.\n"
+                    )
+                out_fh.flush()
+                err_fh.flush()
+
+        w_elapsed = round(time.monotonic() - t_w0, 3)
+        w_manifest_path = worker_dir / "collection_manifest.json"
+        w_manifest: Optional[Dict[str, Any]] = None
+        if w_manifest_path.exists():
+            try:
+                w_manifest = json.loads(w_manifest_path.read_text(encoding="utf-8"))
+            except Exception:
+                w_manifest = None
+
+        reconciled_ids: set[str] = set()
+        if not timed_out and returncode == 0 and w_manifest is not None:
+            w_eps = {str(r["episode_id"]): r for r in (w_manifest.get("episodes") or []) if "episode_id" in r}
+            w_vers = {
+                str(v["episode_id"]): v for v in (w_manifest.get("config_verifications") or []) if "episode_id" in v
+            }
+            for sp in group_specs:
+                rec = w_eps.get(sp.episode_id)
+                src_h5 = Path(rec["hdf5_path"]) if rec and "hdf5_path" in rec else (worker_dir / "episodes" / f"{sp.episode_id}.h5")
+                if rec is None or not src_h5.exists() or sp.episode_id in seen_completed_ids:
+                    incomplete_episodes.append(
+                        {
+                            "episode_id": sp.episode_id,
+                            "config_id": scene_hash,
+                            "status": "INVALID",
+                            "reason": "duplicate_or_missing_worker_episode",
+                            "worker_dir": str(worker_dir),
+                        }
+                    )
+                    continue
+                dest_h5 = episodes_dir / f"{sp.episode_id}.h5"
+                shutil.copy2(src_h5, dest_h5)
+                rec_copy = {**rec, "hdf5_path": str(dest_h5)}
+                completed_episodes.append(rec_copy)
+                seen_completed_ids.add(sp.episode_id)
+                reconciled_ids.add(sp.episode_id)
+                if sp.episode_id in w_vers:
+                    config_verifications.append(w_vers[sp.episode_id])
+        else:
+            status_label = "INTERRUPTED" if timed_out else "FAILED"
+            for sp in group_specs:
+                incomplete_episodes.append(
+                    {
+                        "episode_id": sp.episode_id,
+                        "config_id": scene_hash,
+                        "status": status_label,
+                        "returncode": returncode,
+                        "timed_out": timed_out,
+                        "worker_dir": str(worker_dir),
+                    }
+                )
+
+        worker_summaries.append(
+            {
+                "worker_index": idx,
+                "scene_hash": scene_hash,
+                "episode_ids": [s.episode_id for s in group_specs],
+                "reconciled_episode_ids": sorted(reconciled_ids),
+                "returncode": returncode,
+                "timed_out": timed_out,
+                "elapsed_seconds": w_elapsed,
+                "stdout_log": str(stdout_log),
+                "stderr_log": str(stderr_log),
+            }
+        )
+        tracker.record(
+            "worker_complete" if len(reconciled_ids) == len(group_specs) else "worker_failed",
+            group_specs[-1].episode_id,
+            {
+                "worker_index": idx,
+                "scene_hash": scene_hash,
+                "returncode": returncode,
+                "timed_out": timed_out,
+                "duration_ms": round(w_elapsed * 1000.0, 3),
+                "success": len(reconciled_ids) == len(group_specs),
+            },
+        )
+
+    # Reconcile splits across completed episodes (only if >= 3 unique configs exist)
+    unique_cfgs = sorted({str(r["group_id"]) for r in completed_episodes if r.get("group_id")})
+    splits_summary: Dict[str, Any] = {"train": [], "val": [], "test": []}
+    if len(unique_cfgs) >= 3:
+        n_test = max(1, len(unique_cfgs) // 6)
+        n_val = max(1, len(unique_cfgs) // 6)
+        test_cfgs = set(unique_cfgs[-n_test:])
+        val_cfgs = set(unique_cfgs[-(n_test + n_val) : -n_test])
+        windows = [
+            TrajectoryWindowRef(
+                window_id=f"{r['episode_id']}_w0",
+                episode_id=str(r["episode_id"]),
+                trajectory_id=str(r["episode_id"]),
+                environment_config_hash=str(r["group_id"]),
+                obs_start_step=0,
+                obs_end_step=2,
+                pred_start_step=3,
+                pred_end_step=max(4, int(r.get("num_obs_frames", 10)) - 1),
+            )
+            for r in completed_episodes
+        ]
+        splits_obj = build_leakage_free_exp01_splits(
+            windows, val_configs=val_cfgs, held_out_test_configs=test_cfgs
+        )
+        splits_summary = {k: [asdict(w) for w in v] for k, v in splits_obj.items()}
+
+    all_complete = len(incomplete_episodes) == 0 and len(completed_episodes) == len(specs)
+    manifest_path = out_dir / "collection_manifest.json"
+    manifest_sidecar = out_dir / "collection_manifest.manifest.json"
+    manifest_obj = {
+        "schema_version": EXP01_SCHEMA_VERSION,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "orchestration_mode": "isolated_subprocess_per_scene_hash",
+        "planned_episodes": len(specs),
+        "num_episodes": len(completed_episodes),
+        "num_incomplete_episodes": len(incomplete_episodes),
+        "quality_report": {
+            "passed": all_complete,
+            "all_planned_episodes_collected": all_complete,
+            "unique_configs_collected": len(unique_cfgs),
+        },
+        "splits": splits_summary,
+        "config_verifications": config_verifications,
+        "episodes": completed_episodes,
+        "incomplete_episodes": incomplete_episodes,
+        "workers": worker_summaries,
+    }
+    _atomic_write_json(manifest_path, manifest_obj)
+    write_detached_sha256_manifest(report_path=manifest_path, manifest_path=manifest_sidecar)
+    tracker.record("process_complete", details={"num_episodes": len(completed_episodes), "incomplete": len(incomplete_episodes)})
+
+    print(
+        json.dumps(
+            {
+                "status": "COMPLETED" if all_complete else "PARTIAL_OR_FAILED",
+                "num_episodes": len(completed_episodes),
+                "num_incomplete_episodes": len(incomplete_episodes),
+                "manifest_path": str(manifest_path),
+                "manifest_sidecar_path": str(manifest_sidecar),
+                "quality_passed": all_complete,
+            },
+            indent=2,
+        )
+    )
+    return 0 if all_complete else 1
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     t_start = time.monotonic()
     parser = argparse.ArgumentParser(description="HOROS PROBE-1 Phase 0.4.3 Trajectory Collection")
@@ -146,12 +463,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--eula-accepted-at", default="")
     parser.add_argument("--eula-version", default="NVIDIA-Isaac-Sim-5.1.0-EULA")
     parser.add_argument("--eula-source", default="cli_explicit_flag")
+    parser.add_argument("--worker-scene-hash", default="")
+    parser.add_argument("--child-timeout-seconds", type=float, default=90.0)
     args = parser.parse_args(argv)
 
     matrix_mode = "pilot" if args.mode == "smoke" else args.mode
     specs = build_physical_variation_matrix(mode=matrix_mode)
     if args.mode == "smoke":
         specs = specs[:1]
+    if args.worker_scene_hash:
+        specs = [sp for sp in specs if sp.environment_config_hash() == args.worker_scene_hash]
+        if not specs:
+            raise ValueError(f"No episodes matched --worker-scene-hash={args.worker_scene_hash!r}")
 
     eula_record = (
         NvidiaEulaAcceptanceRecord(
@@ -203,6 +526,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         else:
             gate.require_all_live_approvals()
         apply_nvidia_eula_env_after_validation(gate)
+        if not args.worker_scene_hash and len({s.environment_config_hash() for s in specs}) > 1:
+            return run_isolated_pilot_orchestration(specs=specs, args=args, tracker=tracker)
         enable_cams = bool(args.enable_cameras and not args.physics_only)
         result = collect_franka_peginhole_trajectories(
             specs,

@@ -198,8 +198,9 @@ def test_mocked_pilot_collection_hdf5_manifest_and_trainer_integration(tmp_path:
     first_h5 = res["episode_manifest_records"][0]["hdf5_path"]
     obs_loaded = load_observables_only_hdf5(first_h5)
     priv_loaded = load_privileged_targets_hdf5(first_h5)
-    assert obs_loaded["observables"]["joint_positions_rad"].shape == (50, 7)
-    assert priv_loaded["obj_pos_m"].shape == (50, 3)
+    assert obs_loaded["observables"]["joint_positions_rad"].shape == (10, 7)
+    assert obs_loaded["observables"]["control_subactions"].shape == (10, 5, 7)
+    assert priv_loaded["obj_pos_m"].shape == (10, 3)
     assert res["episodes"][0].steps[0].wrench_6d is None
     assert res["episodes"][0].steps[0].sensor_availability["wrench_6d"] == "NOT_IMPLEMENTED"
 

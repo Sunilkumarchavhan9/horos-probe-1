@@ -537,6 +537,7 @@ def _run_collection_subprocess_with_streaming_logs(
             "traceback": progress_data.get("traceback") or prev_details.get("traceback"),
             "failed_at_stage": progress_data.get("failed_at_stage") or prev_details.get("failed_at_stage"),
             "last_successful_stage": progress_data.get("last_successful_stage"),
+            "last_operation_entered": progress_data.get("last_operation_entered") or prev_details.get("last_operation_entered"),
             "duration_ms": progress_data.get("duration_ms") or prev_details.get("duration_ms"),
         }
         progress_path.write_text(json.dumps(progress_data, indent=2), encoding="utf-8")
@@ -570,6 +571,7 @@ def _run_collection_subprocess_with_streaming_logs(
         "exception_type": progress_data.get("exception_type"),
         "failed_at_stage": progress_data.get("failed_at_stage"),
         "last_successful_stage": progress_data.get("last_successful_stage"),
+        "last_operation_entered": progress_data.get("last_operation_entered"),
         "episodes_collected": episodes_collected,
         "collection_status": collection_status,
         "dataset_valid": dataset_valid,

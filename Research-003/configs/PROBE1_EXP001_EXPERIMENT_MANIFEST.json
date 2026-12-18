@@ -1,0 +1,77 @@
+{
+  "experiment_id": "PROBE-1-EXP-001",
+  "status": "READY_FOR_REAL_DATA_PENDING_EXP001_COLLECTION",
+  "frozen_baseline": {
+    "git_branch": "research/probe1-exp001-smoke04-remediation",
+    "git_commit": "f01269f",
+    "model_class": "Probe1PyTorchWorldModel",
+    "architecture": "gru",
+    "config_path": "Research-003/configs/probe1_exp001_baseline.json",
+    "model_config_sha256": "e79ae15eb01c3c71c5a5e6895c3f45c046f09b8a65cf1c4ec3f88ff736cbdff0",
+    "parameter_count": 365097,
+    "training_seed": 3402026
+  },
+  "research_hypothesis": "An action-conditioned GRU world model conditioned on physical context (mass, friction, geometry, alignment offset) predicts multi-step robot and object states more accurately than persistence and ridge-regressed linear dynamics on held-out physical configurations.",
+  "dataset": {
+    "schema_version": "probe1_exp01_v1",
+    "hdf5_dataset_sha256": "PENDING_EXP001_COLLECTION",
+    "collection_manifest_sha256": "PENDING_EXP001_COLLECTION",
+    "pilot_design": {
+      "mode": "pilot",
+      "num_episodes": 12,
+      "unique_physical_configs": 12,
+      "seeds_per_config": 1,
+      "repeated_trials_note": "Default pilot uses 1 seed per config (12 episodes); set seeds_per_config=2 (24 episodes) for repeatability analysis. 12 episodes is a pipeline feasibility pilot only and is statistically insufficient for generalization claims.",
+      "next_recommended_scale": {
+        "mode": "full",
+        "unique_physical_configs": 60,
+        "seeds_per_config": "3 to 5",
+        "total_episodes": "180 to 300"
+      },
+      "varied_conditions": {
+        "object_mass_kg": [0.25, 0.35, 0.5],
+        "friction_static_dynamic": [[0.3, 0.25], [0.5, 0.45]],
+        "initial_alignment_offset_m": [[0.0, 0.0], [0.004, 0.0]],
+        "action_scale_m_rad": [0.01, 0.015, 0.02, 0.025]
+      },
+      "split_policy": {
+        "split_key": "environment_config_hash",
+        "leakage_guarantee": "disjoint_configs_and_episodes",
+        "pilot_expected_counts": {"train_configs": 8, "val_configs": 2, "test_configs": 2}
+      }
+    }
+  },
+  "baselines": [
+    {"name": "persistence", "description": "Repeats last observed state x_t across 1..H"},
+    {"name": "simple_linear", "description": "Ridge-regressed 1-step linear transition rolled out over H"},
+    {"name": "probe1_world_model", "description": "Frozen GRU Probe1PyTorchWorldModel (365,097 params)"}
+  ],
+  "prediction_horizons": [1, 3, 5, 10],
+  "evaluation_metrics": [
+    "state_mse",
+    "state_rmse",
+    "gaussian_nll",
+    "ee_pos_err_m",
+    "obj_pos_err_m",
+    "ee_rot_err_rad",
+    "obj_rot_err_rad",
+    "coverage_1sigma",
+    "coverage_2sigma",
+    "calibration_error",
+    "contact_mode_accuracy",
+    "risk_f1_when_supported",
+    "per_config_generalization"
+  ],
+  "expected_outputs": [
+    "best.pt",
+    "last.pt",
+    "training_manifest.json",
+    "evaluation_report.json"
+  ],
+  "acceptance_criteria": {
+    "dataset_gate": "validate_probe1_dataset.py --require-manifest exits 0 with zero errors",
+    "no_leakage": "Disjoint environment_config_hash across train, validation, and test splits",
+    "baseline_comparison": "Evaluation report compares persistence, simple_linear, and probe1_world_model separately on train, validation, and test",
+    "real_data_required": "No generalization claims permitted from synthetic or 12-episode pilot data"
+  }
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import h5py
@@ -48,33 +49,41 @@ def save_episode_hdf5(path: Path | str, payload: MultimodalEpisodePayload) -> Ep
     obs_sha = _hash_array_dict(payload.observables)
     priv_sha = _hash_array_dict(payload.privileged_targets)
 
-    with h5py.File(out_path, "w") as f:
-        f.attrs["schema_version"] = DATASET_SCHEMA_VERSION
-        f.attrs["episode_id"] = payload.episode_id
-        f.attrs["group_id"] = payload.group_id
-        f.attrs["seed"] = int(payload.seed)
-        f.attrs["task"] = payload.task
-        f.attrs["stratum"] = payload.stratum
-        f.attrs["asset_revision"] = payload.asset_revision
-        f.attrs["simulator_version"] = payload.simulator_version
-        f.attrs["action_representation"] = ACTION_REPRESENTATION_ID
-        f.attrs["control_hz"] = CONTROL_HZ
-        f.attrs["observation_hz"] = OBSERVATION_HZ
-        f.attrs["obs_payload_sha256"] = obs_sha
-        f.attrs["priv_payload_sha256"] = priv_sha
-        f.attrs["camera_calibration_json"] = json.dumps(payload.camera_calibration, sort_keys=True)
-        if payload.counterfactual_pair_id is not None:
-            f.attrs["counterfactual_pair_id"] = payload.counterfactual_pair_id
-        if payload.intervention_type is not None:
-            f.attrs["intervention_type"] = payload.intervention_type
+    tmp_path = out_path.with_name(f".{out_path.name}.tmp.{os.getpid()}")
+    try:
+        with h5py.File(tmp_path, "w") as f:
+            f.attrs["schema_version"] = DATASET_SCHEMA_VERSION
+            f.attrs["episode_id"] = payload.episode_id
+            f.attrs["group_id"] = payload.group_id
+            f.attrs["seed"] = int(payload.seed)
+            f.attrs["task"] = payload.task
+            f.attrs["stratum"] = payload.stratum
+            f.attrs["asset_revision"] = payload.asset_revision
+            f.attrs["simulator_version"] = payload.simulator_version
+            f.attrs["action_representation"] = ACTION_REPRESENTATION_ID
+            f.attrs["control_hz"] = CONTROL_HZ
+            f.attrs["observation_hz"] = OBSERVATION_HZ
+            f.attrs["obs_payload_sha256"] = obs_sha
+            f.attrs["priv_payload_sha256"] = priv_sha
+            f.attrs["camera_calibration_json"] = json.dumps(payload.camera_calibration, sort_keys=True)
+            if payload.counterfactual_pair_id is not None:
+                f.attrs["counterfactual_pair_id"] = payload.counterfactual_pair_id
+            if payload.intervention_type is not None:
+                f.attrs["intervention_type"] = payload.intervention_type
 
-        g_obs = f.create_group("observables")
-        for k, arr in payload.observables.items():
-            g_obs.create_dataset(k, data=arr, compression="gzip", compression_opts=4)
+            g_obs = f.create_group("observables")
+            for k, arr in payload.observables.items():
+                g_obs.create_dataset(k, data=arr, compression="gzip", compression_opts=4)
 
-        g_priv = f.create_group("privileged_targets")
-        for k, arr in payload.privileged_targets.items():
-            g_priv.create_dataset(k, data=arr, compression="gzip", compression_opts=4)
+            g_priv = f.create_group("privileged_targets")
+            for k, arr in payload.privileged_targets.items():
+                g_priv.create_dataset(k, data=arr, compression="gzip", compression_opts=4)
+            f.flush()
+        os.replace(tmp_path, out_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
 
     n_obs = int(payload.observables["timestamps_s"].shape[0])
     n_ctrl = int(payload.observables["control_subactions"].shape[0] * payload.observables["control_subactions"].shape[1])

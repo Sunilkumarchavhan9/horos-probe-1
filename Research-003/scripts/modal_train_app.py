@@ -63,8 +63,12 @@ def run_local_training_from_hdf5(
     t_cfg = train_cfg or Probe1TrainingConfig()
     episodes = [load_hdf5_episode_for_probe1(p) for p in h5_files]
     splits = split_episodes_by_config(episodes)
-    train_ds = build_causal_training_windows(splits["train"], split_name="train")
-    val_ds = build_causal_training_windows(splits["val"], split_name="val")
+    train_ds = build_causal_training_windows(
+        splits["train"], history_len=m_cfg.history_len, horizon=m_cfg.horizon
+    )
+    val_ds = build_causal_training_windows(
+        splits["val"], history_len=m_cfg.history_len, horizon=m_cfg.horizon
+    )
 
     res = train_probe1_world_model(
         m_cfg,

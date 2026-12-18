@@ -81,6 +81,7 @@ def run_probe1_smoke_test_remote_fn(
     eula_version: str = "NVIDIA-Isaac-Sim-5.1.0-EULA",
     eula_source: str = "cli_explicit_flag",
     collection_subprocess_timeout_seconds: Optional[int] = None,
+    episode_steps: Optional[int] = None,
 ) -> Dict[str, Any]:  # pragma: no cover - executes inside Modal container
     """Module-scope Modal worker entrypoint (registered with serialized=False)."""
     sim_outputs_vol = modal.Volume.from_name(MODAL_SIM_OUTPUTS_VOLUME_NAME) if modal is not None else None
@@ -104,6 +105,7 @@ def run_probe1_smoke_test_remote_fn(
         sim_outputs_volume=sim_outputs_vol,
         kit_cache_volume=kit_cache_vol,
         collection_subprocess_timeout_seconds=collection_subprocess_timeout_seconds,
+        episode_steps=episode_steps,
     )
 
 
@@ -307,6 +309,7 @@ def build_modal_worker_command(
     eula_accepted_at: str,
     eula_version: str,
     eula_source: str,
+    episode_steps: Optional[int] = None,
 ) -> Tuple[list[str], str, Dict[str, str]]:
     """Build the remote subprocess command, report filename, and env overrides for a Modal job_kind."""
     env_overrides: Dict[str, str] = {}
@@ -398,6 +401,8 @@ def build_modal_worker_command(
             "--eula-source",
             eula_source,
         ]
+        if episode_steps is not None:
+            cmd.extend(["--episode-steps", str(int(episode_steps))])
         env_overrides.update(
             {"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"}
         )
@@ -612,6 +617,7 @@ def _execute_remote_worker(
     kit_cache_volume: Any,
     approve_existing_image_use: bool = False,
     collection_subprocess_timeout_seconds: Optional[int] = None,
+    episode_steps: Optional[int] = None,
 ) -> Dict[str, Any]:
         """Execute Phase 0.3B/0.3F/0.3G qualification on Modal L40S only after explicit approval."""
         import subprocess
@@ -660,6 +666,7 @@ def _execute_remote_worker(
             eula_accepted_at=eula_accepted_at,
             eula_version=eula_version,
             eula_source=eula_source,
+            episode_steps=episode_steps,
         )
         sub_env = os.environ.copy()
         sub_env.update(env_overrides)
@@ -860,6 +867,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Optional override for collection subprocess timeout (smoke defaults to 180s).",
     )
     parser.add_argument(
+        "--episode-steps",
+        type=int,
+        default=None,
+        help="Optional control-step horizon per episode for phase043 collection (defaults to 50).",
+    )
+    parser.add_argument(
         "--pinned-image-id",
         default=os.environ.get("HOROS_PINNED_MODAL_IMAGE_ID") or (PINNED_MODAL_IMAGE_ID or ""),
         help="Existing immutable Modal image ID (e.g. im-...) required for physics_pass.",
@@ -914,6 +927,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             max_spend_usd=args.max_spend_usd,
             pinned_image_id=(args.pinned_image_id or "").strip() or None,
             subprocess_timeout_override_seconds=args.collection_subprocess_timeout,
+            episode_steps=args.episode_steps,
             approval=gate,
         )
         plan = plan_or_validate_modal_job(job_cfg, infra_cfg)
@@ -1005,6 +1019,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         run_probe1_smoke_test_remote_fn
     ).parameters:
         spawn_kwargs["collection_subprocess_timeout_seconds"] = int(args.collection_subprocess_timeout)
+    if args.episode_steps is not None and "episode_steps" in inspect.signature(
+        run_probe1_smoke_test_remote_fn
+    ).parameters:
+        spawn_kwargs["episode_steps"] = int(args.episode_steps)
     result = execute_modal_function_call(
         live_app=live_app,
         live_worker=live_worker,

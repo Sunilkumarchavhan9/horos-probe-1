@@ -34,6 +34,21 @@ from probe1_3d.phase03g_qualification import write_detached_sha256_manifest
 from probe1_3d.sim_assets import FRANKA_PINNED_COMMIT
 
 
+DEFAULT_EPISODE_STEPS = 50
+MAX_EPISODE_STEPS = 1000
+
+
+def validate_episode_steps(episode_steps: int) -> int:
+    """Validate that episode_steps is positive and within the safe maximum."""
+    if isinstance(episode_steps, bool) or not isinstance(episode_steps, int):
+        raise ValueError(f"episode_steps must be an int, got {episode_steps!r}.")
+    if episode_steps <= 0 or episode_steps > MAX_EPISODE_STEPS:
+        raise ValueError(
+            f"episode_steps must be in [1, {MAX_EPISODE_STEPS}], got {episode_steps}."
+        )
+    return int(episode_steps)
+
+
 @dataclass(frozen=True)
 class EpisodeCollectionSpec:
     """One controlled physical + action configuration for trajectory collection."""
@@ -46,8 +61,11 @@ class EpisodeCollectionSpec:
     action_scale_m_rad: float = 0.015
     action_duration_s: float = 0.01
     control_hz: int = 100
-    num_steps: int = 50
+    num_steps: int = DEFAULT_EPISODE_STEPS
     expected_regime: str = "nominal"  # nominal | misaligned_contact_failure | high_friction_jam
+
+    def __post_init__(self) -> None:
+        validate_episode_steps(self.num_steps)
 
     def environment_config_hash(self) -> str:
         return self.physical_context.config_hash()
@@ -58,6 +76,7 @@ def build_physical_variation_matrix(
     mode: str = "pilot",
     base_seed: int = 3402026,
     seeds_per_config: Optional[int] = None,
+    episode_steps: int = DEFAULT_EPISODE_STEPS,
 ) -> List[EpisodeCollectionSpec]:
     """Build controlled variation matrix over mass, friction, alignment, geometry, and actions.
 
@@ -65,6 +84,7 @@ def build_physical_variation_matrix(
     - `full`: 60 physical configs x 3..5 seeds (default 3) = 180..300 episodes,
       with action_scale_m_rad decorrelated from expected_regime.
     """
+    validated_steps = validate_episode_steps(episode_steps)
     if mode not in ("pilot", "full"):
         raise ValueError(f"Unsupported variation matrix mode: {mode!r}")
 
@@ -108,6 +128,7 @@ def build_physical_variation_matrix(
                             random_seed=base_seed + ep_idx,
                             physical_context=ctx,
                             action_scale_m_rad=action_scales[(cfg_idx + s_idx) % len(action_scales)],
+                            num_steps=validated_steps,
                             expected_regime=regime,
                         )
                     )
@@ -838,6 +859,8 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             attach_peg_to_hand_usd,
             build_isaac_lab_interactive_scene_cfg,
             compute_expected_peg_pose_from_hand,
+            compute_peg_geometry_metrics,
+            compute_peg_tip_pos_w,
             validate_contact_and_wrench_outputs,
             validate_rgbd_sensor_output,
             verify_peg_hand_attachment,
@@ -938,6 +961,8 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
 
         steps_raw: List[Dict[str, Any]] = []
         obj_hist: List[np.ndarray] = []
+        peg_tip_hist: List[np.ndarray] = []
+        geom_hist: List[Dict[str, Any]] = []
         cf_hist: List[Optional[np.ndarray]] = []
         step_dt = 1.0 / float(ep_spec.control_hz)
 
@@ -1067,6 +1092,19 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
                     }
                 )
                 obj_hist.append(obj_pos)
+                peg_tip = compute_peg_tip_pos_w(obj_pos, obj_quat, peg_length_m=scene_spec.peg.length_m)
+                peg_tip_hist.append(peg_tip)
+                geom_hist.append(
+                    compute_peg_geometry_metrics(
+                        ee_pos_w=ee_pos,
+                        peg_pos_w=obj_pos,
+                        peg_quat_wxyz=obj_quat,
+                        hole_mouth_xyz=hole_xyz,
+                        hole_depth_m=scene_spec.hole.hole_depth_m,
+                        peg_length_m=scene_spec.peg.length_m,
+                        contact_force_n=contact_force,
+                    )
+                )
                 cf_hist.append(contact_force)
 
             if is_final_step:
@@ -1082,8 +1120,18 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
                 hole_depth_m=scene_spec.hole.hole_depth_m,
                 clearance_m=scene_spec.hole.hole_radius_m - scene_spec.peg.radius_m,
                 contact_forces=cf_hist,
+                peg_tip_pos_history=peg_tip_hist,
             ),
         )
+        max_insertion_depth_m = max(
+            (float(g["insertion_depth_m"]) for g in geom_hist),
+            default=0.0,
+        )
+        final_geom = dict(geom_hist[-1]) if geom_hist else {}
+        geometry_summary = {
+            **final_geom,
+            "max_insertion_depth_m": round(max_insertion_depth_m, 6),
+        }
         sim_ver = f"isaacsim={getattr(isaacsim, '__version__', 'unknown')};isaaclab={getattr(isaaclab, '__version__', 'unknown')}"
         return {
             "simulation_version": sim_ver,
@@ -1093,6 +1141,7 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             "termination_reason": term_reason,
             "failure_category": fail_cat,
             "recovery_outcome": rec_outcome,
+            "geometry_summary": geometry_summary,
         }
 
 
@@ -1337,13 +1386,18 @@ def collect_franka_peginhole_trajectories(
                     ep_spec.episode_id,
                     _serialize_hdf5,
                 )
+                geom_summary = raw.get("geometry_summary") or {}
                 manifest_records.append(
                     {
                         **asdict(rec),
                         "hdf5_path": str(h5_path),
+                        "num_control_steps": len(bundle.steps),
+                        "episode_duration_s": round(float(bundle.steps[-1].timestamp_s), 6),
+                        "control_hz": int(bundle.steps[0].control_hz),
                         "success": bundle.success,
                         "termination_reason": bundle.termination_reason,
                         "episode_outcome": classify_episode_outcome(bundle),
+                        "geometry_summary": geom_summary,
                     }
                 )
             except Exception:

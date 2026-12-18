@@ -478,13 +478,21 @@ def evaluate_episode_outcome(
     clearance_m: float,
     contact_forces: Sequence[Optional[np.ndarray]],
     contact_force_threshold_n: float = 0.5,
+    peg_tip_pos_history: Optional[Sequence[np.ndarray]] = None,
 ) -> Tuple[bool, str, Optional[str], Optional[str]]:
-    """Determine genuine insertion success/failure strictly from physical observations."""
+    """Determine genuine insertion success/failure strictly from physical observations.
+
+    When `peg_tip_pos_history` is supplied, insertion depth and radial alignment are
+    measured at the actual peg tip relative to the hole mouth (`hole_center_xyz`).
+    """
     if not obj_pos_history:
         return False, "empty_trajectory", "no_observations", None
 
     hx, hy, hz = hole_center_xyz
-    final_pos = np.asarray(obj_pos_history[-1], dtype=np.float32).reshape(3)
+    if peg_tip_pos_history:
+        final_pos = np.asarray(peg_tip_pos_history[-1], dtype=np.float32).reshape(3)
+    else:
+        final_pos = np.asarray(obj_pos_history[-1], dtype=np.float32).reshape(3)
     radial_err = float(math.hypot(float(final_pos[0]) - hx, float(final_pos[1]) - hy))
     inserted_depth = hz - float(final_pos[2])
 

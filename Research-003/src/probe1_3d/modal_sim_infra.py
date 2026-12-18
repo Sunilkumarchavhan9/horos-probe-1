@@ -277,6 +277,7 @@ class ModalJobConfig:
     estimated_hourly_rate_usd: float = 2.30
     pinned_image_id: Optional[str] = None
     subprocess_timeout_override_seconds: Optional[int] = None
+    episode_steps: Optional[int] = None
     approval: HumanApprovalGate = field(default_factory=HumanApprovalGate)
 
     def __post_init__(self) -> None:
@@ -296,6 +297,11 @@ class ModalJobConfig:
             raise ValueError(
                 f"max_duration_seconds must be in (0, {MODAL_TIMEOUT_SECONDS}], got {self.max_duration_seconds}."
             )
+        if self.episode_steps is not None:
+            if isinstance(self.episode_steps, bool) or not isinstance(self.episode_steps, int):
+                raise ValueError(f"episode_steps must be an int, got {self.episode_steps!r}.")
+            if self.episode_steps <= 0 or self.episode_steps > 1000:
+                raise ValueError(f"episode_steps must be in [1, 1000], got {self.episode_steps}.")
         if self.estimated_hourly_rate_usd <= 0.0:
             raise ValueError("estimated_hourly_rate_usd must be positive.")
         if self.max_spend_usd is not None:
@@ -473,6 +479,11 @@ def plan_or_validate_modal_job(
     }
 
     if effective_dry_run:
+        effective_steps = (
+            job_cfg.episode_steps
+            if job_cfg.episode_steps is not None
+            else (50 if job_cfg.job_kind in ("phase043_smoke_collection", "phase043_pilot_collection") else None)
+        )
         return redact_secrets(
             {
                 "status": "DRY_RUN_ONLY",
@@ -481,6 +492,7 @@ def plan_or_validate_modal_job(
                 "remote_image_built": False,
                 "isaac_sim_executed": False,
                 "credits_spent": 0.0,
+                "episode_steps": effective_steps,
                 "job_config": asdict(job_cfg),
                 "infra_config": asdict(infra),
                 "pinned_versions": infra.pinned_versions(),

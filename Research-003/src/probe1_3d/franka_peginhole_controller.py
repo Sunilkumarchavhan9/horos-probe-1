@@ -271,8 +271,8 @@ class FrankaPegInHoleController:
         peg_radius_m: float = 0.010,
         hole_radius_m: float = 0.01045,
         fine_alignment_clearance_fraction: float = 0.65,
-        kp_xy_s2: float = 75.0,
-        kd_xy_s1: float = 10.0,
+        kp_xy_vel_s1: float = 7.5,
+        kv_xy_damp: float = 0.35,
         xy_speed_limit_m_s: float = 0.22,
         xy_acceleration_limit_m_s2: float = 3.5,
         xy_step_limit_m: float = 0.0025,
@@ -288,8 +288,8 @@ class FrankaPegInHoleController:
         self.peg_radius_m = float(peg_radius_m)
         self.hole_radius_m = float(hole_radius_m)
         self.fine_alignment_clearance_fraction = float(fine_alignment_clearance_fraction)
-        self.kp_xy_s2 = float(kp_xy_s2)
-        self.kd_xy_s1 = float(kd_xy_s1)
+        self.kp_xy_vel_s1 = float(kp_xy_vel_s1)
+        self.kv_xy_damp = float(kv_xy_damp)
         self.xy_speed_limit_m_s = float(xy_speed_limit_m_s)
         self.xy_acceleration_limit_m_s2 = float(xy_acceleration_limit_m_s2)
         self.xy_step_limit_m = float(xy_step_limit_m)
@@ -322,10 +322,14 @@ class FrankaPegInHoleController:
         dt_s: float,
         scale_ratio: float,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Velocity-aware damped XY PD controller with vector-norm speed/accel limits."""
-        # Effective position-to-velocity gain (s^-1) = kp_xy_s2 / kd_xy_s1, damped by measured vel_xy
-        kp_vel = self.kp_xy_s2 / max(1e-6, self.kd_xy_s1)
-        v_des = kp_vel * pos_err_xy - 0.35 * vel_xy
+        """Velocity-servo XY controller with damping and vector-norm accel/speed/step limits.
+
+        Control law:
+            v_des = kp_xy_vel_s1 * pos_err_xy - kv_xy_damp * vel_xy
+            a_cmd = (v_des - vel_xy) / dt_s   (vector-norm limited to xy_acceleration_limit_m_s2)
+        where kp_xy_vel_s1 has units [1/s] and kv_xy_damp is dimensionless.
+        """
+        v_des = self.kp_xy_vel_s1 * pos_err_xy - self.kv_xy_damp * vel_xy
         v_limit = self.xy_speed_limit_m_s * max(0.25, float(scale_ratio))
         v_des_norm = float(np.linalg.norm(v_des))
         if v_des_norm > v_limit > 0.0:

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -262,22 +262,38 @@ def run_synthetic_second_order_plant_rollout(
     dt_s: float = 0.01,
     num_steps: int = 250,
     noise_std_m_s: float = 0.0,
-) -> Dict[str, float]:
+    settling_tolerance_m: float = 0.004,
+    settling_hold_duration_s: float = 0.20,
+) -> Dict[str, Any]:
     """Synthetic second-order inertial plant (tau_v * dv/dt + v = v_cmd) for offline
-    control-system comparison only — NOT an Isaac Sim physics validation."""
+    control-system comparison only — NOT an Isaac Sim physics validation.
+
+    Sustained settling requires remaining within `settling_tolerance_m` for at least
+    `settling_hold_duration_s` consecutive seconds and remaining settled through the end.
+    Overshoot is measured as maximum signed travel past the hole along the initial
+    approach unit vector `u_init = (hole_xy - init_xy) / ||hole_xy - init_xy||`.
+    """
     rng = np.random.default_rng(3402026)
     ctrl = FrankaPegInHoleController()
     ctrl.reset(3402026)
     q = FRANKA_HOME_Q_RAD.copy()
     pos = np.array(init_tip_xyz, dtype=np.float64)
     vel = np.array(init_vel_xyz, dtype=np.float64)
+    hole_xy = np.array([HOLE_XYZ[0], HOLE_XYZ[1]], dtype=np.float64)
+    init_diff = hole_xy - pos[:2]
+    init_dist = float(np.linalg.norm(init_diff))
+    u_init = (init_diff / init_dist) if init_dist > 1e-9 else np.array([1.0, 0.0], dtype=np.float64)
     tau_v = 0.06  # 60 ms inertial actuator lag
 
     errs = []
+    overshoot_mm = 0.0
     peak_v_cmd = 0.0
+    peak_plant_speed = 0.0
     peak_a_cmd = 0.0
     max_lag = 0.0
-    settling_step = float(num_steps)
+    direction_reversals = 0
+    prev_v_proj: Optional[float] = None
+
     for step_idx in range(num_steps):
         v_meas = vel + (rng.normal(0.0, noise_std_m_s, size=3) if noise_std_m_s > 0.0 else 0.0)
         res = ctrl.compute_safe_action(
@@ -306,25 +322,58 @@ def run_synthetic_second_order_plant_rollout(
 
         err = float(np.hypot(pos[0] - HOLE_XYZ[0], pos[1] - HOLE_XYZ[1]))
         errs.append(err)
+        signed_past = float(np.dot(pos[:2] - hole_xy, u_init))
+        if signed_past > 0.0:
+            overshoot_mm = max(overshoot_mm, signed_past * 1000.0)
+
+        v_proj = float(np.dot(vel[:2], u_init))
+        if abs(v_proj) > 1e-4:
+            if prev_v_proj is not None and (v_proj * prev_v_proj < 0.0):
+                direction_reversals += 1
+            prev_v_proj = v_proj
+
+        peak_plant_speed = max(peak_plant_speed, float(np.linalg.norm(vel[:2])))
         peak_v_cmd = max(peak_v_cmd, float(np.hypot(res.xy_velocity_command_m_s[0], res.xy_velocity_command_m_s[1])))
         peak_a_cmd = max(peak_a_cmd, float(np.hypot(res.xy_acceleration_command_m_s2[0], res.xy_acceleration_command_m_s2[1])))
         max_lag = max(max_lag, float(res.q_ref_lag_max_rad))
-        if err <= 0.004 and settling_step == float(num_steps):
-            settling_step = float(step_idx)
+
+    hold_steps = max(1, int(round(settling_hold_duration_s / dt_s)))
+    settled = False
+    settling_time_s: Optional[float] = None
+    if len(errs) >= hold_steps and all(e <= settling_tolerance_m for e in errs[-hold_steps:]):
+        # Find earliest index from which trajectory remains <= settling_tolerance_m through end
+        first_settled_idx = len(errs) - 1
+        while first_settled_idx > 0 and errs[first_settled_idx - 1] <= settling_tolerance_m:
+            first_settled_idx -= 1
+        if (len(errs) - first_settled_idx) >= hold_steps:
+            settled = True
+            settling_time_s = round(first_settled_idx * dt_s, 3)
 
     return {
+        "settled": settled,
+        "settling_time_s": settling_time_s,
         "final_xy_err_mm": round(errs[-1] * 1000.0, 4),
+        "min_xy_err_mm": round(min(errs) * 1000.0, 4),
         "max_xy_err_mm": round(max(errs) * 1000.0, 4),
-        "settling_time_s": round(settling_step * dt_s, 3),
+        "overshoot_mm": round(overshoot_mm, 4),
+        "direction_reversals": direction_reversals,
+        "peak_xy_speed_m_s": round(peak_plant_speed, 4),
         "peak_v_cmd_m_s": round(peak_v_cmd, 4),
         "peak_a_cmd_m_s2": round(peak_a_cmd, 4),
         "max_q_ref_lag_rad": round(max_lag, 6),
     }
 
 
-def test_synthetic_second_order_plant_converges_without_overshoot() -> None:
-    metrics = run_synthetic_second_order_plant_rollout()
-    assert metrics["final_xy_err_mm"] < 0.2925
-    assert metrics["max_xy_err_mm"] <= 160.0
-    assert metrics["settling_time_s"] < 2.0
-    assert metrics["max_q_ref_lag_rad"] <= 0.03 + 1e-5
+def test_synthetic_second_order_plant_sustained_settling_and_bounded_overshoot() -> None:
+    for kw in (
+        {},
+        {"init_vel_xyz": (0.15, -0.05, 0.0)},
+        {"noise_std_m_s": 0.005},
+    ):
+        metrics = run_synthetic_second_order_plant_rollout(**kw)  # type: ignore[arg-type]
+        assert metrics["settled"] is True
+        assert metrics["settling_time_s"] is not None and metrics["settling_time_s"] < 2.0
+        assert metrics["final_xy_err_mm"] < 0.2925
+        assert metrics["overshoot_mm"] < 10.0
+        assert metrics["direction_reversals"] <= 1
+        assert metrics["max_q_ref_lag_rad"] <= 0.03 + 1e-5

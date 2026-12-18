@@ -9,15 +9,35 @@ from __future__ import annotations
 
 import hashlib
 import json
+from importlib import metadata as importlib_metadata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from probe1_3d.modal_sim_infra import (
+    PINNED_ISAACLAB_COMMIT,
     PINNED_ISAACLAB_VERSION,
     PINNED_ISAACSIM_VERSION,
 )
 from probe1_3d.phase03f_qualification import Phase03FCheckResult
+
+VALID_ISAACSIM_VERSIONS: Tuple[str, ...] = ("5.1.0", "5.1.0.0")
+PINNED_ISAACLAB_INTERNAL_VERSION = "0.54.2"
+
+
+def detect_isaacsim_version(isaacsim_mod: Any = None) -> Optional[str]:
+    """Detect Isaac Sim version from module attribute or installed package metadata."""
+    raw = getattr(isaacsim_mod, "__version__", None) if isaacsim_mod is not None else None
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    for dist_name in ("isaacsim-core", "isaacsim"):
+        try:
+            ver = importlib_metadata.version(dist_name)
+        except importlib_metadata.PackageNotFoundError:
+            continue
+        if isinstance(ver, str) and ver.strip():
+            return ver.strip()
+    return None
 
 MANIFEST_SCHEMA_VERSION = "probe1_phase03g_manifest_v1"
 
@@ -381,6 +401,7 @@ def evaluate_eleven_point_runtime_evidence(
     rtx_rendering_verified: Optional[bool],
     isaacsim_version: Optional[str],
     isaaclab_version: Optional[str],
+    isaaclab_git_commit: Optional[str] = None,
     franka_initialized: Optional[bool],
     physics_stepped: Optional[bool],
     gravity_drop_m: Optional[float],
@@ -482,19 +503,36 @@ def evaluate_eleven_point_runtime_evidence(
         "Headless RTX rendering verified.",
         "Headless RTX rendering failed.",
     )
+    isaacsim_ok: Optional[bool]
+    if isaacsim_version is None:
+        isaacsim_ok = None
+    else:
+        isaacsim_ok = isaacsim_version in VALID_ISAACSIM_VERSIONS
+
     checks["05_isaac_sim_startup"] = _bool_check(
         "05_isaac_sim_startup",
-        None if isaacsim_version is None else (isaacsim_version == PINNED_ISAACSIM_VERSION),
-        f"Isaac Sim {PINNED_ISAACSIM_VERSION} started.",
-        f"isaacsim=={isaacsim_version}",
-        f"isaacsim=={isaacsim_version} != {PINNED_ISAACSIM_VERSION}",
+        isaacsim_ok,
+        f"Isaac Sim {PINNED_ISAACSIM_VERSION} started (raw in {VALID_ISAACSIM_VERSIONS}).",
+        f"isaacsim=={isaacsim_version} (normalized={PINNED_ISAACSIM_VERSION})",
+        f"isaacsim=={isaacsim_version} not in {VALID_ISAACSIM_VERSIONS}",
     )
+
+    isaaclab_ok: Optional[bool]
+    if isaaclab_version is None:
+        isaaclab_ok = None
+    elif PINNED_ISAACLAB_VERSION.lstrip("v") in isaaclab_version:
+        isaaclab_ok = True
+    elif isaaclab_version == PINNED_ISAACLAB_INTERNAL_VERSION:
+        isaaclab_ok = isaaclab_git_commit == PINNED_ISAACLAB_COMMIT
+    else:
+        isaaclab_ok = False
+
     checks["06_isaac_lab_compatibility"] = _bool_check(
         "06_isaac_lab_compatibility",
-        None if isaaclab_version is None else (PINNED_ISAACLAB_VERSION.lstrip("v") in isaaclab_version),
-        f"Isaac Lab {PINNED_ISAACLAB_VERSION} compatible.",
-        f"isaaclab=={isaaclab_version}",
-        f"isaaclab=={isaaclab_version} incompatible",
+        isaaclab_ok,
+        f"Isaac Lab {PINNED_ISAACLAB_VERSION} (or {PINNED_ISAACLAB_INTERNAL_VERSION} at {PINNED_ISAACLAB_COMMIT}) compatible.",
+        f"isaaclab=={isaaclab_version}, commit={isaaclab_git_commit or 'v2.3.2_tag'}",
+        f"isaaclab=={isaaclab_version}, commit={isaaclab_git_commit} incompatible",
     )
     checks["07_franka_scene_initialization"] = _bool_check(
         "07_franka_scene_initialization",

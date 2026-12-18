@@ -295,6 +295,56 @@ class LivePegInHoleSceneSpec:
         }
 
 
+def resolve_hole_fixture_parent_prim_path(
+    spec: LivePegInHoleSceneSpec,
+    *,
+    env_index: int = 0,
+) -> str:
+    """Resolve the concrete USD parent Xform path for HoleFixture walls."""
+    return spec.hole.prim_prefix.replace("{ENV_REGEX_NS}", f"/World/envs/env_{env_index}")
+
+
+def ensure_hole_fixture_parent_prim(
+    spec: LivePegInHoleSceneSpec,
+    *,
+    stage: Any = None,
+    env_index: int = 0,
+) -> str:
+    """Ensure the parent Xform prim for HoleFixture exists before InteractiveScene spawns walls."""
+    parent_path = resolve_hole_fixture_parent_prim_path(spec, env_index=env_index)
+    if stage is None:
+        import omni.usd  # type: ignore
+
+        stage = omni.usd.get_context().get_stage()
+    if stage is None:
+        raise RuntimeError(f"USD stage is not initialized; cannot create parent prim {parent_path!r}.")
+
+    existing = stage.GetPrimAtPath(parent_path)
+    if existing is not None and getattr(existing, "IsValid", lambda: False)():
+        return parent_path
+
+    from pxr import UsdGeom  # type: ignore
+
+    parts = [p for p in parent_path.split("/") if p]
+    accum = ""
+    for part in parts:
+        accum = f"{accum}/{part}"
+        prim = stage.GetPrimAtPath(accum)
+        if prim is None or not getattr(prim, "IsValid", lambda: False)():
+            UsdGeom.Xform.Define(stage, accum)
+    return parent_path
+
+
+def build_contact_sensor_filter_paths(spec: LivePegInHoleSceneSpec) -> List[str]:
+    """Return explicit per-wall USD prim paths for ContactSensorCfg.filter_prim_paths_expr."""
+    return [
+        f"{spec.hole.prim_prefix}/wall_pos_x",
+        f"{spec.hole.prim_prefix}/wall_neg_x",
+        f"{spec.hole.prim_prefix}/wall_pos_y",
+        f"{spec.hole.prim_prefix}/wall_neg_y",
+    ]
+
+
 def build_isaac_lab_interactive_scene_cfg(
     spec: LivePegInHoleSceneSpec,
     *,
@@ -368,7 +418,7 @@ def build_isaac_lab_interactive_scene_cfg(
         prim_path=spec.peg.prim_path,
         update_period=0.0,
         history_length=1,
-        filter_prim_paths_expr=[f"{spec.hole.prim_prefix}/wall_.*"],
+        filter_prim_paths_expr=build_contact_sensor_filter_paths(spec),
     )
 
     light_cfg = AssetBaseCfg(

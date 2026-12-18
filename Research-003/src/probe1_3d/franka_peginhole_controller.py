@@ -254,12 +254,14 @@ class FrankaPegInHoleController:
         self._rng = np.random.default_rng(0)
         self._recovery_steps_remaining = 0
         self._prev_dq = np.zeros((7,), dtype=np.float32)
+        self._q_ref: Optional[np.ndarray] = None
         self.last_step_result: Optional[ControllerStepResult] = None
 
     def reset(self, seed: int) -> None:
         self._rng = np.random.default_rng(seed)
         self._recovery_steps_remaining = 0
         self._prev_dq = np.zeros((7,), dtype=np.float32)
+        self._q_ref = None
         self.last_step_result = None
 
     def compute_safe_action(
@@ -394,26 +396,37 @@ class FrankaPegInHoleController:
         clip_reasons: List[str] = []
         dq_cmd = dq_raw / float(dt_s)
 
-        # 1. Acceleration limit enforcement
+        # 1. Direction-preserving acceleration limit enforcement (uniform scaling)
         max_ddq = FRANKA_MAX_JOINT_ACC_RAD_S2 * float(dt_s)
         dq_diff = dq_cmd - self._prev_dq
-        if bool(np.any(np.abs(dq_diff) > max_ddq)):
+        acc_ratios = np.abs(dq_diff) / np.maximum(max_ddq, 1e-12)
+        max_acc_ratio = float(np.max(acc_ratios))
+        if max_acc_ratio > 1.0:
             clip_reasons.append("joint_acceleration_limit")
-            dq_cmd = self._prev_dq + np.clip(dq_diff, -max_ddq, max_ddq)
+            dq_cmd = self._prev_dq + dq_diff / max_acc_ratio
 
-        # 2. Velocity limit enforcement
-        if bool(np.any(np.abs(dq_cmd) > FRANKA_MAX_JOINT_VEL_RAD_S)):
+        # 2. Direction-preserving velocity limit enforcement (uniform scaling)
+        vel_ratios = np.abs(dq_cmd) / np.maximum(FRANKA_MAX_JOINT_VEL_RAD_S, 1e-12)
+        max_vel_ratio = float(np.max(vel_ratios))
+        if max_vel_ratio > 1.0:
             clip_reasons.append("joint_velocity_limit")
-            dq_cmd = np.clip(dq_cmd, -FRANKA_MAX_JOINT_VEL_RAD_S, FRANKA_MAX_JOINT_VEL_RAD_S)
+            dq_cmd = dq_cmd / max_vel_ratio
 
-        q_unclipped = q_curr_arr + dq_cmd * float(dt_s)
+        # Integrate reference posture with bounded lag against measured q_curr
+        if self._q_ref is None:
+            self._q_ref = q_curr_arr.copy()
+        else:
+            lag = self._q_ref - q_curr_arr
+            self._q_ref = q_curr_arr + np.clip(lag, -0.10, 0.10)
+        q_unclipped = self._q_ref + dq_cmd * float(dt_s)
 
         # 3. Joint position limit enforcement
         q_target = np.clip(q_unclipped, FRANKA_JOINT_LOWER_RAD, FRANKA_JOINT_UPPER_RAD).astype(np.float32)
         if not np.allclose(q_target, q_unclipped, atol=1e-7):
             clip_reasons.append("joint_position_limit")
 
-        self._prev_dq = ((q_target - q_curr_arr) / float(dt_s)).astype(np.float32)
+        self._prev_dq = ((q_target - self._q_ref) / float(dt_s)).astype(np.float32)
+        self._q_ref = q_target.copy()
         res = ControllerStepResult(
             q_target=q_target,
             task_stage=stage,

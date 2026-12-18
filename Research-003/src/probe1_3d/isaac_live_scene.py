@@ -373,6 +373,8 @@ def build_isaac_lab_interactive_scene_cfg(
     robot_cfg: ArticulationCfg = FRANKA_PANDA_CFG.replace(prim_path=spec.robot_prim_path)
     if getattr(robot_cfg, "spawn", None) is not None:
         robot_cfg.spawn.activate_contact_sensors = True
+        if getattr(robot_cfg.spawn, "rigid_props", None) is not None:
+            robot_cfg.spawn.rigid_props.disable_gravity = True
 
     table_cfg = RigidObjectCfg(
         prim_path=spec.table.prim_path,

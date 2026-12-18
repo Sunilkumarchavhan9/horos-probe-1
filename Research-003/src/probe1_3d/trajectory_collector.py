@@ -10,10 +10,14 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import os
+import sys
+import time
+import traceback
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 
 import numpy as np
 
@@ -142,6 +146,30 @@ class DatasetQualityReport:
     generated_at_utc: str
 
 
+def classify_episode_outcome(bundle: Experiment01EpisodeBundle) -> str:
+    """Classify episode into SUCCESS, FAILED, INTERRUPTED, or INVALID; never promote interrupted to SUCCESS."""
+    if not bundle.steps:
+        return "INVALID"
+    term = (bundle.termination_reason or "").lower()
+    if any(tok in term for tok in ("interrupt", "timeout", "abort", "crash", "sig")):
+        return "INTERRUPTED"
+    for st in bundle.steps:
+        for arr in (
+            st.joint_positions_rad,
+            st.joint_velocities_rad_s,
+            st.ee_pos_m,
+            st.ee_quat_wxyz,
+            st.obj_pos_m,
+            st.obj_quat_wxyz,
+            st.action_values,
+        ):
+            if not np.all(np.isfinite(arr)):
+                return "INVALID"
+        if st.contact_net_force_n is not None and not np.all(np.isfinite(st.contact_net_force_n)):
+            return "INVALID"
+    return "SUCCESS" if bundle.success else "FAILED"
+
+
 def validate_exp01_dataset_quality(
     episodes: Sequence[Experiment01EpisodeBundle],
     splits: Dict[str, Sequence[TrajectoryWindowRef]],
@@ -193,6 +221,21 @@ def validate_exp01_dataset_quality(
                 checks["valid_increasing_timestamps"] = False
                 errors.append(f"Episode {ep.episode_id!r} has non-increasing timestamp {st.timestamp_s}.")
             prev_t = st.timestamp_s
+            for arr_name, arr in (
+                ("joint_positions_rad", st.joint_positions_rad),
+                ("joint_velocities_rad_s", st.joint_velocities_rad_s),
+                ("ee_pos_m", st.ee_pos_m),
+                ("ee_quat_wxyz", st.ee_quat_wxyz),
+                ("obj_pos_m", st.obj_pos_m),
+                ("obj_quat_wxyz", st.obj_quat_wxyz),
+                ("action_values", st.action_values),
+            ):
+                if not np.all(np.isfinite(arr)):
+                    checks["finite_values_only"] = False
+                    errors.append(f"Episode {ep.episode_id!r} step {st.timestep} has non-finite {arr_name}.")
+            if st.contact_net_force_n is not None and not np.all(np.isfinite(st.contact_net_force_n)):
+                checks["finite_values_only"] = False
+                errors.append(f"Episode {ep.episode_id!r} step {st.timestep} has non-finite contact_net_force_n.")
             if st.wrench_6d is not None and st.sensor_availability.get("wrench_6d") == "NOT_IMPLEMENTED":
                 checks["no_fabricated_unavailable_sensors"] = False
                 errors.append(f"Episode {ep.episode_id!r} has wrench_6d values while marked NOT_IMPLEMENTED.")
@@ -251,6 +294,22 @@ def resolve_body_index(articulation: Any, body_name: str = "panda_hand") -> int:
     return idx
 
 
+def _iter_prim_and_descendants(root_prim: Any) -> List[Any]:
+    """Return root_prim followed by any USD descendants, safely handling test stubs."""
+    out: List[Any] = [root_prim]
+    get_children = getattr(root_prim, "GetChildren", None)
+    if not callable(get_children):
+        return out
+    stack = list(get_children() or [])
+    while stack:
+        node = stack.pop(0)
+        out.append(node)
+        node_children = getattr(node, "GetChildren", None)
+        if callable(node_children):
+            stack.extend(list(node_children() or []))
+    return out
+
+
 def extract_live_physx_effective_config(
     *,
     peg: Any,
@@ -259,16 +318,33 @@ def extract_live_physx_effective_config(
     peg_prim_path: str = "/World/envs/env_0/Peg",
     hole_prim_prefix: str = "/World/envs/env_0/HoleFixture",
 ) -> Dict[str, Any]:
-    """Query live PhysX / USD properties from the simulator; fail closed if unavailable."""
+    """Query live PhysX / USD properties from the simulator; fail closed if unavailable.
+
+    Distinguishes simulator ground-truth measurements from robot-observable state
+    and records explicit availability metadata without ever fabricating defaults.
+    """
+    availability: Dict[str, Dict[str, Any]] = {}
+
+    if getattr(peg, "is_initialized", True) is False:
+        raise RuntimeError("Peg RigidObject is not initialized before extract_live_physx_effective_config().")
+
     # 1. Live mass from PhysX view
     physx_view = getattr(peg, "root_physx_view", None)
     if physx_view is None or not hasattr(physx_view, "get_masses"):
         raise RuntimeError("Live PhysX view (peg.root_physx_view.get_masses) is unavailable.")
     masses = physx_view.get_masses()
+    if masses is None:
+        raise RuntimeError("Live PhysX view peg.root_physx_view.get_masses() returned None.")
     masses_np = masses.detach().cpu().numpy() if hasattr(masses, "detach") else np.asarray(masses)
-    if masses_np.size == 0 or not np.isfinite(float(masses_np.flat[0])):
-        raise RuntimeError("Live PhysX peg mass is missing or non-finite.")
+    if masses_np.size == 0 or not np.isfinite(float(masses_np.flat[0])) or float(masses_np.flat[0]) <= 0.0:
+        raise RuntimeError("Live PhysX peg mass is missing, non-positive, or non-finite.")
     eff_mass = float(masses_np.flat[0])
+    availability["object_mass_kg"] = {
+        "available": True,
+        "source": "physx_root_view.get_masses",
+        "prim_path": peg_prim_path,
+        "reason": None,
+    }
 
     # 2. Live peg world position -> effective alignment offset
     peg_data = getattr(peg, "data", None)
@@ -276,7 +352,15 @@ def extract_live_physx_effective_config(
     if root_pos_w is None:
         raise RuntimeError("Live peg.data.root_pos_w is unavailable.")
     pos_np = root_pos_w[0].detach().cpu().numpy() if hasattr(root_pos_w, "detach") else np.asarray(root_pos_w[0])
+    if pos_np.size < 2 or not np.all(np.isfinite(pos_np[:2])):
+        raise RuntimeError("Live peg.data.root_pos_w is missing or non-finite.")
     eff_align = (float(pos_np[0]) - float(hole_center_xy[0]), float(pos_np[1]) - float(hole_center_xy[1]))
+    availability["initial_alignment_offset_m"] = {
+        "available": True,
+        "source": "physx_rigid_object.data.root_pos_w",
+        "prim_path": peg_prim_path,
+        "reason": None,
+    }
 
     # 3. Live USD PhysicsMaterial & collision geometry
     if stage is None:
@@ -289,25 +373,89 @@ def extract_live_physx_effective_config(
     peg_prim = stage.GetPrimAtPath(peg_prim_path)
     if not peg_prim or not peg_prim.IsValid():
         raise RuntimeError(f"Live USD peg prim not found at {peg_prim_path!r}.")
-    cyl = UsdGeom.Cylinder(peg_prim)
-    eff_radius = cyl.GetRadiusAttr().Get()
-    eff_length = cyl.GetHeightAttr().Get()
+
+    peg_candidates = _iter_prim_and_descendants(peg_prim)
+
+    eff_radius = None
+    eff_length = None
+    cyl_prim_path = peg_prim_path
+    for cand in peg_candidates:
+        cyl = UsdGeom.Cylinder(cand)
+        r_attr = cyl.GetRadiusAttr() if hasattr(cyl, "GetRadiusAttr") else None
+        h_attr = cyl.GetHeightAttr() if hasattr(cyl, "GetHeightAttr") else None
+        r_val = r_attr.Get() if r_attr is not None else None
+        h_val = h_attr.Get() if h_attr is not None else None
+        if r_val is not None and h_val is not None and np.isfinite(float(r_val)) and np.isfinite(float(h_val)):
+            eff_radius = float(r_val)
+            eff_length = float(h_val)
+            cyl_prim_path = str(cand.GetPath()) if hasattr(cand, "GetPath") else peg_prim_path
+            break
     if eff_radius is None or eff_length is None:
-        raise RuntimeError("Live USD peg Cylinder radius/height attributes are missing.")
+        raise RuntimeError(
+            f"Live USD peg Cylinder radius/height attributes are missing on {peg_prim_path!r} and its descendants."
+        )
+    availability["peg_radius_m"] = {
+        "available": True,
+        "source": "usd_geom.Cylinder.radius",
+        "prim_path": cyl_prim_path,
+        "reason": None,
+    }
+    availability["peg_length_m"] = {
+        "available": True,
+        "source": "usd_geom.Cylinder.height",
+        "prim_path": cyl_prim_path,
+        "reason": None,
+    }
 
     # Resolve bound physics material via UsdShade.MaterialBindingAPI (Isaac Lab RigidBodyMaterialCfg)
-    binding_api = UsdShade.MaterialBindingAPI(peg_prim)
-    bound_mat = binding_api.GetDirectBinding("physics").GetMaterial()
+    bound_mat = None
+    mat_binding_prim_path = peg_prim_path
+    for cand in peg_candidates:
+        binding_api = UsdShade.MaterialBindingAPI(cand)
+        mat = binding_api.GetDirectBinding("physics").GetMaterial()
+        if not mat or not mat.GetPrim().IsValid():
+            mat = binding_api.GetDirectBinding().GetMaterial()
+        if (not mat or not mat.GetPrim().IsValid()) and hasattr(binding_api, "ComputeBoundMaterial"):
+            try:
+                computed = binding_api.ComputeBoundMaterial("physics")
+                mat = computed[0] if isinstance(computed, tuple) else computed
+            except Exception:
+                mat = None
+        if mat and mat.GetPrim().IsValid():
+            bound_mat = mat
+            mat_binding_prim_path = str(cand.GetPath()) if hasattr(cand, "GetPath") else peg_prim_path
+            break
     if not bound_mat or not bound_mat.GetPrim().IsValid():
-        bound_mat = binding_api.GetDirectBinding().GetMaterial()
-    if not bound_mat or not bound_mat.GetPrim().IsValid():
-        raise RuntimeError(f"Live UsdShade.MaterialBindingAPI physics material not bound on {peg_prim_path!r}.")
+        raise RuntimeError(
+            f"Live UsdShade.MaterialBindingAPI physics material not bound on {peg_prim_path!r} or its descendants."
+        )
 
     mat_api = UsdPhysics.MaterialAPI(bound_mat.GetPrim())
-    static_mu = mat_api.GetStaticFrictionAttr().Get() if mat_api else None
-    dynamic_mu = mat_api.GetDynamicFrictionAttr().Get() if mat_api else None
-    if static_mu is None or dynamic_mu is None:
-        raise RuntimeError("Live UsdPhysics.MaterialAPI static/dynamic friction unavailable on bound material prim.")
+    static_attr = mat_api.GetStaticFrictionAttr() if mat_api else None
+    dynamic_attr = mat_api.GetDynamicFrictionAttr() if mat_api else None
+    static_mu = static_attr.Get() if static_attr is not None else None
+    dynamic_mu = dynamic_attr.Get() if dynamic_attr is not None else None
+    if (
+        static_mu is None
+        or dynamic_mu is None
+        or not np.isfinite(float(static_mu))
+        or not np.isfinite(float(dynamic_mu))
+    ):
+        raise RuntimeError(
+            f"Live UsdPhysics.MaterialAPI static/dynamic friction unavailable on bound material prim at {mat_binding_prim_path!r}."
+        )
+    availability["static_friction"] = {
+        "available": True,
+        "source": "usd_physics.MaterialAPI.staticFriction",
+        "prim_path": mat_binding_prim_path,
+        "reason": None,
+    }
+    availability["dynamic_friction"] = {
+        "available": True,
+        "source": "usd_physics.MaterialAPI.dynamicFriction",
+        "prim_path": mat_binding_prim_path,
+        "reason": None,
+    }
 
     # Inspect hole aperture from pos_x / neg_x wall prims using world transforms & xformOp:scale
     wall_px = stage.GetPrimAtPath(f"{hole_prim_prefix}/wall_pos_x")
@@ -316,17 +464,25 @@ def extract_live_physx_effective_config(
         raise RuntimeError("Live USD hole wall prims unavailable for aperture verification.")
 
     def _wall_world_x_and_width(prim: Any) -> Tuple[float, float]:
-        cube = UsdGeom.Cube(prim)
-        base_size = cube.GetSizeAttr().Get()
-        if base_size is None or not np.isfinite(float(base_size)) or float(base_size) <= 0.0:
+        cube_prim = None
+        base_size = None
+        for cand in _iter_prim_and_descendants(prim):
+            cube = UsdGeom.Cube(cand)
+            sz_attr = cube.GetSizeAttr() if hasattr(cube, "GetSizeAttr") else None
+            sz_val = sz_attr.Get() if sz_attr is not None else None
+            if sz_val is not None and np.isfinite(float(sz_val)) and float(sz_val) > 0.0:
+                cube_prim = cand
+                base_size = float(sz_val)
+                break
+        if cube_prim is None or base_size is None:
             raise RuntimeError("Live USD wall Cube size attribute is missing or non-positive.")
-        xf = UsdGeom.Xformable(prim)
+        xf = UsdGeom.Xformable(cube_prim)
         if hasattr(xf, "ComputeLocalToWorldTransform"):
             mat = xf.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
         else:
             mat = xf.GetLocalTransformation()
         tx = float(mat.ExtractTranslation()[0])
-        scale_attr = prim.GetAttribute("xformOp:scale") if hasattr(prim, "GetAttribute") else None
+        scale_attr = cube_prim.GetAttribute("xformOp:scale") if hasattr(cube_prim, "GetAttribute") else None
         scale_val = scale_attr.Get() if scale_attr else None
         if scale_val is not None:
             sx = float(scale_val[0])
@@ -342,6 +498,12 @@ def extract_live_physx_effective_config(
     eff_hole_radius = 0.5 * (abs(tx_px - tx_nx) - 0.5 * (width_px + width_nx))
     if not np.isfinite(eff_hole_radius) or eff_hole_radius <= 0.0:
         raise RuntimeError(f"Computed invalid live hole_radius_m={eff_hole_radius!r} from wall transforms.")
+    availability["hole_radius_m"] = {
+        "available": True,
+        "source": "usd_geom.Cube_wall_aperture",
+        "prim_path": hole_prim_prefix,
+        "reason": None,
+    }
 
     return {
         "object_mass_kg": eff_mass,
@@ -351,6 +513,9 @@ def extract_live_physx_effective_config(
         "peg_length_m": float(eff_length),
         "hole_radius_m": float(eff_hole_radius),
         "initial_alignment_offset_m": eff_align,
+        "measurement_source": "live_physx_and_usd_ground_truth",
+        "robot_observable": False,
+        "availability": availability,
     }
 
 
@@ -361,8 +526,14 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
     reuses the SimulationApp across episodes.
     """
 
-    def __init__(self, *, enable_cameras: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        enable_cameras: bool = False,
+        progress_cb: Optional[Callable[[str, Optional[str], Optional[Dict[str, Any]]], None]] = None,
+    ) -> None:
         self.enable_cameras = enable_cameras
+        self._progress_cb = progress_cb
         self._app_launcher: Any = None
         self._simulation_app: Any = None
         self._sim: Any = None
@@ -371,6 +542,7 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
         self.app_init_count: int = 0
         self.app_close_count: int = 0
         self.stage_clear_count: int = 0
+        self.last_shutdown_status: Optional[Dict[str, Any]] = None
         self.scene_build_count: int = 0
 
     def _ensure_scene_for_config(
@@ -397,9 +569,17 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             self.stage_clear_count += 1
 
         if self._sim is None or self._scene is None:
+            if self._progress_cb is not None:
+                self._progress_cb("simulation_context_init", None, None)
             self._sim = SimulationContext(SimulationCfg(dt=scene_spec.physics_dt, device="cuda:0"))
-            self._scene = InteractiveScene(build_scene_cfg_fn(scene_spec, num_envs=1))
+            if self._progress_cb is not None:
+                self._progress_cb("interactive_scene_init", None, None)
             stage = omni_usd.get_context().get_stage()
+            if stage is not None and hasattr(stage, "GetPrimAtPath"):
+                from probe1_3d.isaac_live_scene import ensure_hole_fixture_parent_prim
+
+                ensure_hole_fixture_parent_prim(scene_spec, stage=stage, env_index=0)
+            self._scene = InteractiveScene(build_scene_cfg_fn(scene_spec, num_envs=1))
             attach_peg_fn(
                 stage,
                 robot_prim_path=scene_spec.robot_prim_path,
@@ -413,27 +593,120 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
     def start(self) -> None:
         if self._simulation_app is not None:
             return
-        from isaaclab.app import AppLauncher  # type: ignore
+        if not self.enable_cameras:
+            import os
 
-        self._app_launcher = AppLauncher(headless=True, enable_cameras=self.enable_cameras)
+            os.environ["ENABLE_CAMERAS"] = "0"
+            os.environ["XR"] = "0"
+            os.environ["LIVESTREAM"] = "0"
+        if self._progress_cb is not None:
+            self._progress_cb("app_launcher_import", None, None)
+        try:
+            from isaaclab.app import AppLauncher  # type: ignore
+        except Exception as exc:
+            raise RuntimeError(
+                f"Isaac Sim 5.1.0 / Isaac Lab v2.3.2 runtime unavailable (isaaclab.app): refusing to fabricate trajectories."
+            ) from exc
+
+        if self._progress_cb is not None:
+            self._progress_cb("app_launcher_start", None, None)
+        if not self.enable_cameras:
+            try:
+                self._app_launcher = AppLauncher(
+                    headless=True,
+                    enable_cameras=False,
+                    experience="isaaclab.python.headless.kit",
+                )
+            except TypeError:
+                self._app_launcher = AppLauncher(headless=True, enable_cameras=False)
+        else:
+            self._app_launcher = AppLauncher(headless=True, enable_cameras=self.enable_cameras)
         self._simulation_app = self._app_launcher.app
         self.app_init_count += 1
+        if self._progress_cb is not None:
+            self._progress_cb("kit_ready", None, None)
 
-    def close(self) -> None:
+        import isaacsim  # noqa: F401  # type: ignore
+        import isaaclab  # noqa: F401  # type: ignore
+
+        if self._progress_cb is not None:
+            self._progress_cb("simulator_imports_complete", None, None)
+
+    def close(
+        self,
+        *,
+        timeout_seconds: float = 15.0,
+        force_exit_on_timeout: bool = False,
+        exit_code: int = 1,
+        exit_fn: Any = os._exit,
+    ) -> Dict[str, Any]:
         if self._simulation_app is None:
-            return
+            status = {
+                "shutdown_duration_seconds": 0.0,
+                "shutdown_timed_out": False,
+                "shutdown_forced_exit": False,
+                "shutdown_error": None,
+            }
+            self.last_shutdown_status = status
+            return status
+
+        import threading
+
+        t0 = time.monotonic()
+        close_errors: List[str] = []
         try:
             if self._sim is not None and hasattr(self._sim, "stop"):
                 self._sim.stop()
-        finally:
-            self._simulation_app.close()
-            self._simulation_app = None
-            self._app_launcher = None
-            self._sim = None
-            self._scene = None
-            self.app_close_count += 1
+        except Exception as stop_exc:
+            close_errors.append(f"sim.stop(): {type(stop_exc).__name__}: {stop_exc}")
+
+        sim_app = self._simulation_app
+
+        def _do_close() -> None:
+            try:
+                sim_app.close()
+            except (Exception, SystemExit) as close_exc:
+                close_errors.append(f"simulation_app.close(): {type(close_exc).__name__}: {close_exc}")
+
+        closer = threading.Thread(target=_do_close, name="isaac-sim-close", daemon=True)
+        closer.start()
+        closer.join(timeout=max(0.01, float(timeout_seconds)))
+        elapsed = round(time.monotonic() - t0, 3)
+
+        timed_out = closer.is_alive()
+        if timed_out:
+            close_errors.append(f"simulation_app.close() timed out after {float(timeout_seconds):.1f}s")
+        err_str = "; ".join(close_errors) if close_errors else None
+        status = {
+            "shutdown_duration_seconds": elapsed,
+            "shutdown_timed_out": timed_out,
+            "shutdown_forced_exit": False,
+            "shutdown_error": err_str,
+        }
+        self._simulation_app = None
+        self._app_launcher = None
+        self._sim = None
+        self._scene = None
+        self.app_close_count += 1
+        self.last_shutdown_status = status
+
+        if timed_out:
+            print(f"[HOROS][SHUTDOWN_TIMEOUT] {err_str}", file=sys.stderr, flush=True)
+            if self._progress_cb is not None:
+                self._progress_cb("simulation_shutdown_timeout", None, dict(status))
+            sys.stdout.flush()
+            sys.stderr.flush()
+            if force_exit_on_timeout:
+                status["shutdown_forced_exit"] = True
+                self.last_shutdown_status = status
+                exit_fn(int(exit_code))
+        elif err_str:
+            print(f"[HOROS][SHUTDOWN_WARN] {err_str}", file=sys.stderr, flush=True)
+
+        return status
 
     def run_episode(self, ep_spec: EpisodeCollectionSpec, scene_spec: Any) -> Dict[str, Any]:
+        self.start()
         import torch  # type: ignore
         import isaacsim  # type: ignore
         import isaaclab  # type: ignore
@@ -456,7 +729,6 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             verify_peg_hand_attachment,
         )
 
-        self.start()
         np.random.seed(ep_spec.random_seed)
         torch.manual_seed(ep_spec.random_seed)
 
@@ -471,39 +743,113 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             attach_peg_fn=attach_peg_to_hand_usd,
             build_scene_cfg_fn=build_isaac_lab_interactive_scene_cfg,
         )
-        sim.reset()
-
         franka = scene["robot"]
         peg = scene["peg"]
-        ee_body_idx = resolve_body_index(franka, scene_spec.peg_attachment.hand_body_name)
+        if self._progress_cb is not None:
+            self._progress_cb("simulation_reset", ep_spec.episode_id, None)
+        sim.reset()
+        def _run_op(stage_prefix: str, fn: Callable[[], Any]) -> Any:
+            if self._progress_cb is not None:
+                self._progress_cb(
+                    f"{stage_prefix}_start",
+                    ep_spec.episode_id,
+                    {"perf_counter_start": round(time.perf_counter(), 6)},
+                )
+            t0 = time.perf_counter()
+            try:
+                out = fn()
+            except Exception as op_exc:
+                dur_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+                tb_text = traceback.format_exc()
+                exc_type = type(op_exc).__name__
+                exc_msg = str(op_exc)
+                print(
+                    f"[HOROS][OP_FAIL] stage={stage_prefix}_failed episode_id={ep_spec.episode_id} "
+                    f"duration_ms={dur_ms} error={exc_type}: {exc_msg}\n{tb_text}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if self._progress_cb is not None:
+                    self._progress_cb(
+                        f"{stage_prefix}_failed",
+                        ep_spec.episode_id,
+                        {
+                            "duration_ms": dur_ms,
+                            "success": False,
+                            "failed_at_stage": f"{stage_prefix}_failed",
+                            "exception_type": exc_type,
+                            "error": f"{exc_type}: {exc_msg}",
+                            "traceback": tb_text,
+                        },
+                    )
+                raise
+            dur_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            if self._progress_cb is not None:
+                self._progress_cb(
+                    f"{stage_prefix}_complete",
+                    ep_spec.episode_id,
+                    {"duration_ms": dur_ms, "success": True},
+                )
+            return out
 
-        q_start = FRANKA_HOME_Q_RAD + np.asarray(ep_spec.robot_start_q_offset_rad, dtype=np.float32)
-        joint_pos_t = franka.data.joint_pos.clone()
-        joint_pos_t[0, :7] = torch.tensor(q_start, device=joint_pos_t.device, dtype=joint_pos_t.dtype)
-        franka.write_joint_state_to_sim(joint_pos_t, torch.zeros_like(franka.data.joint_vel))
-        scene.write_data_to_sim()
-        sim.step(render=False)
-        scene.update(dt=scene_spec.physics_dt)
+        if self._progress_cb is not None:
+            self._progress_cb("franka_articulation_init", ep_spec.episode_id, None)
+        if getattr(franka, "is_initialized", True) is False:
+            raise RuntimeError("Franka articulation failed to initialize after sim.reset().")
 
-        ee_state_init = franka.data.body_state_w[0, ee_body_idx].detach().cpu().numpy().astype(np.float32)
-        exp_peg_pos, exp_peg_quat = compute_expected_peg_pose_from_hand(
-            ee_state_init[0:3], ee_state_init[3:7], scene_spec.peg_attachment
+        ee_body_idx = _run_op(
+            "franka_body_lookup",
+            lambda: resolve_body_index(franka, scene_spec.peg_attachment.hand_body_name),
         )
-        peg_pose_t = peg.data.root_state_w[:, :7].clone()
-        peg_pose_t[0, 0:3] = torch.tensor(exp_peg_pos, device=peg_pose_t.device, dtype=peg_pose_t.dtype)
-        peg_pose_t[0, 3:7] = torch.tensor(exp_peg_quat, device=peg_pose_t.device, dtype=peg_pose_t.dtype)
-        peg.write_root_pose_to_sim(peg_pose_t)
-        peg.write_root_velocity_to_sim(torch.zeros_like(peg.data.root_state_w[:, 7:13]))
+
+        def _validate_body_idx() -> int:
+            bnames = getattr(franka, "body_names", None)
+            if ee_body_idx < 0 or (bnames is not None and ee_body_idx >= len(bnames)):
+                raise ValueError(f"Invalid resolved ee_body_idx={ee_body_idx}")
+            return int(ee_body_idx)
+
+        _run_op("franka_body_index_validation", _validate_body_idx)
+
+        def _write_joint_state() -> None:
+            q_start = FRANKA_HOME_Q_RAD + np.asarray(ep_spec.robot_start_q_offset_rad, dtype=np.float32)
+            joint_pos_t = franka.data.joint_pos.clone()
+            joint_pos_t[0, :7] = torch.tensor(q_start, device=joint_pos_t.device, dtype=joint_pos_t.dtype)
+            franka.write_joint_state_to_sim(joint_pos_t, torch.zeros_like(franka.data.joint_vel))
+            scene.write_data_to_sim()
+
+        _run_op("joint_state_write", _write_joint_state)
+
+        def _initial_step() -> None:
+            sim.step(render=False)
+            scene.update(dt=scene_spec.physics_dt)
+
+        _run_op("initial_physics_step", _initial_step)
+
+        def _write_peg_pose() -> None:
+            ee_state_init = franka.data.body_state_w[0, ee_body_idx].detach().cpu().numpy().astype(np.float32)
+            exp_peg_pos, exp_peg_quat = compute_expected_peg_pose_from_hand(
+                ee_state_init[0:3], ee_state_init[3:7], scene_spec.peg_attachment
+            )
+            peg_pose_t = peg.data.root_state_w[:, :7].clone()
+            peg_pose_t[0, 0:3] = torch.tensor(exp_peg_pos, device=peg_pose_t.device, dtype=peg_pose_t.dtype)
+            peg_pose_t[0, 3:7] = torch.tensor(exp_peg_quat, device=peg_pose_t.device, dtype=peg_pose_t.dtype)
+            peg.write_root_pose_to_sim(peg_pose_t)
+            peg.write_root_velocity_to_sim(torch.zeros_like(peg.data.root_state_w[:, 7:13]))
+
+        _run_op("peg_pose_write", _write_peg_pose)
 
         stage = omni.usd.get_context().get_stage()
-        effective_cfg = extract_live_physx_effective_config(
-            peg=peg,
-            hole_center_xy=NOMINAL_HOLE_CENTER_XY,
-            stage=stage,
+        effective_cfg = _run_op(
+            "physx_config_extract",
+            lambda: extract_live_physx_effective_config(
+                peg=peg,
+                hole_center_xy=NOMINAL_HOLE_CENTER_XY,
+                stage=stage,
+            ),
         )
 
         controller = FrankaPegInHoleController()
-        controller.reset(ep_spec.random_seed)
+        _run_op("controller_reset", lambda: controller.reset(ep_spec.random_seed))
         hole_xyz = (NOMINAL_HOLE_CENTER_XY[0], NOMINAL_HOLE_CENTER_XY[1], scene_spec.hole.hole_depth_m)
 
         steps_raw: List[Dict[str, Any]] = []
@@ -511,7 +857,19 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
         cf_hist: List[Optional[np.ndarray]] = []
         step_dt = 1.0 / float(ep_spec.control_hz)
 
+        if self._progress_cb is not None:
+            self._progress_cb("episode_init_complete", ep_spec.episode_id, {"success": True})
+            self._progress_cb("episode_start", ep_spec.episode_id, {"num_steps": ep_spec.num_steps})
+
         for step_idx in range(ep_spec.num_steps):
+            if self._progress_cb is not None and (
+                step_idx == 0 or step_idx % 10 == 0 or step_idx == ep_spec.num_steps - 1
+            ):
+                self._progress_cb(
+                    "physics_stepping",
+                    ep_spec.episode_id,
+                    {"step": step_idx, "total_steps": ep_spec.num_steps},
+                )
             q_curr = franka.data.joint_pos[0, :7].detach().cpu().numpy().astype(np.float32)
             dq_curr = franka.data.joint_vel[0, :7].detach().cpu().numpy().astype(np.float32)
             ee_state = franka.data.body_state_w[0, ee_body_idx].detach().cpu().numpy().astype(np.float32)
@@ -686,6 +1044,7 @@ def collect_franka_peginhole_trajectories(
     nvidia_eula_accepted: bool = False,
     enable_cameras: bool = False,
     sim_backend: Optional[SimulationEpisodeBackend] = None,
+    progress_cb: Optional[Callable[[str, Optional[str], Optional[Dict[str, Any]]], None]] = None,
 ) -> Dict[str, Any]:
     """Fail-closed live Isaac Sim trajectory collector (never fabricates trajectories)."""
     if not execute_live or not nvidia_eula_accepted:
@@ -693,14 +1052,7 @@ def collect_franka_peginhole_trajectories(
             "Live trajectory collection blocked: requires explicit execute_live=True and nvidia_eula_accepted=True."
         )
     if sim_backend is None:
-        for mod in ("isaacsim", "isaaclab"):
-            try:
-                importlib.import_module(mod)
-            except Exception as exc:
-                raise RuntimeError(
-                    f"Isaac Sim 5.1.0 / Isaac Lab v2.3.2 runtime unavailable ({mod}): refusing to fabricate trajectories."
-                ) from exc
-        sim_backend = IsaacLabEpisodeBackend(enable_cameras=enable_cameras)
+        sim_backend = IsaacLabEpisodeBackend(enable_cameras=enable_cameras, progress_cb=progress_cb)
 
     from probe1_3d.franka_peginhole_controller import (
         episode_spec_to_scene_spec,
@@ -715,6 +1067,8 @@ def collect_franka_peginhole_trajectories(
     manifest_records: List[Dict[str, Any]] = []
     config_verifications: List[Dict[str, Any]] = []
 
+    sim_failed = False
+    shutdown_status: Optional[Dict[str, Any]] = None
     try:
         if hasattr(sim_backend, "start"):
             sim_backend.start()  # type: ignore[attr-defined]
@@ -772,6 +1126,8 @@ def collect_franka_peginhole_trajectories(
                 )
                 bundles.append(bundle)
 
+                if progress_cb is not None:
+                    progress_cb("episode_serialization", ep_spec.episode_id, None)
                 payload = bundle_to_hdf5_payload(bundle, group_id=ep_spec.environment_config_hash())
                 rec = save_episode_hdf5(h5_path, payload)
                 manifest_records.append(
@@ -780,15 +1136,45 @@ def collect_franka_peginhole_trajectories(
                         "hdf5_path": str(h5_path),
                         "success": bundle.success,
                         "termination_reason": bundle.termination_reason,
+                        "episode_outcome": classify_episode_outcome(bundle),
                     }
                 )
             except Exception:
+                sim_failed = True
                 if h5_path.exists():
                     h5_path.unlink()
                 raise
+    except Exception:
+        sim_failed = True
+        raise
     finally:
+        if progress_cb is not None and not sim_failed:
+            progress_cb("simulation_shutdown", None, None)
         if hasattr(sim_backend, "close"):
-            sim_backend.close()  # type: ignore[attr-defined]
+            try:
+                if isinstance(sim_backend, IsaacLabEpisodeBackend):
+                    shutdown_status = sim_backend.close(
+                        force_exit_on_timeout=sim_failed,
+                        exit_code=1,
+                    )
+                else:
+                    ret = sim_backend.close()  # type: ignore[attr-defined]
+                    if isinstance(ret, dict):
+                        shutdown_status = ret
+            except Exception as close_exc:
+                tb_close = traceback.format_exc()
+                print(
+                    f"[HOROS][SHUTDOWN_ERROR] error={type(close_exc).__name__}: {close_exc}\n{tb_close}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                shutdown_status = {
+                    "shutdown_timed_out": False,
+                    "shutdown_forced_exit": False,
+                    "shutdown_error": f"{type(close_exc).__name__}: {close_exc}",
+                }
+                if not sim_failed:
+                    raise
 
     # Build leakage-free group splits and validate dataset quality before training
     windows = [
@@ -815,8 +1201,12 @@ def collect_franka_peginhole_trajectories(
         )
     else:
         splits = {"train": windows, "validation": [], "test": []}
+    if progress_cb is not None:
+        progress_cb("episode_validation", None, {"num_episodes": len(bundles)})
     quality_report = validate_exp01_dataset_quality(bundles, splits)
 
+    if progress_cb is not None:
+        progress_cb("manifest_creation", None, {"num_episodes": len(bundles)})
     manifest_path = out_dir / "collection_manifest.json"
     manifest_obj = {
         "schema_version": EXP01_SCHEMA_VERSION,
@@ -832,6 +1222,8 @@ def collect_franka_peginhole_trajectories(
         report_path=manifest_path,
         manifest_path=manifest_sidecar,
     )
+    if progress_cb is not None:
+        progress_cb("artifact_persistence", None, {"manifest_path": str(manifest_path)})
 
     return {
         "episodes": bundles,
@@ -841,4 +1233,5 @@ def collect_franka_peginhole_trajectories(
         "manifest_path": str(manifest_path),
         "manifest_sidecar_path": str(manifest_sidecar),
         "config_verifications": config_verifications,
+        "shutdown_status": shutdown_status,
     }

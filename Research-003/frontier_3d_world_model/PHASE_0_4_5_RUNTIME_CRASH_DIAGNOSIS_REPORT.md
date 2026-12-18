@@ -63,3 +63,54 @@ Inspected `Research-003/scripts/run_phase03g_qualification.py` and `Research-003
   - `obs["rgbd_frames_valid"] = None` and `obs["rtx_rendering_verified"] = None`.
   - `evaluate_eleven_point_runtime_evidence()` marks `04_rtx_rendering_capability` and `10_camera_rgbd_frames` as **`NOT_VERIFIED`**, and `_aggregate_eleven_checks()` returns **`NOT_VERIFIED`** (never `PASS`), with exit code `1`.
 - Verified offline by `audit_physics_only_report()` and automated regression tests in `test_phase045_runtime_diagnosis.py`.
+
+---
+
+## 5. Modal-First Physics-Only Plan & Mode-Aware Hardening (2026-12-17)
+
+Following two consecutive Brev AWS `g6e.2xlarge` provisioning failures (`5r5uaqkqbd` and `dpevfzuoij`, both `internal server error` during `brev create` readiness wait), the next recommended live experiment—pending explicit founder authorization—is **Modal L40S physics-only qualification** (`job_kind="physics_pass"`).
+
+### Official Documentation & Architecture Findings
+- **Modal gVisor GPU Support:** Modal's published GPU runtime supports Vulkan and NVIDIA Omniverse workloads; prior Modal runs (`phase03g-qual-03`) already verified `torch.cuda`, `vulkaninfo` / `gpu.foundation.plugin` Vulkan initialization, and `omni.physics.physx.plugin` loading on Modal L40S.
+- **Pinned Isaac Lab Minimal Headless Experience (`isaaclab.python.headless.kit`):** This experience still enables Vulkan and includes RTX-related renderer configuration; its documented distinction from `isaaclab.python.headless.rendering.kit` is that **no scene delegate is created**. Therefore, a native Hydra/RTX crash remains a `FAIL` even if earlier physics checks pass.
+
+### Pinned Physics-Only Startup Configuration
+Implemented in `Research-003/scripts/run_phase03g_qualification.py` (`build_physics_only_launch_config`) and wired to `modal_sim_app.py --job-kind physics_pass` (`build_modal_worker_command`):
+- **Experience:** `isaaclab.python.headless.kit` (logged at startup as `[HOROS] Selected Kit experience: ...` and recorded in `measurements.selected_experience`).
+- **Flags & Environment:** `headless=True`, `enable_cameras=False`, `ENABLE_CAMERAS=0`, `XR=0`, `LIVESTREAM=0`.
+- **Simulation Stepping:** `sim.step(render=False)` exclusively; zero `CameraCfg` / RGB-D sensors initialized.
+- **Driver Verification:** `--allow-unverified-driver-bypass` is **not** used and Kit's native driver verification (`verifyDriverVersion`) is preserved.
+
+### Mode-Aware Driver Policy
+Implemented in `Research-003/src/probe1_3d/runtime_preflight.py` (`evaluate_runtime_compatibility(..., physics_only=...)`) and `run_phase03g_qualification.py`:
+- **`strict_full_rendering` (default, `physics_only=False`):** Preserved unchanged; requires validated R580 (`580.65.06 <= version < 581.0.0`).
+- **`diagnostic_physics_only` (`physics_only=True`):** Still requires a detected NVIDIA driver `>= 580.65.06`, allows post-R580 drivers (e.g. Modal `620.70.10`) with explicit warning `DIAGNOSTIC_PHYSICS_ONLY_DRIVER_EXCEPTION` (`full_rendering_qualified=False`), records `actual_driver_version`, and reports separate statuses (`physics_only_status`, `rtx_rendering_status`, `rgbd_status`).
+
+### Offline Tests & Modal Dry-Run Verification
+- **Offline Test Suite (`Research-003/tests`):** **`240 passed, 3 skipped in 22.37s`** (including `Research-003/tests/test_modal_physics_only_plan.py`).
+- **Modal Dry-Run (`modal_sim_app.py --job-id phase03g-modal-phys-01 --job-kind physics_pass --max-duration-seconds 900 --max-spend-usd 5.0`):** Returned `DRY_RUN_ONLY`, `gpu_provisioned: false`, `credits_spent: 0.0`, `estimated_runtime_compute_cost_usd: 0.575`.
+
+### Proposed Live Execution Command (Awaiting Founder Authorization)
+```bash
+PYTHONPATH=Research-003/src python Research-003/scripts/modal_sim_app.py \
+  --job-id phase03g-modal-phys-01 \
+  --job-kind physics_pass \
+  --max-duration-seconds 900 \
+  --max-spend-usd 5.0 \
+  --execute \
+  --accept-nvidia-eula \
+  --eula-accepted-at <UTC_ISO8601_TIMESTAMP> \
+  --eula-source founder_explicit_authorization \
+  --approve-remote-image-build \
+  --approve-gpu-provisioning \
+  --approve-paid-job-execution \
+  --approve-remote-artifact-write \
+  --approver <APPROVER_IDENTITY>
+```
+
+### Cost Estimate & Remaining Blockers
+- **Cost Estimate:** `$0.575` estimated L40S compute for `900s` at `$2.30/hr` (within `$5.00` proposed budget; cold image build/teardown excluded and not a hard Modal billing cap).
+- **Remaining Blockers:**
+  1. Explicit founder authorization for the live Modal L40S `physics_pass` run.
+  2. Live verification of Stages A–H (image/env, `isaaclab.python.headless.kit` startup, USD stage, CUDA PhysX, 50 steps, Franka peg-in-hole articulation/gravity/contact, shutdown/artifacts).
+- **Fallback Decision:** If Modal fails due to a verified gVisor/`nvproxy` limitation or unavoidable driver incompatibility, preserve all logs, identify the exact failing API/plugin, stop Modal simulator qualification, continue Modal model training independently, and evaluate non-AWS Brev providers (do **not** retry AWS `g6e.2xlarge`).

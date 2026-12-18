@@ -185,7 +185,7 @@ def orchestrate_brev_stage_ac(
         verify = _run_guarded(
             guard,
             "ssh_recovery_and_driver_verify",
-            f"{brev_bin} refresh </dev/null && {brev_bin} exec {inst} 'nvidia-smi --query-gpu=driver_version,name --format=csv,noheader && lsmod | grep -w nvidia' </dev/null",
+            f"for i in $(seq 1 30); do {brev_bin} refresh </dev/null >/dev/null 2>&1; {brev_bin} exec {inst} 'nvidia-smi --query-gpu=driver_version,name --format=csv,noheader && lsmod | grep -w nvidia' </dev/null && exit 0; sleep 5; done; exit 1",
             step_timeout_seconds=240.0,
             min_required_seconds=30.0,
             estimated_step_duration_seconds=120.0,
@@ -196,10 +196,26 @@ def orchestrate_brev_stage_ac(
 
     def _host_preflight_and_nvme(guard: StageACBudgetAndDeadlineGuard, inst: str) -> Dict[str, Any]:
         cmd = (
-            "set -e; sudo mkdir -p /opt/dlami/nvme/docker /opt/dlami/nvme/containerd; "
+            "set -e; "
+            "sudo systemctl stop docker.socket docker containerd || true; "
+            "sudo mkdir -p /opt/dlami/nvme/docker /opt/dlami/nvme/containerd; "
+            "if [ ! -L /var/lib/containerd ]; then "
+            "  if [ -d /var/lib/containerd ]; then sudo rsync -a /var/lib/containerd/ /opt/dlami/nvme/containerd/ || true; sudo rm -rf /var/lib/containerd; fi; "
+            "  sudo ln -s /opt/dlami/nvme/containerd /var/lib/containerd; "
+            "fi; "
+            "sudo python3 -c 'import json; p=\"/etc/docker/daemon.json\"; d=json.load(open(p)); d[\"data-root\"]=\"/opt/dlami/nvme/docker\"; json.dump(d, open(p,\"w\"), indent=4)'; "
+            "sudo systemctl start containerd docker.socket docker; "
             "mkdir -p /home/ubuntu/workspace/horos_artifacts /home/ubuntu/workspace/horos_kit_cache /home/ubuntu/workspace/horos_nv_cache; "
-            "cd /home/ubuntu/workspace/horos-probe-1 && "
-            "PYTHONPATH=Research-003/src python3 Research-003/scripts/brev_runtime_preflight.py "
+            "if [ ! -d /home/ubuntu/workspace/horos-probe-1/.git ]; then "
+            "  git clone https://github.com/Sunilkumarchavhan9/horos-probe-1.git /home/ubuntu/workspace/horos-probe-1; "
+            "fi; "
+            "cd /home/ubuntu/workspace/horos-probe-1 && git fetch origin && git checkout main && git pull --ff-only origin main; "
+            "PY_BIN=python3; "
+            "if ! python3 -c 'import numpy' >/dev/null 2>&1; then "
+            "  python3 -m venv /tmp/preflight_venv && /tmp/preflight_venv/bin/pip install -q numpy==1.26.4; "
+            "  PY_BIN=/tmp/preflight_venv/bin/python; "
+            "fi; "
+            "PYTHONPATH=Research-003/src $PY_BIN Research-003/scripts/brev_runtime_preflight.py "
             "--host-only --skip-vulkan --persistent-dir /home/ubuntu/workspace/horos_artifacts "
             "--output-path /home/ubuntu/workspace/horos_artifacts/brev_host_preflight.json"
         )

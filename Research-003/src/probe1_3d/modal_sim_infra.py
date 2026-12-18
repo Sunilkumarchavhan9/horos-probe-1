@@ -32,6 +32,7 @@ MODAL_APP_NAME = "horos-probe1-sim-infra"
 MODAL_GPU_TYPE = "L40S"
 MODAL_MEMORY_MIB = 32768
 MODAL_TIMEOUT_SECONDS = 3600
+PINNED_MODAL_IMAGE_ID: Optional[str] = None
 
 MODAL_SIM_OUTPUTS_VOLUME_NAME = "horos-probe1-sim-outputs"
 MODAL_KIT_CACHE_VOLUME_NAME = "horos-probe1-kit-cache"
@@ -120,6 +121,7 @@ class HumanApprovalGate:
 
     nvidia_eula_accepted: bool = False
     approve_remote_image_build: bool = False
+    approve_existing_image_use: bool = False
     approve_gpu_provisioning: bool = False
     approve_paid_job_execution: bool = False
     approve_remote_artifact_write: bool = False
@@ -150,6 +152,10 @@ class HumanApprovalGate:
                 ("nvidia_eula_accepted", self.nvidia_eula_accepted),
                 ("approve_remote_image_build", self.approve_remote_image_build),
             ),
+            "existing_image_use": (
+                ("nvidia_eula_accepted", self.nvidia_eula_accepted),
+                ("approve_existing_image_use", self.approve_existing_image_use),
+            ),
             "gpu_provision": (
                 ("approve_gpu_provisioning", self.approve_gpu_provisioning),
             ),
@@ -170,12 +176,18 @@ class HumanApprovalGate:
             raise PermissionError(
                 f"Action {action!r} blocked; missing explicit human approvals: {missing}"
             )
-        if action in ("image_build", "paid_execute") and self.eula_record is not None:
+        if action in ("image_build", "existing_image_use", "paid_execute") and self.eula_record is not None:
             self.eula_record.validate(self.approver_identity.strip())
 
     def require_all_live_approvals(self) -> None:
         """Enforce all five independent human approvals before any live Modal lifecycle."""
         for action in ("image_build", "gpu_provision", "paid_execute", "remote_write"):
+            self.require_for_action(action)
+
+    def require_for_existing_image_execution(self) -> None:
+        """Enforce approvals for executing on an existing pinned image without image_build."""
+        self.require_valid_eula_record()
+        for action in ("existing_image_use", "gpu_provision", "paid_execute", "remote_write"):
             self.require_for_action(action)
 
 
@@ -263,6 +275,8 @@ class ModalJobConfig:
     max_duration_seconds: int = 900
     max_spend_usd: Optional[float] = None
     estimated_hourly_rate_usd: float = 2.30
+    pinned_image_id: Optional[str] = None
+    subprocess_timeout_override_seconds: Optional[int] = None
     approval: HumanApprovalGate = field(default_factory=HumanApprovalGate)
 
     def __post_init__(self) -> None:
@@ -347,17 +361,114 @@ def plan_or_validate_modal_job(
     infra = infra_cfg or ModalSimInfraConfig()
     effective_dry_run = bool(job_cfg.dry_run or infra.dry_run)
 
+    reserved_startup_teardown = min(180, max(60, job_cfg.max_duration_seconds // 5))
+    default_sub_timeout = max(60, job_cfg.max_duration_seconds - reserved_startup_teardown)
+    if job_cfg.subprocess_timeout_override_seconds is not None:
+        physics_subprocess_timeout = int(job_cfg.subprocess_timeout_override_seconds)
+    elif job_cfg.job_kind == "phase043_smoke_collection":
+        physics_subprocess_timeout = min(180, default_sub_timeout)
+    else:
+        physics_subprocess_timeout = default_sub_timeout
+    # Verified Modal per-second pricing: L40S $0.000553/s, CPU $0.0000131/core-s (2 cores), RAM $0.00000222/GiB-s
+    dur = float(job_cfg.max_duration_seconds)
+    gpu_cost = round(dur * 0.000553, 4)
+    memory_gib = infra.memory_mib / 1024.0
+    memory_cost = round(dur * memory_gib * 0.00000222, 4)
+    cpu_cost = round(dur * 2.0 * 0.0000131, 4)
+    warm_total_max = round(gpu_cost + cpu_cost + memory_cost, 4)
+    startup_sec = min(120.0, dur * 0.15)
+    teardown_sec = min(60.0, max(0.0, dur - startup_sec) * 0.1)
+    execution_sec = max(0.0, dur - startup_sec - teardown_sec)
+    per_sec_total = warm_total_max / dur if dur > 0 else 0.0
+    startup_cost = round(startup_sec * per_sec_total, 4)
+    teardown_cost = round(teardown_sec * per_sec_total, 4)
+    execution_cost = round(max(0.0, warm_total_max - startup_cost - teardown_cost), 4)
+
+    effective_image_id = (job_cfg.pinned_image_id or PINNED_MODAL_IMAGE_ID or "").strip() or None
+    is_physics_pass = job_cfg.job_kind == "physics_pass" or (
+        job_cfg.job_kind in ("phase043_smoke_collection", "phase043_pilot_collection")
+        and bool(effective_image_id)
+    )
+    image_reuse_status = (
+        {
+            "status": "PINNED_IMAGE_CONFIGURED" if effective_image_id else "BLOCKED_BY_IMAGE_REFERENCE",
+            "requires_immutable_image": True,
+            "uses_from_dockerfile": False,
+            "force_rebuild": False,
+            "pinned_image_id": effective_image_id,
+            "local_dir_layer_sync_expected": True,
+            "note": (
+                "physics_pass uses modal.Image.from_id(pinned_image_id) and never calls "
+                "modal.Image.from_dockerfile(). Execution blocks with BLOCKED_BY_IMAGE_REFERENCE "
+                "before GPU allocation if no valid pinned image ID is provided."
+            ),
+        }
+        if is_physics_pass
+        else {
+            "status": "REMOTE_IMAGE_CACHE_STATUS_UNVERIFIED",
+            "requires_immutable_image": False,
+            "uses_from_dockerfile": True,
+            "force_rebuild": False,
+            "pinned_image_id": effective_image_id,
+            "dockerfile_unchanged_base_cache_eligible": True,
+            "local_dir_layer_sync_expected": True,
+            "remote_cache_verified_before_run": False,
+            "note": (
+                "Dockerfile.isaaclab23 base layers are eligible for Modal cache reuse; Research-003 "
+                "local edits trigger a lightweight add_local_dir layer sync. Exact cache hit vs cold "
+                "rebuild is only known when app.run() executes."
+            ),
+        }
+    )
+
     cost_and_timeout_limitations = {
-        "estimated_runtime_compute_cost_usd": job_cfg.estimated_max_cost_usd(),
+        "estimated_runtime_compute_cost_usd": warm_total_max,
         "configured_spend_estimate_limit_usd": job_cfg.max_spend_usd,
         "is_hard_billing_cap": False,
+        "hard_cap_limitation_reason": (
+            "Client-side max_spend_usd is an estimate guard only. Modal does not expose a per-job "
+            "hard billing cap in Python SDK; only Modal Workspace Spend Limits exist (subject to billing metering delay)."
+        ),
         "cold_image_build_excluded": True,
         "subprocess_timeout_seconds": job_cfg.max_duration_seconds,
         "modal_container_timeout_seconds": infra.timeout_seconds,
+        "lifecycle_deadline": {
+            "total_lifecycle_deadline_seconds": job_cfg.max_duration_seconds,
+            "reserved_startup_and_teardown_seconds": reserved_startup_teardown,
+            "physics_subprocess_timeout_seconds": physics_subprocess_timeout,
+            "modal_function_timeout_seconds": infra.timeout_seconds,
+            "enforced_from_before_remote_dispatch": True,
+        },
+        "complete_cost_estimate_usd": {
+            "l40s_rate_per_second_usd": 0.000553,
+            "gpu_l40s_cost_usd": gpu_cost,
+            "cpu_cost_usd": cpu_cost,
+            "memory_32gib_cost_usd": memory_cost,
+            "startup_cost_usd": startup_cost,
+            "execution_cost_usd": execution_cost,
+            "artifact_persistence_and_teardown_cost_usd": teardown_cost,
+            "warm_cached_image_total_max_usd": warm_total_max,
+            "cold_image_build_cost_estimate_usd": 0.25,
+            "cold_image_build_runtime_estimate_seconds": 1500,
+            "max_estimated_cost_under_900s_deadline_usd": warm_total_max,
+        },
+        "execution_isolation": {
+            "max_containers": 1,
+            "min_containers": 0,
+            "buffer_containers": 0,
+            "max_inputs": 1,
+            "retries": 0,
+            "single_use_containers": True,
+            "gpu_count": 1,
+            "gpu_type": infra.gpu_type,
+            "background_jobs": False,
+            "unique_job_id": job_cfg.job_id,
+        },
+        "image_reuse_status": image_reuse_status,
         "note": (
             "Estimated runtime compute cost is NOT a hard Modal billing cap; cold image "
-            "build cost is excluded, and subprocess_timeout_seconds does not cover image build "
-            "or container startup/teardown."
+            "build cost/time is reported separately, and total_lifecycle_deadline_seconds "
+            "enforces the end-to-end wall-clock limit from before remote dispatch."
         ),
     }
 
@@ -386,9 +497,16 @@ def plan_or_validate_modal_job(
             }
         )
 
-    # All distinct approvals are checked before app.run() can build an image,
+    # All distinct approvals are checked before app.run() can build/use an image,
     # resolve persistent volumes, allocate a GPU, or write remote artifacts.
-    job_cfg.approval.require_all_live_approvals()
+    if job_cfg.job_kind == "physics_pass" or (
+        job_cfg.job_kind in ("phase043_smoke_collection", "phase043_pilot_collection")
+        and job_cfg.approval.approve_existing_image_use
+        and not job_cfg.approval.approve_remote_image_build
+    ):
+        job_cfg.approval.require_for_existing_image_execution()
+    else:
+        job_cfg.approval.require_all_live_approvals()
     return redact_secrets(
         {
             "status": "AUTHORIZED_FOR_MODAL_DISPATCH",

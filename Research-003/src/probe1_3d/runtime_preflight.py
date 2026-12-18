@@ -217,11 +217,14 @@ def evaluate_runtime_compatibility(
     snapshot: Optional[HostSystemSnapshot] = None,
     *,
     isaaclab_repo_path: Optional[Path | str] = None,
+    physics_only: bool = False,
 ) -> Dict[str, Any]:
     """Fail-closed evaluation of all Isaac Sim 5.1.0 / Isaac Lab v2.3.2 host requirements."""
     snap = snapshot or collect_host_snapshot(isaaclab_repo_path=isaaclab_repo_path)
     blockers: List[str] = []
     warnings: List[str] = []
+    driver_policy_mode = "diagnostic_physics_only" if physics_only else "strict_full_rendering"
+    full_rendering_qualified = True
 
     if snap.os_name != TARGET_OS:
         blockers.append(f"Unsupported OS {snap.os_name!r}; Ubuntu 22.04 Linux x86_64 required.")
@@ -245,14 +248,24 @@ def evaluate_runtime_compatibility(
 
     drv_parts = _parse_ver_tuple(snap.nvidia_driver_version) if snap.nvidia_driver_version else None
     if drv_parts is None:
+        full_rendering_qualified = False
         blockers.append("NVIDIA driver version is missing/unverified (requires R580 >= 580.65.06).")
     elif (drv_parts + (0, 0, 0))[:3] < MIN_NVIDIA_DRIVER:
+        full_rendering_qualified = False
         blockers.append(f"NVIDIA driver {snap.nvidia_driver_version} < minimum 580.65.06.")
     elif drv_parts[0] != REQUIRED_NVIDIA_DRIVER_BRANCH:
-        blockers.append(
-            f"NVIDIA driver {snap.nvidia_driver_version} is outside validated R580 branch "
-            f"(580.65.06 - 580.x) required by Isaac Sim 5.1.0; post-R580 drivers crash in librtx.scenedb.plugin.so."
-        )
+        full_rendering_qualified = False
+        if physics_only:
+            warnings.append(
+                f"DIAGNOSTIC_PHYSICS_ONLY_DRIVER_EXCEPTION: NVIDIA driver {snap.nvidia_driver_version} "
+                f"(branch R{drv_parts[0]}) is outside validated R580 branch (580.65.06 - 580.x); "
+                "this driver branch has NOT been qualified for full RTX/RGB-D rendering."
+            )
+        else:
+            blockers.append(
+                f"NVIDIA driver {snap.nvidia_driver_version} is outside validated R580 branch "
+                f"(580.65.06 - 580.x) required by Isaac Sim 5.1.0; post-R580 drivers crash in librtx.scenedb.plugin.so."
+            )
 
     rt_ok, rt_err = _is_rt_capable_gpu(snap.gpu_name)
     if not rt_ok and rt_err is not None:
@@ -310,6 +323,9 @@ def evaluate_runtime_compatibility(
     return {
         "compatible": len(blockers) == 0,
         "status": "READY_FOR_SMOKE_TEST" if len(blockers) == 0 else "BLOCKED",
+        "driver_policy_mode": driver_policy_mode,
+        "actual_driver_version": snap.nvidia_driver_version,
+        "full_rendering_qualified": full_rendering_qualified,
         "snapshot": asdict(snap),
         "blocking_reasons": blockers,
         "warnings": warnings,

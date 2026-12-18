@@ -221,7 +221,12 @@ def test_mocked_isaaclab_lifecycle_and_camera_disable(monkeypatch: pytest.Monkey
     )
     assert cfg_no_cam.wrist_rgbd is None
     assert cfg_no_cam.workspace_rgbd is None
-    assert cfg_no_cam.peg_contact_sensor.filter_prim_paths_expr == ["{ENV_REGEX_NS}/HoleFixture/wall_.*"]
+    assert cfg_no_cam.peg_contact_sensor.filter_prim_paths_expr == [
+        "{ENV_REGEX_NS}/HoleFixture/wall_pos_x",
+        "{ENV_REGEX_NS}/HoleFixture/wall_neg_x",
+        "{ENV_REGEX_NS}/HoleFixture/wall_pos_y",
+        "{ENV_REGEX_NS}/HoleFixture/wall_neg_y",
+    ]
 
 
 # =============================================================================

@@ -12,6 +12,7 @@ import inspect
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -27,6 +28,7 @@ if str(SRC_DIR) not in sys.path:
 
 from probe1_3d.modal_sim_infra import (  # noqa: E402
     MODAL_APP_NAME,
+    MODAL_DATASET_OUTPUT_DIR,
     MODAL_GPU_TYPE,
     MODAL_KIT_CACHE_MOUNT,
     MODAL_KIT_CACHE_VOLUME_NAME,
@@ -36,6 +38,7 @@ from probe1_3d.modal_sim_infra import (  # noqa: E402
     MODAL_SIM_OUTPUTS_VOLUME_NAME,
     MODAL_SMOKE_TEST_REPORT_DIR,
     MODAL_TIMEOUT_SECONDS,
+    PINNED_MODAL_IMAGE_ID,
     HumanApprovalGate,
     ModalJobConfig,
     ModalSimInfraConfig,
@@ -69,6 +72,7 @@ def run_probe1_smoke_test_remote_fn(
     max_duration_seconds: int = 900,
     accept_nvidia_eula: bool = False,
     approve_remote_image_build: bool = False,
+    approve_existing_image_use: bool = False,
     approve_gpu_provisioning: bool = False,
     approve_paid_job_execution: bool = False,
     approve_remote_artifact_write: bool = False,
@@ -76,6 +80,7 @@ def run_probe1_smoke_test_remote_fn(
     eula_accepted_at: str = "",
     eula_version: str = "NVIDIA-Isaac-Sim-5.1.0-EULA",
     eula_source: str = "cli_explicit_flag",
+    collection_subprocess_timeout_seconds: Optional[int] = None,
 ) -> Dict[str, Any]:  # pragma: no cover - executes inside Modal container
     """Module-scope Modal worker entrypoint (registered with serialized=False)."""
     sim_outputs_vol = modal.Volume.from_name(MODAL_SIM_OUTPUTS_VOLUME_NAME) if modal is not None else None
@@ -88,6 +93,7 @@ def run_probe1_smoke_test_remote_fn(
         max_duration_seconds=max_duration_seconds,
         accept_nvidia_eula=accept_nvidia_eula,
         approve_remote_image_build=approve_remote_image_build,
+        approve_existing_image_use=approve_existing_image_use,
         approve_gpu_provisioning=approve_gpu_provisioning,
         approve_paid_job_execution=approve_paid_job_execution,
         approve_remote_artifact_write=approve_remote_artifact_write,
@@ -97,13 +103,117 @@ def run_probe1_smoke_test_remote_fn(
         eula_source=eula_source,
         sim_outputs_volume=sim_outputs_vol,
         kit_cache_volume=kit_cache_vol,
+        collection_subprocess_timeout_seconds=collection_subprocess_timeout_seconds,
     )
+
+
+def _resolve_immutable_physics_image(pinned_image_id: Optional[str]) -> Tuple[Optional[Any], Optional[str]]:
+    """Resolve an existing immutable Modal image via modal.Image.from_id; never fall back to from_dockerfile."""
+    image_id = (pinned_image_id or "").strip()
+    if not image_id:
+        return (
+            None,
+            "BLOCKED_BY_IMAGE_REFERENCE: physics_pass requires an existing pinned Modal image ID "
+            "(pass --pinned-image-id or set HOROS_PINNED_MODAL_IMAGE_ID). Refusing to fall back to "
+            "modal.Image.from_dockerfile().",
+        )
+    if modal is None:
+        return None, "BLOCKED_BY_IMAGE_REFERENCE: Modal Python SDK is not installed."
+    try:
+        base_image = modal.Image.from_id(image_id)
+    except Exception as exc:
+        return (
+            None,
+            f"BLOCKED_BY_IMAGE_REFERENCE: Failed to resolve pinned Modal image {image_id!r}: {exc}",
+        )
+    return base_image, None
+
+
+def execute_modal_function_call(
+    *,
+    live_app: Any,
+    live_worker: Any,
+    spawn_kwargs: Dict[str, Any],
+    max_duration_seconds: int,
+    clock_fn: Any = time.monotonic,
+) -> Dict[str, Any]:
+    """Run live_worker.spawn inside live_app.run() and cancel via FunctionCall on deadline expiry."""
+    deadline = clock_fn() + float(max_duration_seconds)
+    job_id = str(spawn_kwargs.get("job_id", ""))
+    job_kind = str(spawn_kwargs.get("job_kind", ""))
+    with live_app.run():
+        if not hasattr(live_worker, "spawn"):
+            if job_kind == "physics_pass":
+                raise RuntimeError(
+                    "physics_pass requires Modal Function.spawn() for native FunctionCall cancellation."
+                )
+            return live_worker.remote(**spawn_kwargs)
+        fc = live_worker.spawn(**spawn_kwargs)
+        fc_id = getattr(fc, "object_id", None)
+        remaining = max(0.0, deadline - clock_fn())
+        try:
+            result = fc.get(timeout=remaining)
+            if isinstance(result, dict):
+                result.setdefault("function_call_id", fc_id)
+                result.setdefault("timed_out", False)
+            return result
+        except TimeoutError:
+            elapsed = round(max(0.0, clock_fn() - (deadline - float(max_duration_seconds))), 3)
+            cancellation_confirmed = False
+            cancellation_error: Optional[str] = None
+            try:
+                fc.cancel(terminate_containers=True)
+                cancellation_confirmed = True
+            except Exception as exc:
+                cancellation_error = str(exc)
+            return {
+                "job_id": job_id,
+                "job_kind": job_kind,
+                "function_call_id": fc_id,
+                "returncode": 124,
+                "timed_out": True,
+                "elapsed_seconds": elapsed,
+                "cancellation_requested": True,
+                "terminate_containers_requested": True,
+                "cancellation_confirmed": cancellation_confirmed,
+                "cancellation_error": cancellation_error,
+                "reason": f"Total lifecycle deadline exceeded after {max_duration_seconds}s.",
+            }
+        except Exception as exc:
+            if "Timeout" in type(exc).__name__:
+                elapsed = round(max(0.0, clock_fn() - (deadline - float(max_duration_seconds))), 3)
+                cancellation_confirmed = False
+                cancellation_error = None
+                try:
+                    fc.cancel(terminate_containers=True)
+                    cancellation_confirmed = True
+                except Exception as cancel_exc:
+                    cancellation_error = str(cancel_exc)
+                return {
+                    "job_id": job_id,
+                    "job_kind": job_kind,
+                    "function_call_id": fc_id,
+                    "returncode": 124,
+                    "timed_out": True,
+                    "elapsed_seconds": elapsed,
+                    "cancellation_requested": True,
+                    "terminate_containers_requested": True,
+                    "cancellation_confirmed": cancellation_confirmed,
+                    "cancellation_error": cancellation_error,
+                    "reason": f"Total lifecycle deadline exceeded after {max_duration_seconds}s ({type(exc).__name__}).",
+                }
+            raise
 
 
 def _create_modal_app_and_worker(
     *,
     eula_build_args: Optional[Dict[str, str]] = None,
+    timeout_seconds: int = MODAL_TIMEOUT_SECONDS,
+    job_kind: str = "smoke_test",
+    pinned_image_id: Optional[str] = None,
 ) -> Tuple[Any, Any]:  # pragma: no cover - requires Modal runtime
+    if modal is None:
+        raise RuntimeError("Modal Python SDK is not installed.")
     sim_outputs_volume = modal.Volume.from_name(
         MODAL_SIM_OUTPUTS_VOLUME_NAME, create_if_missing=True
     )
@@ -118,19 +228,26 @@ def _create_modal_app_and_worker(
         if os.environ.get("HOROS_USE_NGC_RUNTIME_SECRET") == "1"
         else None
     )
-    dockerfile_str = str(REPO_ROOT / "Research-003" / "docker" / "Dockerfile.isaaclab23")
-    if eula_build_args:
-        sig_params = inspect.signature(modal.Image.from_dockerfile).parameters
-        supports_build_args = "build_args" in sig_params or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
-        )
-        if not supports_build_args:
-            raise RuntimeError(
-                "Modal SDK modal.Image.from_dockerfile lacks build_args support required for gated EULA acceptance."
-            )
-        base_image = modal.Image.from_dockerfile(dockerfile_str, build_args=eula_build_args)
+    if job_kind == "physics_pass" or (
+        job_kind in ("phase043_smoke_collection", "phase043_pilot_collection") and pinned_image_id
+    ):
+        base_image, img_err = _resolve_immutable_physics_image(pinned_image_id)
+        if img_err is not None or base_image is None:
+            raise RuntimeError(img_err or "BLOCKED_BY_IMAGE_REFERENCE")
     else:
-        base_image = modal.Image.from_dockerfile(dockerfile_str)
+        dockerfile_str = str(REPO_ROOT / "Research-003" / "docker" / "Dockerfile.isaaclab23")
+        if eula_build_args:
+            sig_params = inspect.signature(modal.Image.from_dockerfile).parameters
+            supports_build_args = "build_args" in sig_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+            )
+            if not supports_build_args:
+                raise RuntimeError(
+                    "Modal SDK modal.Image.from_dockerfile lacks build_args support required for gated EULA acceptance."
+                )
+            base_image = modal.Image.from_dockerfile(dockerfile_str, build_args=eula_build_args)
+        else:
+            base_image = modal.Image.from_dockerfile(dockerfile_str)
     sim_image = (
         base_image
         .env(
@@ -147,20 +264,330 @@ def _create_modal_app_and_worker(
         )
     )
     local_app = modal.App(MODAL_APP_NAME)
-    registered_worker = local_app.function(
-        image=sim_image,
-        gpu=MODAL_GPU_TYPE,
-        memory=MODAL_MEMORY_MIB,
-        timeout=MODAL_TIMEOUT_SECONDS,
-        serialized=False,
-        volumes={
+    fn_kwargs: Dict[str, Any] = {
+        "image": sim_image,
+        "gpu": MODAL_GPU_TYPE,
+        "memory": MODAL_MEMORY_MIB,
+        "timeout": timeout_seconds,
+        "serialized": False,
+        "volumes": {
             MODAL_SIM_OUTPUTS_MOUNT: sim_outputs_volume,
             MODAL_KIT_CACHE_MOUNT: kit_cache_volume,
         },
-        secrets=[ngc_secret] if ngc_secret is not None else [],
-    )(run_probe1_smoke_test_remote_fn)
+        "secrets": [ngc_secret] if ngc_secret is not None else [],
+    }
+    isolation_kwargs: Dict[str, Any] = {
+        "min_containers": 0,
+        "max_containers": 1,
+        "buffer_containers": 0,
+        "retries": 0,
+        "single_use_containers": True,
+        "startup_timeout": min(300, timeout_seconds),
+    }
+    fn_params = inspect.signature(local_app.function).parameters
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in fn_params.values())
+    # Modal >= 1.7.0 deprecates max_inputs in favor of single_use_containers=True.
+    if not (accepts_var_kw or "single_use_containers" in fn_params):
+        isolation_kwargs["max_inputs"] = 1
+    for k, v in isolation_kwargs.items():
+        if accepts_var_kw or k in fn_params:
+            fn_kwargs[k] = v
+    registered_worker = local_app.function(**fn_kwargs)(run_probe1_smoke_test_remote_fn)
 
     return local_app, registered_worker
+
+
+def build_modal_worker_command(
+    *,
+    job_id: str,
+    job_kind: str,
+    isaaclab_repo: str,
+    output_dir: str,
+    approver_identity: str,
+    eula_accepted_at: str,
+    eula_version: str,
+    eula_source: str,
+) -> Tuple[list[str], str, Dict[str, str]]:
+    """Build the remote subprocess command, report filename, and env overrides for a Modal job_kind."""
+    env_overrides: Dict[str, str] = {}
+    if job_kind == "physics_pass":
+        cmd = [
+            sys.executable,
+            "Research-003/scripts/run_phase03g_qualification.py",
+            "--supervised",
+            "--physics-only",
+            "--provider",
+            "modal",
+            "--job-id",
+            job_id,
+            "--isaaclab-repo",
+            isaaclab_repo,
+            "--output-dir",
+            output_dir,
+            "--execute",
+            "--accept-nvidia-eula",
+            "--approve-existing-image-use",
+            "--approve-gpu-provisioning",
+            "--approve-paid-job-execution",
+            "--approve-remote-artifact-write",
+            "--approver",
+            approver_identity,
+            "--eula-accepted-at",
+            eula_accepted_at,
+            "--eula-version",
+            eula_version,
+            "--eula-source",
+            eula_source,
+        ]
+        env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0"})
+        return cmd, "phase03g_qualification_report.json", env_overrides
+    if job_kind == "phase03g_qualification":
+        cmd = [
+            sys.executable,
+            "Research-003/scripts/run_phase03g_qualification.py",
+            "--supervised",
+            "--provider",
+            "modal",
+            "--job-id",
+            job_id,
+            "--isaaclab-repo",
+            isaaclab_repo,
+            "--output-dir",
+            output_dir,
+            "--execute",
+            "--accept-nvidia-eula",
+            "--approve-remote-image-build",
+            "--approve-gpu-provisioning",
+            "--approve-paid-job-execution",
+            "--approve-remote-artifact-write",
+            "--approver",
+            approver_identity,
+            "--eula-accepted-at",
+            eula_accepted_at,
+            "--eula-version",
+            eula_version,
+            "--eula-source",
+            eula_source,
+        ]
+        return cmd, "phase03g_qualification_report.json", env_overrides
+    if job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
+        collection_mode = "smoke" if job_kind == "phase043_smoke_collection" else "pilot"
+        cmd = [
+            sys.executable,
+            "-u",
+            "Research-003/scripts/run_phase043_collection.py",
+            "--job-id",
+            job_id,
+            "--mode",
+            collection_mode,
+            "--output-dir",
+            output_dir,
+            "--physics-only",
+            "--execute",
+            "--accept-nvidia-eula",
+            "--approve-existing-image-use",
+            "--approve-gpu-provisioning",
+            "--approve-paid-job-execution",
+            "--approve-remote-artifact-write",
+            "--approver",
+            approver_identity,
+            "--eula-accepted-at",
+            eula_accepted_at,
+            "--eula-version",
+            eula_version,
+            "--eula-source",
+            eula_source,
+        ]
+        env_overrides.update(
+            {"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"}
+        )
+        return cmd, "collection_manifest.json", env_overrides
+    if job_kind == "phase03f_qualification":
+        cmd = [
+            sys.executable,
+            "Research-003/scripts/run_phase03f_qualification.py",
+            "--isaaclab-repo",
+            isaaclab_repo,
+            "--output-dir",
+            output_dir,
+            "--execute",
+            "--accept-nvidia-eula",
+            "--approve-remote-image-build",
+            "--approve-gpu-provisioning",
+            "--approve-paid-job-execution",
+            "--approve-remote-artifact-write",
+            "--approver",
+            approver_identity,
+        ]
+        return cmd, "phase03f_qualification_report.json", env_overrides
+    cmd = [
+        sys.executable,
+        "Research-003/scripts/run_phase03b_smoke_test.py",
+        "--isaaclab-repo",
+        isaaclab_repo,
+        "--output-dir",
+        output_dir,
+        "--accept-nvidia-eula",
+        "--execute",
+    ]
+    return cmd, "phase03b_smoke_test_report.json", env_overrides
+
+
+def _terminate_process_tree(proc: Any, *, grace_seconds: float = 5.0) -> None:
+    """Terminate a timed-out subprocess cleanly, escalating to kill() so no orphans remain."""
+    import signal
+
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name != "nt" and hasattr(os, "killpg"):
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        else:
+            proc.terminate()
+    except Exception:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=grace_seconds)
+    except Exception:
+        try:
+            if os.name != "nt" and hasattr(os, "killpg"):
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            else:
+                proc.kill()
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=5.0)
+        except Exception:
+            pass
+
+
+def _run_collection_subprocess_with_streaming_logs(
+    *,
+    cmd: list[str],
+    run_cwd: Optional[str],
+    sub_env: Dict[str, str],
+    output_dir: Path,
+    job_id: str,
+    subprocess_timeout: float,
+) -> Dict[str, Any]:
+    """Run collection subprocess with unbuffered file-backed stdout/stderr and timeout diagnostics."""
+    import subprocess
+    from datetime import datetime, timezone
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stdout_log = output_dir / "collection_child.stdout.log"
+    stderr_log = output_dir / "collection_child.stderr.log"
+    progress_path = output_dir / "collection_progress.json"
+    supervisor_report_path = output_dir / "collection_supervisor_report.json"
+
+    t0 = time.monotonic()
+    timed_out = False
+    popen_kwargs: Dict[str, Any] = {}
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+
+    with stdout_log.open("w", encoding="utf-8") as out_fh, stderr_log.open("w", encoding="utf-8") as err_fh:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=run_cwd,
+            env=sub_env,
+            stdout=out_fh,
+            stderr=err_fh,
+            text=True,
+            **popen_kwargs,
+        )
+        try:
+            returncode = proc.wait(timeout=subprocess_timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            returncode = 124
+            _terminate_process_tree(proc, grace_seconds=5.0)
+            err_fh.write(f"\n[HOROS][SUPERVISOR] Subprocess timed out after {subprocess_timeout}s.\n")
+        out_fh.flush()
+        err_fh.flush()
+
+    elapsed = round(time.monotonic() - t0, 3)
+    progress_data: Dict[str, Any] = {}
+    if progress_path.exists():
+        try:
+            progress_data = json.loads(progress_path.read_text(encoding="utf-8"))
+        except Exception:
+            progress_data = {}
+
+    if timed_out:
+        timeout_stage = progress_data.get("current_stage") or "unknown"
+        prev_details = progress_data.get("details") if isinstance(progress_data.get("details"), dict) else {}
+        progress_data = {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "job_id": job_id,
+            "current_stage": "timeout_interrupted",
+            "timeout_stage": timeout_stage,
+            "elapsed_seconds": elapsed,
+            "episode_id": progress_data.get("episode_id"),
+            "completed_stages": progress_data.get("completed_stages", []),
+            "last_error": progress_data.get("last_error") or prev_details.get("error"),
+            "exception_type": progress_data.get("exception_type") or prev_details.get("exception_type"),
+            "traceback": progress_data.get("traceback") or prev_details.get("traceback"),
+            "failed_at_stage": progress_data.get("failed_at_stage") or prev_details.get("failed_at_stage"),
+            "last_successful_stage": progress_data.get("last_successful_stage"),
+            "duration_ms": progress_data.get("duration_ms") or prev_details.get("duration_ms"),
+        }
+        progress_path.write_text(json.dumps(progress_data, indent=2), encoding="utf-8")
+
+    manifest_path = output_dir / "collection_manifest.json"
+    episodes_collected = 0
+    dataset_valid = False
+    if manifest_path.exists():
+        try:
+            m = json.loads(manifest_path.read_text(encoding="utf-8"))
+            episodes_collected = int(m.get("num_episodes", 0))
+            dataset_valid = bool((m.get("quality_report") or {}).get("passed")) and episodes_collected > 0
+        except Exception:
+            dataset_valid = False
+
+    if timed_out or (progress_data.get("episode_id") and not dataset_valid):
+        collection_status = "INTERRUPTED"
+    elif returncode == 0 and dataset_valid:
+        collection_status = "COMPLETE"
+    else:
+        collection_status = "FAILED"
+
+    supervisor_report = {
+        "job_id": job_id,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "timed_out": timed_out,
+        "returncode": returncode,
+        "elapsed_seconds": elapsed,
+        "timeout_stage": progress_data.get("timeout_stage") or progress_data.get("current_stage"),
+        "last_error": progress_data.get("last_error"),
+        "exception_type": progress_data.get("exception_type"),
+        "failed_at_stage": progress_data.get("failed_at_stage"),
+        "last_successful_stage": progress_data.get("last_successful_stage"),
+        "episodes_collected": episodes_collected,
+        "collection_status": collection_status,
+        "dataset_valid": dataset_valid,
+        "stdout_log": str(stdout_log),
+        "stderr_log": str(stderr_log),
+        "progress_path": str(progress_path),
+    }
+    supervisor_report_path.write_text(json.dumps(supervisor_report, indent=2), encoding="utf-8")
+
+    stdout_tail = stdout_log.read_text(encoding="utf-8", errors="replace")[-4000:] if stdout_log.exists() else ""
+    stderr_tail = stderr_log.read_text(encoding="utf-8", errors="replace")[-4000:] if stderr_log.exists() else ""
+    return {
+        "returncode": returncode,
+        "timed_out": timed_out,
+        "stdout": stdout_tail,
+        "stderr": stderr_tail,
+        "supervisor_report": supervisor_report,
+    }
 
 
 def _execute_remote_worker(
@@ -181,6 +608,8 @@ def _execute_remote_worker(
     eula_source: str,
     sim_outputs_volume: Any,
     kit_cache_volume: Any,
+    approve_existing_image_use: bool = False,
+    collection_subprocess_timeout_seconds: Optional[int] = None,
 ) -> Dict[str, Any]:
         """Execute Phase 0.3B/0.3F/0.3G qualification on Modal L40S only after explicit approval."""
         import subprocess
@@ -199,140 +628,121 @@ def _execute_remote_worker(
         gate = HumanApprovalGate(
             nvidia_eula_accepted=accept_nvidia_eula,
             approve_remote_image_build=approve_remote_image_build,
+            approve_existing_image_use=approve_existing_image_use,
             approve_gpu_provisioning=approve_gpu_provisioning,
             approve_paid_job_execution=approve_paid_job_execution,
             approve_remote_artifact_write=approve_remote_artifact_write,
             approver_identity=approver_identity,
             eula_record=eula_record,
         )
-        gate.require_all_live_approvals()
-        if job_kind in ("phase03g_qualification", "phase043_smoke_collection", "phase043_pilot_collection"):
+        if job_kind == "physics_pass" or (
+            job_kind in ("phase043_smoke_collection", "phase043_pilot_collection")
+            and approve_existing_image_use
+            and not approve_remote_image_build
+        ):
+            gate.require_for_existing_image_execution()
+        else:
+            gate.require_all_live_approvals()
+        if job_kind in ("phase03g_qualification", "physics_pass", "phase043_smoke_collection", "phase043_pilot_collection"):
             apply_nvidia_eula_env_after_validation(gate)
         else:
             os.environ["ACCEPT_EULA"] = "Y"
             os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"
 
-        if job_kind == "phase03g_qualification":
-            cmd = [
-                sys.executable,
-                "Research-003/scripts/run_phase03g_qualification.py",
-                "--supervised",
-                "--job-id",
-                job_id,
-                "--isaaclab-repo",
-                isaaclab_repo,
-                "--output-dir",
-                output_dir,
-                "--execute",
-                "--accept-nvidia-eula",
-                "--approve-remote-image-build",
-                "--approve-gpu-provisioning",
-                "--approve-paid-job-execution",
-                "--approve-remote-artifact-write",
-                "--approver",
-                approver_identity,
-                "--eula-accepted-at",
-                eula_accepted_at,
-                "--eula-version",
-                eula_version,
-                "--eula-source",
-                eula_source,
-            ]
-            report_filename = "phase03g_qualification_report.json"
-        elif job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
-            collection_mode = "smoke" if job_kind == "phase043_smoke_collection" else "pilot"
-            cmd = [
-                sys.executable,
-                "Research-003/scripts/run_phase043_collection.py",
-                "--mode",
-                collection_mode,
-                "--output-dir",
-                output_dir,
-                "--execute",
-                "--accept-nvidia-eula",
-                "--approve-remote-image-build",
-                "--approve-gpu-provisioning",
-                "--approve-paid-job-execution",
-                "--approve-remote-artifact-write",
-                "--approver",
-                approver_identity,
-                "--eula-accepted-at",
-                eula_accepted_at,
-                "--eula-version",
-                eula_version,
-                "--eula-source",
-                eula_source,
-            ]
-            report_filename = "collection_manifest.json"
-        elif job_kind == "phase03f_qualification":
-            cmd = [
-                sys.executable,
-                "Research-003/scripts/run_phase03f_qualification.py",
-                "--isaaclab-repo",
-                isaaclab_repo,
-                "--output-dir",
-                output_dir,
-                "--execute",
-                "--accept-nvidia-eula",
-                "--approve-remote-image-build",
-                "--approve-gpu-provisioning",
-                "--approve-paid-job-execution",
-                "--approve-remote-artifact-write",
-                "--approver",
-                approver_identity,
-            ]
-            report_filename = "phase03f_qualification_report.json"
-        else:
-            cmd = [
-                sys.executable,
-                "Research-003/scripts/run_phase03b_smoke_test.py",
-                "--isaaclab-repo",
-                isaaclab_repo,
-                "--output-dir",
-                output_dir,
-                "--accept-nvidia-eula",
-                "--execute",
-            ]
-            report_filename = "phase03b_smoke_test_report.json"
+        cmd, report_filename, env_overrides = build_modal_worker_command(
+            job_id=job_id,
+            job_kind=job_kind,
+            isaaclab_repo=isaaclab_repo,
+            output_dir=output_dir,
+            approver_identity=approver_identity,
+            eula_accepted_at=eula_accepted_at,
+            eula_version=eula_version,
+            eula_source=eula_source,
+        )
+        sub_env = os.environ.copy()
+        sub_env.update(env_overrides)
 
         run_cwd = (
             str(REPO_ROOT)
             if (REPO_ROOT / "Research-003").exists()
             else ("/workspace/horos-probe-1" if Path("/workspace/horos-probe-1").exists() else None)
         )
+        reserved_startup_teardown = min(180, max(60, max_duration_seconds // 5))
+        default_sub_timeout = max(60, max_duration_seconds - reserved_startup_teardown)
+        if collection_subprocess_timeout_seconds is not None:
+            subprocess_timeout = int(collection_subprocess_timeout_seconds)
+        elif job_kind == "phase043_smoke_collection":
+            subprocess_timeout = min(180, default_sub_timeout)
+        else:
+            subprocess_timeout = default_sub_timeout
         timed_out = False
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=run_cwd,
-                capture_output=True,
-                text=True,
-                timeout=max_duration_seconds,
-                check=False,
+        supervisor_report: Optional[Dict[str, Any]] = None
+        if job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
+            stream_res = _run_collection_subprocess_with_streaming_logs(
+                cmd=cmd,
+                run_cwd=run_cwd,
+                sub_env=sub_env,
+                output_dir=Path(output_dir),
+                job_id=job_id,
+                subprocess_timeout=subprocess_timeout,
             )
-            returncode = proc.returncode
-            stdout_text = proc.stdout
-            stderr_text = proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            returncode = 124
-            stdout_text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-            stderr_text = f"Subprocess timed out after {max_duration_seconds}s: {exc}"
+            returncode = stream_res["returncode"]
+            timed_out = stream_res["timed_out"]
+            stdout_text = stream_res["stdout"]
+            stderr_text = stream_res["stderr"]
+            supervisor_report = stream_res["supervisor_report"]
+        else:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=run_cwd,
+                    env=sub_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=subprocess_timeout,
+                    check=False,
+                )
+                returncode = proc.returncode
+                stdout_text = proc.stdout
+                stderr_text = proc.stderr
+            except subprocess.TimeoutExpired as exc:
+                timed_out = True
+                returncode = 124
+                stdout_text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+                stderr_text = f"Subprocess timed out after {subprocess_timeout}s (total budget {max_duration_seconds}s): {exc}"
 
-        if job_kind in ("phase03g_qualification", "phase043_smoke_collection", "phase043_pilot_collection"):
-            manifest_name = (
-                "phase03g_qualification_report.manifest.json"
-                if job_kind == "phase03g_qualification"
-                else "collection_manifest.manifest.json"
-            )
+        if job_kind in ("phase03g_qualification", "physics_pass"):
             persistence = persist_and_verify_modal_artifacts(
                 output_dir=Path(output_dir),
                 report_filename=report_filename,
-                manifest_filename=manifest_name,
+                manifest_filename="phase03g_qualification_report.manifest.json",
                 commit_fn=lambda: (sim_outputs_volume.commit(), kit_cache_volume.commit()),
             )
             if persistence["verification_status"] != "PASS":
                 returncode = 1
+        elif job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
+            manifest_file = Path(output_dir) / report_filename
+            if manifest_file.exists():
+                persistence = persist_and_verify_modal_artifacts(
+                    output_dir=Path(output_dir),
+                    report_filename=report_filename,
+                    manifest_filename="collection_manifest.manifest.json",
+                    commit_fn=lambda: (sim_outputs_volume.commit(), kit_cache_volume.commit()),
+                )
+                if persistence["verification_status"] != "PASS":
+                    returncode = 1
+            else:
+                sim_outputs_volume.commit()
+                kit_cache_volume.commit()
+                persistence = {
+                    "persisted": False,
+                    "diagnostic_artifacts_persisted": True,
+                    "verification_status": "FAIL",
+                    "report_path": str(manifest_file),
+                    "manifest_path": str(Path(output_dir) / "collection_manifest.manifest.json"),
+                    "reason": "Collection manifest missing; diagnostic logs and supervisor report committed.",
+                }
+                returncode = 124 if timed_out else 1
         else:
             sim_outputs_volume.commit()
             kit_cache_volume.commit()
@@ -412,6 +822,7 @@ def _execute_remote_worker(
                 "stdout": stdout_text,
                 "stderr": stderr_text,
                 "report_path": str(Path(output_dir) / report_filename),
+                "supervisor_report": supervisor_report,
                 "artifact_persistence": persistence,
                 "attestation": attestation,
             }
@@ -440,9 +851,21 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     parser.add_argument("--max-duration-seconds", type=int, default=900)
     parser.add_argument("--max-spend-usd", type=float, default=None)
+    parser.add_argument(
+        "--collection-subprocess-timeout",
+        type=int,
+        default=None,
+        help="Optional override for collection subprocess timeout (smoke defaults to 180s).",
+    )
+    parser.add_argument(
+        "--pinned-image-id",
+        default=os.environ.get("HOROS_PINNED_MODAL_IMAGE_ID") or (PINNED_MODAL_IMAGE_ID or ""),
+        help="Existing immutable Modal image ID (e.g. im-...) required for physics_pass.",
+    )
     parser.add_argument("--execute", action="store_true", help="Disable dry-run and dispatch live Modal job.")
     parser.add_argument("--accept-nvidia-eula", action="store_true")
     parser.add_argument("--approve-remote-image-build", action="store_true")
+    parser.add_argument("--approve-existing-image-use", action="store_true")
     parser.add_argument("--approve-gpu-provisioning", action="store_true")
     parser.add_argument("--approve-paid-job-execution", action="store_true")
     parser.add_argument("--approve-remote-artifact-write", action="store_true")
@@ -452,7 +875,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--eula-source", default="cli_explicit_flag")
     args = parser.parse_args(argv)
 
-    infra_cfg = ModalSimInfraConfig(dry_run=not args.execute)
+    infra_cfg = ModalSimInfraConfig(dry_run=not args.execute, timeout_seconds=args.max_duration_seconds)
     eula_record = (
         NvidiaEulaAcceptanceRecord(
             accepted=args.accept_nvidia_eula,
@@ -467,6 +890,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     gate = HumanApprovalGate(
         nvidia_eula_accepted=args.accept_nvidia_eula,
         approve_remote_image_build=args.approve_remote_image_build,
+        approve_existing_image_use=args.approve_existing_image_use,
         approve_gpu_provisioning=args.approve_gpu_provisioning,
         approve_paid_job_execution=args.approve_paid_job_execution,
         approve_remote_artifact_write=args.approve_remote_artifact_write,
@@ -474,12 +898,20 @@ def main(argv: Optional[list[str]] = None) -> int:
         eula_record=eula_record,
     )
     try:
+        default_output_dir = (
+            f"{MODAL_DATASET_OUTPUT_DIR}/{args.job_id}"
+            if args.job_kind in ("phase043_smoke_collection", "phase043_pilot_collection")
+            else MODAL_SMOKE_TEST_REPORT_DIR
+        )
         job_cfg = ModalJobConfig(
             job_id=args.job_id,
             job_kind=args.job_kind,
+            output_dir=default_output_dir,
             dry_run=not args.execute,
             max_duration_seconds=args.max_duration_seconds,
             max_spend_usd=args.max_spend_usd,
+            pinned_image_id=(args.pinned_image_id or "").strip() or None,
+            subprocess_timeout_override_seconds=args.collection_subprocess_timeout,
             approval=gate,
         )
         plan = plan_or_validate_modal_job(job_cfg, infra_cfg)
@@ -503,41 +935,80 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         return 1
 
-    gate.require_all_live_approvals()
-    gate.require_for_action("image_build")
     eula_build_args: Optional[Dict[str, str]] = None
-    if job_cfg.job_kind in (
-        "phase03g_qualification",
-        "phase043_smoke_collection",
-        "phase043_pilot_collection",
-    ):
-        try:
-            eula_build_args = _build_validated_image_build_args(gate)
-        except PermissionError as exc:
-            print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, indent=2))
+    use_existing_img = job_cfg.job_kind == "physics_pass" or (
+        job_cfg.job_kind in ("phase043_smoke_collection", "phase043_pilot_collection")
+        and gate.approve_existing_image_use
+        and not gate.approve_remote_image_build
+    )
+    if use_existing_img:
+        gate.require_for_existing_image_execution()
+        _, img_err = _resolve_immutable_physics_image(job_cfg.pinned_image_id)
+        if img_err is not None:
+            print(
+                json.dumps(
+                    {
+                        "status": "BLOCKED_BY_IMAGE_REFERENCE",
+                        "gpu_provisioned": False,
+                        "remote_image_built": False,
+                        "credits_spent": 0.0,
+                        "reason": img_err,
+                    },
+                    indent=2,
+                )
+            )
             return 1
+    else:
+        gate.require_all_live_approvals()
+        gate.require_for_action("image_build")
+        if job_cfg.job_kind in (
+            "phase03g_qualification",
+            "phase043_smoke_collection",
+            "phase043_pilot_collection",
+        ):
+            try:
+                eula_build_args = _build_validated_image_build_args(gate)
+            except PermissionError as exc:
+                print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, indent=2))
+                return 1
 
     if app is not None and run_probe1_smoke_test_remote is not None:
         live_app, live_worker = app, run_probe1_smoke_test_remote
     else:
-        live_app, live_worker = _create_modal_app_and_worker(eula_build_args=eula_build_args)
-    with live_app.run():  # pragma: no cover - requires live Modal account
-        result = live_worker.remote(
-            job_id=job_cfg.job_id,
+        live_app, live_worker = _create_modal_app_and_worker(
+            eula_build_args=eula_build_args,
+            timeout_seconds=job_cfg.max_duration_seconds,
             job_kind=job_cfg.job_kind,
-            isaaclab_repo=job_cfg.isaaclab_repo,
-            output_dir=job_cfg.output_dir,
-            max_duration_seconds=job_cfg.max_duration_seconds,
-            accept_nvidia_eula=gate.nvidia_eula_accepted,
-            approve_remote_image_build=gate.approve_remote_image_build,
-            approve_gpu_provisioning=gate.approve_gpu_provisioning,
-            approve_paid_job_execution=gate.approve_paid_job_execution,
-            approve_remote_artifact_write=gate.approve_remote_artifact_write,
-            approver_identity=gate.approver_identity or "",
-            eula_accepted_at=args.eula_accepted_at,
-            eula_version=args.eula_version,
-            eula_source=args.eula_source,
+            pinned_image_id=job_cfg.pinned_image_id,
         )
+
+    spawn_kwargs = {
+        "job_id": job_cfg.job_id,
+        "job_kind": job_cfg.job_kind,
+        "isaaclab_repo": job_cfg.isaaclab_repo,
+        "output_dir": job_cfg.output_dir,
+        "max_duration_seconds": job_cfg.max_duration_seconds,
+        "accept_nvidia_eula": gate.nvidia_eula_accepted,
+        "approve_remote_image_build": gate.approve_remote_image_build,
+        "approve_existing_image_use": gate.approve_existing_image_use,
+        "approve_gpu_provisioning": gate.approve_gpu_provisioning,
+        "approve_paid_job_execution": gate.approve_paid_job_execution,
+        "approve_remote_artifact_write": gate.approve_remote_artifact_write,
+        "approver_identity": gate.approver_identity or "",
+        "eula_accepted_at": args.eula_accepted_at,
+        "eula_version": args.eula_version,
+        "eula_source": args.eula_source,
+    }
+    if args.collection_subprocess_timeout is not None and "collection_subprocess_timeout_seconds" in inspect.signature(
+        run_probe1_smoke_test_remote_fn
+    ).parameters:
+        spawn_kwargs["collection_subprocess_timeout_seconds"] = int(args.collection_subprocess_timeout)
+    result = execute_modal_function_call(
+        live_app=live_app,
+        live_worker=live_worker,
+        spawn_kwargs=spawn_kwargs,
+        max_duration_seconds=job_cfg.max_duration_seconds,
+    )
     print(json.dumps(redact_secrets(result), indent=2))
     return 0 if result.get("returncode") == 0 else 1
 

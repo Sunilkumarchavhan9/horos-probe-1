@@ -388,12 +388,14 @@ class FrankaPegInHoleController:
 
         hx, hy, hz = hole_center_xyz
         radial_err = float(math.hypot(float(tip_arr[0]) - hx, float(tip_arr[1]) - hy))
-        force_norm = (
-            float(np.linalg.norm(np.asarray(contact_force_n, dtype=np.float32)))
-            if contact_force_n is not None and bool(np.isfinite(contact_force_n).all())
-            else 0.0
-        )
-        in_contact = contact_sensor_valid and (force_norm >= self.contact_force_threshold_n)
+        sensor_valid = False
+        force_norm = 0.0
+        if contact_sensor_valid and contact_force_n is not None:
+            cf_arr = np.asarray(contact_force_n, dtype=np.float32)
+            if cf_arr.ndim == 1 and cf_arr.shape[0] == 3 and bool(np.isfinite(cf_arr).all()):
+                sensor_valid = True
+                force_norm = float(np.linalg.norm(cf_arr))
+        in_contact = sensor_valid and (force_norm >= self.contact_force_threshold_n)
         hover_z = float(hz) + self.hover_clearance_m
         below_hole_mouth = float(tip_arr[2]) < float(hz) - 0.001
         at_or_below_hover = float(tip_arr[2]) <= hover_z + self.hover_band_m
@@ -452,11 +454,11 @@ class FrankaPegInHoleController:
                 ],
                 dtype=np.float32,
             )
-        elif fine_aligned and contact_sensor_valid and (at_or_below_hover or in_contact):
+        elif fine_aligned and sensor_valid and at_or_below_hover:
             stage = "insertion"
             controller_state = "INSERTION"
             descent_gate_active = False
-            descent_gate_reason = "fine_aligned_and_sensor_valid"
+            descent_gate_reason = "fine_aligned_at_hover_and_sensor_valid"
             insertion_allowed = True
             dx_ee = np.array(
                 [
@@ -495,7 +497,7 @@ class FrankaPegInHoleController:
             stage = "alignment"
             controller_state = "FINE_ALIGNMENT"
             descent_gate_reason = (
-                "contact_sensor_invalid" if not contact_sensor_valid else "holding_hover_for_fine_alignment"
+                "contact_sensor_invalid" if not sensor_valid else "holding_hover_for_fine_alignment"
             )
             dx_ee = np.array(
                 [

@@ -42,3 +42,12 @@ Two controller flaws caused this:
 - **Frozen GRU Config:** Unchanged (`Probe1ModelConfig().config_sha256() == "b07b931b2d9a41891741a64dcb02d65b9ab741dd0cf44dec41c27add42628468"`).
 - **Remaining Limitations:** Sim-to-real joint compliance / IK lag during live contact may still require tuning `coarse_alignment_threshold_m` or `hover_clearance_m` after observing live telemetry.
 - **Next Recommendation:** Authorize **one** single-episode 250-step live diagnostic (`phase043-modal-smoke-12`) to verify `XY_APPROACH -> SAFE_HOVER -> FINE_ALIGNMENT -> INSERTION` in Isaac Sim before launching `Pilot-03`.
+
+---
+
+## 4. Final Offline Safety-Gate Audit (Pre-Smoke-12)
+
+- **Removed Hover-Plane Bypass:** Removed `or in_contact` from the `INSERTION` gate in `FrankaPegInHoleController.compute_safe_action()`; insertion now strictly requires `fine_aligned and sensor_valid and at_or_below_hover` (contact above the hover plane can never bypass hover gating).
+- **Internal Contact Sensor Validation:** `compute_safe_action()` no longer trusts `contact_sensor_valid` alone—it validates internally that `contact_force_n` is non-`None`, has shape `(3,)`, and contains only finite values before marking `sensor_valid = True` or authorizing insertion.
+- **Synthetic Rollout Clarification:** `test_10_deterministic_250_step_sequence_aligns_before_descent` in `test_smoke11_controller_remediation.py` is explicitly documented as a deterministic synthetic controller rollout (advancing peg tip via commanded Cartesian deltas), not a live Isaac Sim physics simulation.
+- **Regression Verification:** Added `test_08b_fine_alignment_above_hover_with_contact_blocks_insertion` and explicit `contact_force_n=None` / `NaN` / malformed-shape assertions; full suite `python -m pytest Research-003/tests -q` passed (`311 passed, 3 skipped`).

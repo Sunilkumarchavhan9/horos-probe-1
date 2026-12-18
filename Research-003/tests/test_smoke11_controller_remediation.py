@@ -210,8 +210,22 @@ def test_08_missing_or_invalid_geometry_fails_closed() -> None:
     assert res_nan.rejected is True
     assert res_nan.controller_state == "FAIL_CLOSED"
 
-    # Invalid contact sensor blocks insertion even when fine aligned
+    # Invalid contact sensor flag blocks insertion even when fine aligned
     res_nosensor = ctrl.compute_safe_action(
+        step_idx=50,
+        num_steps=250,
+        q_curr=FRANKA_HOME_Q_RAD,
+        peg_tip_pos_m=np.array([0.50, 0.0, 0.043], dtype=np.float32),
+        hole_center_xyz=HOLE_XYZ,
+        contact_force_n=np.zeros(3, dtype=np.float32),
+        action_scale=0.015,
+        contact_sensor_valid=False,
+    )
+    assert res_nosensor.insertion_allowed is False
+    assert res_nosensor.descent_gate_active is True
+
+    # contact_sensor_valid=True with contact_force_n=None must STILL block insertion
+    res_none_force = ctrl.compute_safe_action(
         step_idx=50,
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
@@ -219,10 +233,57 @@ def test_08_missing_or_invalid_geometry_fails_closed() -> None:
         hole_center_xyz=HOLE_XYZ,
         contact_force_n=None,
         action_scale=0.015,
-        contact_sensor_valid=False,
+        contact_sensor_valid=True,
     )
-    assert res_nosensor.insertion_allowed is False
-    assert res_nosensor.descent_gate_active is True
+    assert res_none_force.insertion_allowed is False
+    assert res_none_force.descent_gate_active is True
+    assert res_none_force.descent_gate_reason == "contact_sensor_invalid"
+
+    # contact_sensor_valid=True with NaN or malformed force must block insertion
+    res_nan_force = ctrl.compute_safe_action(
+        step_idx=50,
+        num_steps=250,
+        q_curr=FRANKA_HOME_Q_RAD,
+        peg_tip_pos_m=np.array([0.50, 0.0, 0.043], dtype=np.float32),
+        hole_center_xyz=HOLE_XYZ,
+        contact_force_n=np.array([0.0, np.nan, 0.0], dtype=np.float32),
+        action_scale=0.015,
+        contact_sensor_valid=True,
+    )
+    assert res_nan_force.insertion_allowed is False
+    assert res_nan_force.descent_gate_active is True
+
+    res_bad_shape = ctrl.compute_safe_action(
+        step_idx=50,
+        num_steps=250,
+        q_curr=FRANKA_HOME_Q_RAD,
+        peg_tip_pos_m=np.array([0.50, 0.0, 0.043], dtype=np.float32),
+        hole_center_xyz=HOLE_XYZ,
+        contact_force_n=np.array([0.0, 0.0], dtype=np.float32),
+        action_scale=0.015,
+        contact_sensor_valid=True,
+    )
+    assert res_bad_shape.insertion_allowed is False
+    assert res_bad_shape.descent_gate_active is True
+
+
+def test_08b_fine_alignment_above_hover_with_contact_blocks_insertion() -> None:
+    """Contact above the safe hover plane must NOT bypass hover gating into insertion."""
+    ctrl = FrankaPegInHoleController()
+    ctrl.reset(802)
+    res = ctrl.compute_safe_action(
+        step_idx=30,
+        num_steps=250,
+        q_curr=FRANKA_HOME_Q_RAD,
+        peg_tip_pos_m=np.array([0.5001, 0.0, 0.080], dtype=np.float32),  # well above hover (0.043)
+        hole_center_xyz=HOLE_XYZ,
+        contact_force_n=np.array([0.0, 0.0, 2.0], dtype=np.float32),
+        action_scale=0.015,
+        contact_sensor_valid=True,
+    )
+    assert res.insertion_allowed is False
+    assert res.controller_state == "SAFE_HOVER"
+    assert res.descent_gate_active is True
 
 
 def test_09_excessive_contact_force_triggers_recovery_and_no_false_insertion() -> None:
@@ -256,6 +317,8 @@ def test_09_excessive_contact_force_triggers_recovery_and_no_false_insertion() -
 
 
 def test_10_deterministic_250_step_sequence_aligns_before_descent() -> None:
+    """Deterministic synthetic controller rollout (advances peg tip via commanded Cartesian deltas;
+    verifies controller state-machine ordering and joint limits, not live Isaac Sim physics)."""
     ctrl = FrankaPegInHoleController()
     ctrl.reset(3402026)
     q = FRANKA_HOME_Q_RAD.copy()

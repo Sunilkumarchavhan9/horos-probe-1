@@ -73,6 +73,14 @@ class ControllerStepResult:
     controller_state: str = ""
     commanded_cartesian_delta_m: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     insertion_allowed: bool = False
+    peg_tip_velocity_m_s: Optional[Tuple[float, float, float]] = None
+    xy_position_error_m: Optional[Tuple[float, float]] = None
+    xy_velocity_command_m_s: Tuple[float, float] = (0.0, 0.0)
+    xy_acceleration_command_m_s2: Tuple[float, float] = (0.0, 0.0)
+    xy_speed_limit_m_s: float = 0.20
+    xy_acceleration_limit_m_s2: float = 1.20
+    q_ref_lag_max_rad: float = 0.0
+    xy_damping_active: bool = False
 
 
 def _rot_x(a: float) -> np.ndarray:
@@ -263,6 +271,13 @@ class FrankaPegInHoleController:
         peg_radius_m: float = 0.010,
         hole_radius_m: float = 0.01045,
         fine_alignment_clearance_fraction: float = 0.65,
+        kp_xy_vel_s1: float = 7.5,
+        kv_xy_damp: float = 0.35,
+        xy_speed_limit_m_s: float = 0.22,
+        xy_acceleration_limit_m_s2: float = 3.5,
+        xy_step_limit_m: float = 0.0025,
+        velocity_ema_alpha: float = 0.6,
+        q_ref_lag_limit_rad: float = 0.03,
     ) -> None:
         self.contact_force_threshold_n = contact_force_threshold_n
         self.damping = damping
@@ -273,6 +288,13 @@ class FrankaPegInHoleController:
         self.peg_radius_m = float(peg_radius_m)
         self.hole_radius_m = float(hole_radius_m)
         self.fine_alignment_clearance_fraction = float(fine_alignment_clearance_fraction)
+        self.kp_xy_vel_s1 = float(kp_xy_vel_s1)
+        self.kv_xy_damp = float(kv_xy_damp)
+        self.xy_speed_limit_m_s = float(xy_speed_limit_m_s)
+        self.xy_acceleration_limit_m_s2 = float(xy_acceleration_limit_m_s2)
+        self.xy_step_limit_m = float(xy_step_limit_m)
+        self.velocity_ema_alpha = float(velocity_ema_alpha)
+        self.q_ref_lag_limit_rad = float(q_ref_lag_limit_rad)
         self.available_radial_clearance_m = max(0.0, self.hole_radius_m - self.peg_radius_m)
         self.fine_alignment_threshold_m = (
             self.available_radial_clearance_m * self.fine_alignment_clearance_fraction
@@ -281,6 +303,7 @@ class FrankaPegInHoleController:
         self._recovery_steps_remaining = 0
         self._prev_dq = np.zeros((7,), dtype=np.float32)
         self._q_ref: Optional[np.ndarray] = None
+        self._vel_ema: Optional[np.ndarray] = None
         self.last_step_result: Optional[ControllerStepResult] = None
 
     def reset(self, seed: int) -> None:
@@ -288,7 +311,49 @@ class FrankaPegInHoleController:
         self._recovery_steps_remaining = 0
         self._prev_dq = np.zeros((7,), dtype=np.float32)
         self._q_ref = None
+        self._vel_ema = None
         self.last_step_result = None
+
+    def _compute_damped_xy_command(
+        self,
+        pos_err_xy: np.ndarray,
+        vel_xy: np.ndarray,
+        *,
+        dt_s: float,
+        scale_ratio: float,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Velocity-servo XY controller with damping and vector-norm accel/speed/step limits.
+
+        Control law:
+            v_des = kp_xy_vel_s1 * pos_err_xy - kv_xy_damp * vel_xy
+            a_cmd = (v_des - vel_xy) / dt_s   (vector-norm limited to xy_acceleration_limit_m_s2)
+        where kp_xy_vel_s1 has units [1/s] and kv_xy_damp is dimensionless.
+        """
+        v_des = self.kp_xy_vel_s1 * pos_err_xy - self.kv_xy_damp * vel_xy
+        v_limit = self.xy_speed_limit_m_s * max(0.25, float(scale_ratio))
+        v_des_norm = float(np.linalg.norm(v_des))
+        if v_des_norm > v_limit > 0.0:
+            v_des = v_des * (v_limit / v_des_norm)
+
+        a_cmd = (v_des - vel_xy) / float(dt_s)
+        a_norm = float(np.linalg.norm(a_cmd))
+        if a_norm > self.xy_acceleration_limit_m_s2 > 0.0:
+            a_cmd = a_cmd * (self.xy_acceleration_limit_m_s2 / a_norm)
+            v_cmd = vel_xy + a_cmd * float(dt_s)
+        else:
+            v_cmd = v_des
+
+        # Ensure v_cmd also respects speed & step limits
+        v_norm = float(np.linalg.norm(v_cmd))
+        if v_norm > v_limit > 0.0:
+            v_cmd = v_cmd * (v_limit / v_norm)
+
+        dx_xy = v_cmd * float(dt_s)
+        dx_norm = float(np.linalg.norm(dx_xy))
+        if dx_norm > self.xy_step_limit_m > 0.0:
+            dx_xy = dx_xy * (self.xy_step_limit_m / dx_norm)
+            v_cmd = dx_xy / float(dt_s)
+        return dx_xy.astype(np.float32), v_cmd.astype(np.float32), a_cmd.astype(np.float32)
 
     def compute_safe_action(
         self,
@@ -302,6 +367,7 @@ class FrankaPegInHoleController:
         dt_s: float = 0.01,
         jacobian: Optional[np.ndarray] = None,
         peg_tip_pos_m: Optional[np.ndarray] = None,
+        peg_tip_velocity_m_s: Optional[np.ndarray] = None,
         obj_pos_m: Optional[np.ndarray] = None,  # deprecated legacy arg; never used as peg-tip fallback
         contact_sensor_valid: bool = True,
         peg_radius_m: Optional[float] = None,
@@ -386,7 +452,80 @@ class FrankaPegInHoleController:
             self.last_step_result = res
             return res
 
+        if peg_tip_velocity_m_s is None:
+            res = ControllerStepResult(
+                q_target=np.clip(
+                    np.nan_to_num(q_curr_arr, nan=0.0),
+                    FRANKA_JOINT_LOWER_RAD,
+                    FRANKA_JOINT_UPPER_RAD,
+                ).astype(np.float32),
+                task_stage="terminal",
+                operational_mode=4,
+                clipped=False,
+                clip_reasons=(),
+                rejected=True,
+                rejection_reason="missing_peg_tip_velocity",
+                min_singular_value=0.0,
+                peg_tip_pos_m=(float(tip_arr[0]), float(tip_arr[1]), float(tip_arr[2]))
+                if bool(np.isfinite(tip_arr).all())
+                else None,
+                radial_alignment_error_m=None,
+                coarse_alignment_threshold_m=coarse_thresh,
+                fine_alignment_threshold_m=fine_thresh,
+                available_radial_clearance_m=avail_clearance,
+                descent_gate_active=True,
+                descent_gate_reason="missing_peg_tip_velocity",
+                controller_state="FAIL_CLOSED",
+                commanded_cartesian_delta_m=(0.0, 0.0, 0.0),
+                insertion_allowed=False,
+                xy_speed_limit_m_s=self.xy_speed_limit_m_s,
+                xy_acceleration_limit_m_s2=self.xy_acceleration_limit_m_s2,
+            )
+            self.last_step_result = res
+            return res
+
+        vel_raw = np.asarray(peg_tip_velocity_m_s, dtype=np.float32)
+        if vel_raw.ndim != 1 or vel_raw.shape[0] != 3 or not bool(np.isfinite(vel_raw).all()):
+            res = ControllerStepResult(
+                q_target=np.clip(
+                    np.nan_to_num(q_curr_arr, nan=0.0),
+                    FRANKA_JOINT_LOWER_RAD,
+                    FRANKA_JOINT_UPPER_RAD,
+                ).astype(np.float32),
+                task_stage="terminal",
+                operational_mode=4,
+                clipped=False,
+                clip_reasons=(),
+                rejected=True,
+                rejection_reason="invalid_or_non_finite_peg_tip_velocity",
+                min_singular_value=0.0,
+                peg_tip_pos_m=(float(tip_arr[0]), float(tip_arr[1]), float(tip_arr[2]))
+                if bool(np.isfinite(tip_arr).all())
+                else None,
+                radial_alignment_error_m=None,
+                coarse_alignment_threshold_m=coarse_thresh,
+                fine_alignment_threshold_m=fine_thresh,
+                available_radial_clearance_m=avail_clearance,
+                descent_gate_active=True,
+                descent_gate_reason="invalid_or_non_finite_peg_tip_velocity",
+                controller_state="FAIL_CLOSED",
+                commanded_cartesian_delta_m=(0.0, 0.0, 0.0),
+                insertion_allowed=False,
+                xy_speed_limit_m_s=self.xy_speed_limit_m_s,
+                xy_acceleration_limit_m_s2=self.xy_acceleration_limit_m_s2,
+            )
+            self.last_step_result = res
+            return res
+
+        if self._vel_ema is None or self.velocity_ema_alpha >= 1.0:
+            self._vel_ema = vel_raw.copy()
+        else:
+            a_ema = max(0.05, min(1.0, self.velocity_ema_alpha))
+            self._vel_ema = (a_ema * vel_raw + (1.0 - a_ema) * self._vel_ema).astype(np.float32)
         hx, hy, hz = hole_center_xyz
+        vel_filt = self._vel_ema
+        pos_err_xy = np.array([hx - float(tip_arr[0]), hy - float(tip_arr[1])], dtype=np.float32)
+        vel_xy = vel_filt[:2]
         radial_err = float(math.hypot(float(tip_arr[0]) - hx, float(tip_arr[1]) - hy))
         sensor_valid = False
         force_norm = 0.0
@@ -404,6 +543,9 @@ class FrankaPegInHoleController:
         scale_ratio = action_scale / 0.015 if action_scale > 0 else 1.0
 
         dx_ee = np.zeros((3,), dtype=np.float32)
+        v_xy_cmd = np.zeros((2,), dtype=np.float32)
+        a_xy_cmd = np.zeros((2,), dtype=np.float32)
+        xy_damping_active = False
         descent_gate_active = True
         descent_gate_reason = ""
         controller_state = ""
@@ -472,41 +614,32 @@ class FrankaPegInHoleController:
             stage = "approach"
             controller_state = "XY_APPROACH"
             descent_gate_reason = "radial_err_exceeds_coarse_threshold"
-            dx_ee = np.array(
-                [
-                    np.clip((hx - float(tip_arr[0])) * 0.6, -0.005, 0.005),
-                    np.clip((hy - float(tip_arr[1])) * 0.6, -0.005, 0.005),
-                    0.0,
-                ],
-                dtype=np.float32,
+            dx_xy, v_xy_cmd, a_xy_cmd = self._compute_damped_xy_command(
+                pos_err_xy, vel_xy, dt_s=dt_s, scale_ratio=scale_ratio
             )
+            xy_damping_active = True
+            dx_ee = np.array([dx_xy[0], dx_xy[1], 0.0], dtype=np.float32)
         elif float(tip_arr[2]) > hover_z + self.hover_band_m:
             stage = "alignment"
             controller_state = "SAFE_HOVER"
             descent_gate_reason = "descending_to_safe_hover_plane_only"
             dz_hover = -min(0.004 * scale_ratio, max(0.0, float(tip_arr[2]) - hover_z))
-            dx_ee = np.array(
-                [
-                    np.clip((hx - float(tip_arr[0])) * 0.8, -0.004, 0.004),
-                    np.clip((hy - float(tip_arr[1])) * 0.8, -0.004, 0.004),
-                    dz_hover,
-                ],
-                dtype=np.float32,
+            dx_xy, v_xy_cmd, a_xy_cmd = self._compute_damped_xy_command(
+                pos_err_xy, vel_xy, dt_s=dt_s, scale_ratio=scale_ratio
             )
+            xy_damping_active = True
+            dx_ee = np.array([dx_xy[0], dx_xy[1], dz_hover], dtype=np.float32)
         else:
             stage = "alignment"
             controller_state = "FINE_ALIGNMENT"
             descent_gate_reason = (
                 "contact_sensor_invalid" if not sensor_valid else "holding_hover_for_fine_alignment"
             )
-            dx_ee = np.array(
-                [
-                    np.clip((hx - float(tip_arr[0])) * 1.0, -0.003, 0.003),
-                    np.clip((hy - float(tip_arr[1])) * 1.0, -0.003, 0.003),
-                    0.0,
-                ],
-                dtype=np.float32,
+            dx_xy, v_xy_cmd, a_xy_cmd = self._compute_damped_xy_command(
+                pos_err_xy, vel_xy, dt_s=dt_s, scale_ratio=scale_ratio
             )
+            xy_damping_active = True
+            dx_ee = np.array([dx_xy[0], dx_xy[1], 0.0], dtype=np.float32)
 
         if jacobian is None:
             _, J = compute_franka_7dof_fk_and_jacobian(q_curr_arr)
@@ -552,9 +685,11 @@ class FrankaPegInHoleController:
         # Integrate reference posture with bounded lag against measured q_curr
         if self._q_ref is None:
             self._q_ref = q_curr_arr.copy()
+            q_ref_lag_max = 0.0
         else:
             lag = self._q_ref - q_curr_arr
-            self._q_ref = q_curr_arr + np.clip(lag, -0.10, 0.10)
+            q_ref_lag_max = float(np.max(np.abs(lag)))
+            self._q_ref = q_curr_arr + np.clip(lag, -self.q_ref_lag_limit_rad, self.q_ref_lag_limit_rad)
         q_unclipped = self._q_ref + dq_cmd * float(dt_s)
 
         # 3. Joint position limit enforcement
@@ -583,6 +718,14 @@ class FrankaPegInHoleController:
             controller_state=controller_state,
             commanded_cartesian_delta_m=(round(float(dx_ee[0]), 6), round(float(dx_ee[1]), 6), round(float(dx_ee[2]), 6)),
             insertion_allowed=insertion_allowed,
+            peg_tip_velocity_m_s=(round(float(vel_raw[0]), 6), round(float(vel_raw[1]), 6), round(float(vel_raw[2]), 6)),
+            xy_position_error_m=(round(float(pos_err_xy[0]), 6), round(float(pos_err_xy[1]), 6)),
+            xy_velocity_command_m_s=(round(float(v_xy_cmd[0]), 6), round(float(v_xy_cmd[1]), 6)),
+            xy_acceleration_command_m_s2=(round(float(a_xy_cmd[0]), 6), round(float(a_xy_cmd[1]), 6)),
+            xy_speed_limit_m_s=self.xy_speed_limit_m_s,
+            xy_acceleration_limit_m_s2=self.xy_acceleration_limit_m_s2,
+            q_ref_lag_max_rad=round(q_ref_lag_max, 6),
+            xy_damping_active=xy_damping_active,
         )
         self.last_step_result = res
         return res
@@ -599,6 +742,7 @@ class FrankaPegInHoleController:
         dt_s: float = 0.01,
         jacobian: Optional[np.ndarray] = None,
         peg_tip_pos_m: Optional[np.ndarray] = None,
+        peg_tip_velocity_m_s: Optional[np.ndarray] = None,
         obj_pos_m: Optional[np.ndarray] = None,
         contact_sensor_valid: bool = True,
     ) -> Tuple[np.ndarray, str, int]:
@@ -608,6 +752,7 @@ class FrankaPegInHoleController:
             num_steps=num_steps,
             q_curr=q_curr,
             peg_tip_pos_m=peg_tip_pos_m,
+            peg_tip_velocity_m_s=peg_tip_velocity_m_s,
             obj_pos_m=obj_pos_m,
             hole_center_xyz=hole_center_xyz,
             contact_force_n=contact_force_n,

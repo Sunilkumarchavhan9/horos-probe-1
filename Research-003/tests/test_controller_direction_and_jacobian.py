@@ -52,6 +52,7 @@ def test_positive_and_negative_x_target_displacement_preserve_cartesian_directio
         num_steps=200,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=p_home,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32),
         hole_center_xyz=(0.50, 0.0, 0.035),
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
@@ -69,6 +70,7 @@ def test_positive_and_negative_x_target_displacement_preserve_cartesian_directio
         num_steps=200,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=p_home,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32),
         hole_center_xyz=(0.20, 0.0, 0.035),
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
@@ -102,19 +104,23 @@ def test_deterministic_kinematic_rollout_converges_toward_hole_xy() -> None:
     p_init, _ = compute_franka_7dof_fk_and_jacobian(q)
     err_init = float(np.hypot(p_init[0] - hole_xyz[0], p_init[1] - hole_xyz[1]))
 
+    p_prev = p_init.copy()
     for step_idx in range(150):
         p_curr, _ = compute_franka_7dof_fk_and_jacobian(q)
+        v_curr = ((p_curr - p_prev) / 0.01).astype(np.float32)
         res = ctrl.compute_safe_action(
             step_idx=step_idx,
             num_steps=150,
             q_curr=q,
             peg_tip_pos_m=p_curr,
+            peg_tip_velocity_m_s=v_curr,
             hole_center_xyz=hole_xyz,
             contact_force_n=np.zeros(3, dtype=np.float32),
             action_scale=0.015,
             dt_s=0.01,
         )
         assert not res.rejected
+        p_prev = p_curr
         q = res.q_target.copy()
 
     p_final, _ = compute_franka_7dof_fk_and_jacobian(q)

@@ -9,7 +9,11 @@ from typing import Any, Dict, List
 
 import numpy as np
 import pytest
-import torch
+
+try:
+    import torch
+except ImportError:  # pragma: no cover
+    torch = None  # type: ignore[assignment]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "Research-003" / "src"
@@ -110,6 +114,7 @@ def test_exp001_config_file_validates() -> None:
     assert t_cfg.epochs == 25
 
 
+@pytest.mark.skipif(torch is None, reason="PyTorch not installed in lightweight CPU CI.")
 def test_end_to_end_training_and_baseline_evaluation_cli(tmp_path: Path) -> None:
     dataset_dir = tmp_path / "episodes"
     train_out = tmp_path / "train_out"
@@ -194,6 +199,7 @@ def test_end_to_end_training_and_baseline_evaluation_cli(tmp_path: Path) -> None
     assert full_m["risk_prediction"]["f1"] == pytest.approx(1.0)
 
 
+@pytest.mark.skipif(torch is None, reason="PyTorch not installed in lightweight CPU CI.")
 def test_online_context_adapter_preserves_weights_and_bounds_context(tmp_path: Path) -> None:
     dataset_dir = tmp_path / "episodes"
     train_out = tmp_path / "train_out"
@@ -263,9 +269,10 @@ def test_dataset_acceptance_gate_manifest_and_frozen_manifest_hash(tmp_path: Pat
         **json.loads((REPO_ROOT / "Research-003" / "configs" / "probe1_exp001_baseline.json").read_text(encoding="utf-8"))["model"]
     )
     assert exp_manifest["frozen_baseline"]["model_config_sha256"] == baseline_cfg.config_sha256()
-    assert exp_manifest["frozen_baseline"]["parameter_count"] == sum(
-        p.numel() for p in Probe1PyTorchWorldModel(baseline_cfg).parameters()
-    )
+    if torch is not None:
+        assert exp_manifest["frozen_baseline"]["parameter_count"] == sum(
+            p.numel() for p in Probe1PyTorchWorldModel(baseline_cfg).parameters()
+        )
 
     # 2. Verify validate_dataset_directory with require_manifest=True
     ep_dir = tmp_path / "episodes"

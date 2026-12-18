@@ -93,10 +93,20 @@ def _rot_z(a: float) -> np.ndarray:
     return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
 
 
-def compute_franka_7dof_fk_and_jacobian(q: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    """Compute approximate 7-DoF Franka Panda EE position (3,) and positional Jacobian (3, 7)."""
+DEFAULT_PEG_TIP_OFFSET_LOCAL_M: Tuple[float, float, float] = (0.0, 0.0, 0.1634)
+
+
+def _skew(v: np.ndarray) -> np.ndarray:
+    vx, vy, vz = float(v[0]), float(v[1]), float(v[2])
+    return np.array(
+        [[0.0, -vz, vy], [vz, 0.0, -vx], [-vy, vx, 0.0]],
+        dtype=np.float64,
+    )
+
+
+def _franka_7dof_kinematics(q: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute link8 pose (4,4), link8 linear J (3,7), and link8 angular J (3,7)."""
     q_arr = np.asarray(q, dtype=np.float64).reshape(7)
-    # Standard Franka Panda modified-DH parameters: (a, d, alpha)
     dh = (
         (0.0, 0.333, 0.0),
         (0.0, 0.0, -math.pi / 2.0),
@@ -106,26 +116,55 @@ def compute_franka_7dof_fk_and_jacobian(q: np.ndarray) -> Tuple[np.ndarray, np.n
         (0.0, 0.0, math.pi / 2.0),
         (0.088, 0.107, math.pi / 2.0),
     )
+    T = np.eye(4, dtype=np.float64)
+    joint_origins: List[np.ndarray] = []
+    joint_axes: List[np.ndarray] = []
+    for i, (a, d, alpha) in enumerate(dh):
+        R_x = _rot_x(alpha)
+        R_z = _rot_z(float(q_arr[i]))
+        T_pre = np.eye(4, dtype=np.float64)
+        T_pre[:3, :3] = R_x
+        T_pre[:3, 3] = np.array([a, 0.0, 0.0], dtype=np.float64) + R_x @ np.array([0.0, 0.0, d], dtype=np.float64)
+        T_joint = T @ T_pre
+        joint_origins.append(T_joint[:3, 3].copy())
+        joint_axes.append(T_joint[:3, 2].copy())
+        T_rot = np.eye(4, dtype=np.float64)
+        T_rot[:3, :3] = R_z
+        T = T_joint @ T_rot
 
-    def _fk(qv: np.ndarray) -> np.ndarray:
-        T = np.eye(4, dtype=np.float64)
-        for i, (a, d, alpha) in enumerate(dh):
-            R_x = _rot_x(alpha)
-            R_z = _rot_z(float(qv[i]))
-            T_i = np.eye(4, dtype=np.float64)
-            T_i[:3, :3] = R_x @ R_z
-            T_i[:3, 3] = np.array([a, 0.0, 0.0], dtype=np.float64) + R_x @ np.array([0.0, 0.0, d], dtype=np.float64)
-            T = T @ T_i
-        return T[:3, 3]
-
-    p0 = _fk(q_arr)
-    J = np.zeros((3, 7), dtype=np.float64)
-    eps = 1e-6
+    p_link8 = T[:3, 3].copy()
+    J_v = np.zeros((3, 7), dtype=np.float64)
+    J_w = np.zeros((3, 7), dtype=np.float64)
     for j in range(7):
-        qp = q_arr.copy()
-        qp[j] += eps
-        J[:, j] = (_fk(qp) - p0) / eps
-    return p0.astype(np.float32), J.astype(np.float32)
+        J_v[:, j] = np.cross(joint_axes[j], p_link8 - joint_origins[j])
+        J_w[:, j] = joint_axes[j]
+    return T, p_link8, J_v, J_w
+
+
+def compute_franka_7dof_fk_and_jacobian(q: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute 7-DoF Franka Panda link8/hand position (3,) and positional Jacobian (3, 7)."""
+    _, p_link8, J_v, _ = _franka_7dof_kinematics(q)
+    return p_link8.astype(np.float32), J_v.astype(np.float32)
+
+
+def compute_franka_7dof_peg_tip_fk_and_jacobian(
+    q: np.ndarray,
+    *,
+    tip_offset_local_m: Tuple[float, float, float] = DEFAULT_PEG_TIP_OFFSET_LOCAL_M,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute 7-DoF Franka Panda peg-tip position (3,) and analytical peg-tip Jacobian (3, 7).
+
+    Uses rigid-body spatial transformation:
+        r_world = R_link8 @ tip_offset_local_m
+        p_tip = p_link8 + r_world
+        J_tip_v = J_link8_v - skew(r_world) @ J_link8_w
+    """
+    T_link8, _, J_link8_v, J_link8_w = _franka_7dof_kinematics(q)
+    r_local = np.asarray(tip_offset_local_m, dtype=np.float64).reshape(3)
+    r_world = T_link8[:3, :3] @ r_local
+    p_tip = T_link8[:3, 3] + r_world
+    J_tip = J_link8_v - _skew(r_world) @ J_link8_w
+    return p_tip.astype(np.float32), J_tip.astype(np.float32)
 
 
 def compute_dls_ik_step(
@@ -278,6 +317,7 @@ class FrankaPegInHoleController:
         xy_step_limit_m: float = 0.0025,
         velocity_ema_alpha: float = 0.6,
         q_ref_lag_limit_rad: float = 0.03,
+        tip_offset_local_m: Tuple[float, float, float] = DEFAULT_PEG_TIP_OFFSET_LOCAL_M,
     ) -> None:
         self.contact_force_threshold_n = contact_force_threshold_n
         self.damping = damping
@@ -295,6 +335,7 @@ class FrankaPegInHoleController:
         self.xy_step_limit_m = float(xy_step_limit_m)
         self.velocity_ema_alpha = float(velocity_ema_alpha)
         self.q_ref_lag_limit_rad = float(q_ref_lag_limit_rad)
+        self.tip_offset_local_m = tuple(float(v) for v in tip_offset_local_m)  # type: ignore[assignment]
         self.available_radial_clearance_m = max(0.0, self.hole_radius_m - self.peg_radius_m)
         self.fine_alignment_threshold_m = (
             self.available_radial_clearance_m * self.fine_alignment_clearance_fraction
@@ -642,7 +683,9 @@ class FrankaPegInHoleController:
             dx_ee = np.array([dx_xy[0], dx_xy[1], 0.0], dtype=np.float32)
 
         if jacobian is None:
-            _, J = compute_franka_7dof_fk_and_jacobian(q_curr_arr)
+            _, J = compute_franka_7dof_peg_tip_fk_and_jacobian(
+                q_curr_arr, tip_offset_local_m=self.tip_offset_local_m
+            )
         else:
             J = np.asarray(jacobian, dtype=np.float32)
 

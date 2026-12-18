@@ -959,6 +959,11 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
         controller = FrankaPegInHoleController(
             peg_radius_m=scene_spec.peg.radius_m,
             hole_radius_m=scene_spec.hole.hole_radius_m,
+            tip_offset_local_m=(
+                float(scene_spec.peg_attachment.offset_pos_m[0]),
+                float(scene_spec.peg_attachment.offset_pos_m[1]),
+                float(scene_spec.peg_attachment.offset_pos_m[2]) + 0.5 * float(scene_spec.peg.length_m),
+            ),
         )
         _run_op("controller_reset", lambda: controller.reset(ep_spec.random_seed))
         hole_xyz = (NOMINAL_HOLE_CENTER_XY[0], NOMINAL_HOLE_CENTER_XY[1], scene_spec.hole.hole_depth_m)

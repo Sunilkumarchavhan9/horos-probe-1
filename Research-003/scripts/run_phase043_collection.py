@@ -39,9 +39,11 @@ from probe1_3d.modal_sim_infra import (  # noqa: E402
 )
 from probe1_3d.phase03g_qualification import write_detached_sha256_manifest  # noqa: E402
 from probe1_3d.trajectory_collector import (  # noqa: E402
+    DEFAULT_EPISODE_STEPS,
     EpisodeCollectionSpec,
     build_physical_variation_matrix,
     collect_franka_peginhole_trajectories,
+    validate_episode_steps,
 )
 
 
@@ -196,6 +198,9 @@ def run_isolated_pilot_orchestration(
     worker_summaries: List[Dict[str, Any]] = []
     seen_completed_ids: set[str] = set()
 
+    resolved_episode_steps = validate_episode_steps(
+        int(getattr(args, "episode_steps", specs[0].num_steps if specs else DEFAULT_EPISODE_STEPS))
+    )
     for idx, (scene_hash, group_specs) in enumerate(groups):
         short_hash = scene_hash[:12]
         worker_dir = workers_root / f"{idx:02d}_{short_hash}"
@@ -225,6 +230,8 @@ def run_isolated_pilot_orchestration(
             f"{args.job_id}-w{idx:02d}",
             "--mode",
             args.mode,
+            "--episode-steps",
+            str(resolved_episode_steps),
             "--output-dir",
             str(worker_dir),
             "--worker-scene-hash",
@@ -406,6 +413,7 @@ def run_isolated_pilot_orchestration(
         "schema_version": EXP01_SCHEMA_VERSION,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "orchestration_mode": "isolated_subprocess_per_scene_hash",
+        "episode_steps": resolved_episode_steps,
         "planned_episodes": len(specs),
         "num_episodes": len(completed_episodes),
         "num_incomplete_episodes": len(incomplete_episodes),
@@ -465,10 +473,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--eula-source", default="cli_explicit_flag")
     parser.add_argument("--worker-scene-hash", default="")
     parser.add_argument("--child-timeout-seconds", type=float, default=90.0)
+    parser.add_argument(
+        "--episode-steps",
+        type=int,
+        default=DEFAULT_EPISODE_STEPS,
+        help=f"Control steps per episode at 100 Hz (default {DEFAULT_EPISODE_STEPS}).",
+    )
     args = parser.parse_args(argv)
+    args.episode_steps = validate_episode_steps(args.episode_steps)
 
     matrix_mode = "pilot" if args.mode == "smoke" else args.mode
-    specs = build_physical_variation_matrix(mode=matrix_mode)
+    specs = build_physical_variation_matrix(mode=matrix_mode, episode_steps=args.episode_steps)
     if args.mode == "smoke":
         specs = specs[:1]
     if args.worker_scene_hash:
@@ -504,6 +519,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 {
                     "status": "DRY_RUN",
                     "mode": args.mode,
+                    "episode_steps": args.episode_steps,
                     "num_specs": len(specs),
                     "output_dir": str(args.output_dir),
                     "note": "Pass --execute and all 5 approval flags to run live Isaac Sim collection.",

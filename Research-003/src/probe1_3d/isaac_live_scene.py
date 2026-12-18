@@ -196,6 +196,53 @@ def compute_peg_pose_relative_to_hand(
     return rel_pos.astype(np.float32), rel_quat.astype(np.float32)
 
 
+def compute_peg_tip_pos_w(
+    peg_pos_w: np.ndarray,
+    peg_quat_wxyz: np.ndarray,
+    peg_length_m: float = 0.060,
+) -> np.ndarray:
+    """Compute world-frame peg tip position (half peg_length_m along peg local +Z)."""
+    r_peg = _quat_wxyz_to_rotmat(peg_quat_wxyz)
+    tip = np.asarray(peg_pos_w, dtype=np.float64).reshape(3) + r_peg @ np.array(
+        [0.0, 0.0, 0.5 * float(peg_length_m)], dtype=np.float64
+    )
+    return tip.astype(np.float32)
+
+
+def compute_peg_geometry_metrics(
+    *,
+    ee_pos_w: np.ndarray,
+    peg_pos_w: np.ndarray,
+    peg_quat_wxyz: np.ndarray,
+    hole_mouth_xyz: Tuple[float, float, float],
+    hole_depth_m: float,
+    peg_length_m: float = 0.060,
+    contact_force_n: Optional[np.ndarray] = None,
+) -> Dict[str, Any]:
+    """Compute explicit EE, peg-center, peg-tip, hole-mouth, and insertion-depth geometry."""
+    ee = np.asarray(ee_pos_w, dtype=np.float32).reshape(3)
+    peg_c = np.asarray(peg_pos_w, dtype=np.float32).reshape(3)
+    peg_tip = compute_peg_tip_pos_w(peg_c, peg_quat_wxyz, peg_length_m=peg_length_m)
+    hx, hy, hz = [float(v) for v in hole_mouth_xyz]
+    radial_err = float(math.hypot(float(peg_tip[0]) - hx, float(peg_tip[1]) - hy))
+    insertion_depth_m = float(hz - float(peg_tip[2]))
+    force_norm = (
+        float(np.linalg.norm(np.asarray(contact_force_n, dtype=np.float32)))
+        if contact_force_n is not None
+        else 0.0
+    )
+    return {
+        "ee_pos_m": [round(float(v), 6) for v in ee],
+        "peg_center_pos_m": [round(float(v), 6) for v in peg_c],
+        "peg_tip_pos_m": [round(float(v), 6) for v in peg_tip],
+        "hole_mouth_pos_m": [round(hx, 6), round(hy, 6), round(hz, 6)],
+        "hole_depth_m": round(float(hole_depth_m), 6),
+        "insertion_depth_m": round(insertion_depth_m, 6),
+        "radial_alignment_error_m": round(radial_err, 6),
+        "peg_wall_contact_force_n": round(force_norm, 6),
+    }
+
+
 def verify_peg_hand_attachment(
     hand_pos_w: np.ndarray,
     hand_quat_wxyz: np.ndarray,

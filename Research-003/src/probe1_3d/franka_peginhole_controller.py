@@ -63,6 +63,16 @@ class ControllerStepResult:
     rejected: bool
     rejection_reason: Optional[str]
     min_singular_value: float
+    peg_tip_pos_m: Optional[Tuple[float, float, float]] = None
+    radial_alignment_error_m: Optional[float] = None
+    coarse_alignment_threshold_m: float = 0.004
+    fine_alignment_threshold_m: float = 0.0002925
+    available_radial_clearance_m: float = 0.00045
+    descent_gate_active: bool = True
+    descent_gate_reason: str = ""
+    controller_state: str = ""
+    commanded_cartesian_delta_m: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    insertion_allowed: bool = False
 
 
 def _rot_x(a: float) -> np.ndarray:
@@ -247,10 +257,26 @@ class FrankaPegInHoleController:
         contact_force_threshold_n: float = 0.5,
         damping: float = 0.05,
         min_sv_threshold: float = 1e-4,
+        coarse_alignment_threshold_m: float = 0.004,
+        hover_clearance_m: float = 0.008,
+        hover_band_m: float = 0.002,
+        peg_radius_m: float = 0.010,
+        hole_radius_m: float = 0.01045,
+        fine_alignment_clearance_fraction: float = 0.65,
     ) -> None:
         self.contact_force_threshold_n = contact_force_threshold_n
         self.damping = damping
         self.min_sv_threshold = min_sv_threshold
+        self.coarse_alignment_threshold_m = float(coarse_alignment_threshold_m)
+        self.hover_clearance_m = float(hover_clearance_m)
+        self.hover_band_m = float(hover_band_m)
+        self.peg_radius_m = float(peg_radius_m)
+        self.hole_radius_m = float(hole_radius_m)
+        self.fine_alignment_clearance_fraction = float(fine_alignment_clearance_fraction)
+        self.available_radial_clearance_m = max(0.0, self.hole_radius_m - self.peg_radius_m)
+        self.fine_alignment_threshold_m = (
+            self.available_radial_clearance_m * self.fine_alignment_clearance_fraction
+        )
         self._rng = np.random.default_rng(0)
         self._recovery_steps_remaining = 0
         self._prev_dq = np.zeros((7,), dtype=np.float32)
@@ -270,23 +296,66 @@ class FrankaPegInHoleController:
         step_idx: int,
         num_steps: int,
         q_curr: np.ndarray,
-        obj_pos_m: np.ndarray,
         hole_center_xyz: Tuple[float, float, float],
         contact_force_n: Optional[np.ndarray],
         action_scale: float,
         dt_s: float = 0.01,
         jacobian: Optional[np.ndarray] = None,
+        peg_tip_pos_m: Optional[np.ndarray] = None,
+        obj_pos_m: Optional[np.ndarray] = None,  # deprecated legacy arg; never used as peg-tip fallback
+        contact_sensor_valid: bool = True,
+        peg_radius_m: Optional[float] = None,
+        hole_radius_m: Optional[float] = None,
     ) -> ControllerStepResult:
-        """Compute bounded 7-DoF joint target via DLS IK, enforcing pos/vel/acc limits."""
+        """Compute bounded 7-DoF joint target via geometry-gated DLS IK, enforcing pos/vel/acc limits.
+
+        Requires explicit `peg_tip_pos_m` (never silently falls back to peg-center `obj_pos_m`).
+        """
+        _ = obj_pos_m  # explicitly unused; retained only to avoid silent TypeError before fail-closed check
         q_curr_arr = np.asarray(q_curr, dtype=np.float32).reshape(7)
-        obj_arr = np.asarray(obj_pos_m, dtype=np.float32).reshape(3)
+        eff_peg_r = self.peg_radius_m if peg_radius_m is None else float(peg_radius_m)
+        eff_hole_r = self.hole_radius_m if hole_radius_m is None else float(hole_radius_m)
+        avail_clearance = max(0.0, eff_hole_r - eff_peg_r)
+        fine_thresh = avail_clearance * self.fine_alignment_clearance_fraction
+        coarse_thresh = self.coarse_alignment_threshold_m
+
+        if peg_tip_pos_m is None:
+            res = ControllerStepResult(
+                q_target=np.clip(
+                    np.nan_to_num(q_curr_arr, nan=0.0),
+                    FRANKA_JOINT_LOWER_RAD,
+                    FRANKA_JOINT_UPPER_RAD,
+                ).astype(np.float32),
+                task_stage="terminal",
+                operational_mode=4,
+                clipped=False,
+                clip_reasons=(),
+                rejected=True,
+                rejection_reason="missing_peg_tip_geometry",
+                min_singular_value=0.0,
+                peg_tip_pos_m=None,
+                radial_alignment_error_m=None,
+                coarse_alignment_threshold_m=coarse_thresh,
+                fine_alignment_threshold_m=fine_thresh,
+                available_radial_clearance_m=avail_clearance,
+                descent_gate_active=True,
+                descent_gate_reason="missing_peg_tip_geometry",
+                controller_state="FAIL_CLOSED",
+                commanded_cartesian_delta_m=(0.0, 0.0, 0.0),
+                insertion_allowed=False,
+            )
+            self.last_step_result = res
+            return res
+
+        tip_arr = np.asarray(peg_tip_pos_m, dtype=np.float32).reshape(3)
         if (
             not bool(np.isfinite(q_curr_arr).all())
-            or not bool(np.isfinite(obj_arr).all())
+            or not bool(np.isfinite(tip_arr).all())
             or not math.isfinite(action_scale)
             or action_scale < 0.0
             or not math.isfinite(dt_s)
             or dt_s <= 0.0
+            or avail_clearance <= 0.0
         ):
             res = ControllerStepResult(
                 q_target=np.clip(
@@ -299,74 +368,142 @@ class FrankaPegInHoleController:
                 clipped=False,
                 clip_reasons=(),
                 rejected=True,
-                rejection_reason="non_finite_state_or_invalid_dt_scale",
+                rejection_reason="non_finite_state_or_invalid_geometry",
                 min_singular_value=0.0,
+                peg_tip_pos_m=(float(tip_arr[0]), float(tip_arr[1]), float(tip_arr[2]))
+                if bool(np.isfinite(tip_arr).all())
+                else None,
+                radial_alignment_error_m=None,
+                coarse_alignment_threshold_m=coarse_thresh,
+                fine_alignment_threshold_m=fine_thresh,
+                available_radial_clearance_m=avail_clearance,
+                descent_gate_active=True,
+                descent_gate_reason="non_finite_state_or_invalid_geometry",
+                controller_state="FAIL_CLOSED",
+                commanded_cartesian_delta_m=(0.0, 0.0, 0.0),
+                insertion_allowed=False,
             )
             self.last_step_result = res
             return res
 
         hx, hy, hz = hole_center_xyz
-        radial_err = float(math.hypot(float(obj_arr[0]) - hx, float(obj_arr[1]) - hy))
-        force_norm = (
-            float(np.linalg.norm(np.asarray(contact_force_n, dtype=np.float32)))
-            if contact_force_n is not None
-            else 0.0
-        )
-        in_contact = force_norm >= self.contact_force_threshold_n
+        radial_err = float(math.hypot(float(tip_arr[0]) - hx, float(tip_arr[1]) - hy))
+        sensor_valid = False
+        force_norm = 0.0
+        if contact_sensor_valid and contact_force_n is not None:
+            cf_arr = np.asarray(contact_force_n, dtype=np.float32)
+            if cf_arr.ndim == 1 and cf_arr.shape[0] == 3 and bool(np.isfinite(cf_arr).all()):
+                sensor_valid = True
+                force_norm = float(np.linalg.norm(cf_arr))
+        in_contact = sensor_valid and (force_norm >= self.contact_force_threshold_n)
+        hover_z = float(hz) + self.hover_clearance_m
+        below_hole_mouth = float(tip_arr[2]) < float(hz) - 0.001
+        at_or_below_hover = float(tip_arr[2]) <= hover_z + self.hover_band_m
+        coarse_aligned = radial_err <= coarse_thresh
+        fine_aligned = radial_err <= fine_thresh
+        scale_ratio = action_scale / 0.015 if action_scale > 0 else 1.0
 
-        frac = float(step_idx) / float(max(1, num_steps - 1))
+        dx_ee = np.zeros((3,), dtype=np.float32)
+        descent_gate_active = True
+        descent_gate_reason = ""
+        controller_state = ""
+        insertion_allowed = False
+
         if step_idx >= num_steps - 1:
             stage = "terminal"
+            controller_state = "TERMINAL"
+            descent_gate_reason = "episode_terminal_step"
         elif self._recovery_steps_remaining > 0 or (in_contact and force_norm > 25.0):
             stage = "recovery"
+            controller_state = "RECOVERY"
+            descent_gate_reason = "excessive_contact_force_recovery"
             if self._recovery_steps_remaining == 0:
                 self._recovery_steps_remaining = 3
             else:
                 self._recovery_steps_remaining -= 1
-        elif in_contact and radial_err <= 0.0025:
-            stage = "insertion"
-        elif in_contact:
+            dx_ee = np.array(
+                [
+                    float(self._rng.uniform(-0.002, 0.002)),
+                    float(self._rng.uniform(-0.002, 0.002)),
+                    0.006,
+                ],
+                dtype=np.float32,
+            )
+        elif below_hole_mouth and not fine_aligned:
+            stage = "alignment"
+            controller_state = "RETRACT_MISALIGNED"
+            descent_gate_reason = "peg_below_hole_entrance_and_misaligned"
+            dx_ee = np.array(
+                [
+                    np.clip((hx - float(tip_arr[0])) * 0.8, -0.004, 0.004),
+                    np.clip((hy - float(tip_arr[1])) * 0.8, -0.004, 0.004),
+                    0.005,
+                ],
+                dtype=np.float32,
+            )
+        elif in_contact and not fine_aligned:
             stage = "contact"
-        elif frac < 0.30:
+            controller_state = "CONTACT_MISALIGNED"
+            descent_gate_reason = "contact_outside_insertion_tolerance"
+            dz_ret = 0.0 if float(tip_arr[2]) >= float(hz) else 0.004
+            dx_ee = np.array(
+                [
+                    np.clip((hx - float(tip_arr[0])) * 0.6, -0.003, 0.003),
+                    np.clip((hy - float(tip_arr[1])) * 0.6, -0.003, 0.003),
+                    dz_ret,
+                ],
+                dtype=np.float32,
+            )
+        elif fine_aligned and sensor_valid and at_or_below_hover:
+            stage = "insertion"
+            controller_state = "INSERTION"
+            descent_gate_active = False
+            descent_gate_reason = "fine_aligned_at_hover_and_sensor_valid"
+            insertion_allowed = True
+            dx_ee = np.array(
+                [
+                    np.clip((hx - float(tip_arr[0])) * 0.8, -0.002, 0.002),
+                    np.clip((hy - float(tip_arr[1])) * 0.8, -0.002, 0.002),
+                    -0.003 * scale_ratio,
+                ],
+                dtype=np.float32,
+            )
+        elif not coarse_aligned:
             stage = "approach"
+            controller_state = "XY_APPROACH"
+            descent_gate_reason = "radial_err_exceeds_coarse_threshold"
+            dx_ee = np.array(
+                [
+                    np.clip((hx - float(tip_arr[0])) * 0.6, -0.005, 0.005),
+                    np.clip((hy - float(tip_arr[1])) * 0.6, -0.005, 0.005),
+                    0.0,
+                ],
+                dtype=np.float32,
+            )
+        elif float(tip_arr[2]) > hover_z + self.hover_band_m:
+            stage = "alignment"
+            controller_state = "SAFE_HOVER"
+            descent_gate_reason = "descending_to_safe_hover_plane_only"
+            dz_hover = -min(0.004 * scale_ratio, max(0.0, float(tip_arr[2]) - hover_z))
+            dx_ee = np.array(
+                [
+                    np.clip((hx - float(tip_arr[0])) * 0.8, -0.004, 0.004),
+                    np.clip((hy - float(tip_arr[1])) * 0.8, -0.004, 0.004),
+                    dz_hover,
+                ],
+                dtype=np.float32,
+            )
         else:
             stage = "alignment"
-
-        # Desired Cartesian EE/peg delta dx_ee (m)
-        dx_ee = np.zeros((3,), dtype=np.float32)
-        if stage == "approach":
-            dx_ee = np.array(
-                [
-                    np.clip((hx - float(obj_arr[0])) * 0.4, -0.004, 0.004),
-                    np.clip((hy - float(obj_arr[1])) * 0.4, -0.004, 0.004),
-                    -0.005 * (action_scale / 0.015 if action_scale > 0 else 1.0),
-                ],
-                dtype=np.float32,
+            controller_state = "FINE_ALIGNMENT"
+            descent_gate_reason = (
+                "contact_sensor_invalid" if not sensor_valid else "holding_hover_for_fine_alignment"
             )
-        elif stage == "alignment":
             dx_ee = np.array(
                 [
-                    np.clip((hx - float(obj_arr[0])) * 0.8, -0.005, 0.005),
-                    np.clip((hy - float(obj_arr[1])) * 0.8, -0.005, 0.005),
-                    -0.003 * (action_scale / 0.015 if action_scale > 0 else 1.0),
-                ],
-                dtype=np.float32,
-            )
-        elif stage in ("contact", "insertion"):
-            dx_ee = np.array(
-                [
-                    np.clip((hx - float(obj_arr[0])) * 0.5, -0.002, 0.002),
-                    np.clip((hy - float(obj_arr[1])) * 0.5, -0.002, 0.002),
-                    -0.004 * (action_scale / 0.015 if action_scale > 0 else 1.0),
-                ],
-                dtype=np.float32,
-            )
-        elif stage == "recovery":
-            dx_ee = np.array(
-                [
-                    float(self._rng.uniform(-0.003, 0.003)),
-                    float(self._rng.uniform(-0.003, 0.003)),
-                    0.006,
+                    np.clip((hx - float(tip_arr[0])) * 1.0, -0.003, 0.003),
+                    np.clip((hy - float(tip_arr[1])) * 1.0, -0.003, 0.003),
+                    0.0,
                 ],
                 dtype=np.float32,
             )
@@ -436,6 +573,16 @@ class FrankaPegInHoleController:
             rejected=False,
             rejection_reason=None,
             min_singular_value=min_sv,
+            peg_tip_pos_m=(round(float(tip_arr[0]), 6), round(float(tip_arr[1]), 6), round(float(tip_arr[2]), 6)),
+            radial_alignment_error_m=round(radial_err, 6),
+            coarse_alignment_threshold_m=coarse_thresh,
+            fine_alignment_threshold_m=fine_thresh,
+            available_radial_clearance_m=avail_clearance,
+            descent_gate_active=descent_gate_active,
+            descent_gate_reason=descent_gate_reason,
+            controller_state=controller_state,
+            commanded_cartesian_delta_m=(round(float(dx_ee[0]), 6), round(float(dx_ee[1]), 6), round(float(dx_ee[2]), 6)),
+            insertion_allowed=insertion_allowed,
         )
         self.last_step_result = res
         return res
@@ -446,24 +593,28 @@ class FrankaPegInHoleController:
         step_idx: int,
         num_steps: int,
         q_curr: np.ndarray,
-        obj_pos_m: np.ndarray,
         hole_center_xyz: Tuple[float, float, float],
         contact_force_n: Optional[np.ndarray],
         action_scale: float,
         dt_s: float = 0.01,
         jacobian: Optional[np.ndarray] = None,
+        peg_tip_pos_m: Optional[np.ndarray] = None,
+        obj_pos_m: Optional[np.ndarray] = None,
+        contact_sensor_valid: bool = True,
     ) -> Tuple[np.ndarray, str, int]:
         """Compute next 7-DoF joint-position target; raises ValueError if rejected."""
         res = self.compute_safe_action(
             step_idx=step_idx,
             num_steps=num_steps,
             q_curr=q_curr,
+            peg_tip_pos_m=peg_tip_pos_m,
             obj_pos_m=obj_pos_m,
             hole_center_xyz=hole_center_xyz,
             contact_force_n=contact_force_n,
             action_scale=action_scale,
             dt_s=dt_s,
             jacobian=jacobian,
+            contact_sensor_valid=contact_sensor_valid,
         )
         if res.rejected:
             raise ValueError(f"Controller rejected unsafe/singular action: {res.rejection_reason}")
@@ -478,13 +629,21 @@ def evaluate_episode_outcome(
     clearance_m: float,
     contact_forces: Sequence[Optional[np.ndarray]],
     contact_force_threshold_n: float = 0.5,
+    peg_tip_pos_history: Optional[Sequence[np.ndarray]] = None,
 ) -> Tuple[bool, str, Optional[str], Optional[str]]:
-    """Determine genuine insertion success/failure strictly from physical observations."""
+    """Determine genuine insertion success/failure strictly from physical observations.
+
+    When `peg_tip_pos_history` is supplied, insertion depth and radial alignment are
+    measured at the actual peg tip relative to the hole mouth (`hole_center_xyz`).
+    """
     if not obj_pos_history:
         return False, "empty_trajectory", "no_observations", None
 
     hx, hy, hz = hole_center_xyz
-    final_pos = np.asarray(obj_pos_history[-1], dtype=np.float32).reshape(3)
+    if peg_tip_pos_history:
+        final_pos = np.asarray(peg_tip_pos_history[-1], dtype=np.float32).reshape(3)
+    else:
+        final_pos = np.asarray(obj_pos_history[-1], dtype=np.float32).reshape(3)
     radial_err = float(math.hypot(float(final_pos[0]) - hx, float(final_pos[1]) - hy))
     inserted_depth = hz - float(final_pos[2])
 
@@ -501,7 +660,7 @@ def evaluate_episode_outcome(
         default=0.0,
     )
 
-    inserted = radial_err <= max(clearance_m * 1.5, 0.002) and inserted_depth >= 0.4 * hole_depth_m
+    inserted = radial_err <= max(float(clearance_m), 1e-4) and inserted_depth >= 0.4 * hole_depth_m
     if inserted:
         recovery_note = "recovered_after_high_force" if max_force > 25.0 else None
         return True, "insertion_completed", None, recovery_note

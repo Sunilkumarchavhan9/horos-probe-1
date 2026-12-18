@@ -70,7 +70,7 @@ class _MockSimBackend:
                 step_idx=idx,
                 num_steps=ep_spec.num_steps,
                 q_curr=q,
-                obj_pos_m=obj_pos,
+                peg_tip_pos_m=obj_pos,
                 hole_center_xyz=hole_xyz,
                 contact_force_n=contact,
                 action_scale=ep_spec.action_scale_m_rad,

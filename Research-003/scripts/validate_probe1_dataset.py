@@ -19,6 +19,7 @@ from probe1_3d.probe1_data_adapter import (  # noqa: E402
     load_hdf5_episode_for_probe1,
     split_episodes_by_config,
 )
+from probe1_3d.scientific_qualification import evaluate_scientific_dataset_qualification  # noqa: E402
 
 
 def validate_dataset_directory(
@@ -141,6 +142,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--require-full-60-configs", action="store_true")
     parser.add_argument("--manifest-path", type=Path, default=None)
     parser.add_argument("--require-manifest", action="store_true")
+    parser.add_argument("--scientific-report", action="store_true")
+    parser.add_argument("--require-scientific-qualification", action="store_true")
     args = parser.parse_args(argv)
 
     res = validate_dataset_directory(
@@ -152,8 +155,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         manifest_path=args.manifest_path,
         require_manifest=args.require_manifest,
     )
+    ok = bool(res["valid"])
+    if args.scientific_report or args.require_scientific_qualification:
+        sci = evaluate_scientific_dataset_qualification(
+            args.dataset_dir,
+            manifest_path=args.manifest_path,
+        )
+        res["scientific_qualification"] = sci
+        if args.require_scientific_qualification and not sci.get("scientifically_qualified"):
+            ok = False
     print(json.dumps(res, indent=2))
-    return 0 if res["valid"] else 1
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

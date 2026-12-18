@@ -316,3 +316,143 @@ def test_original_traceback_survives_supervisor_timeout(
     assert sup["exception_type"] == "RuntimeError"
     assert sup["last_error"] == "RuntimeError: missing Cylinder radius"
     assert sup["last_successful_stage"] == "simulation_reset"
+
+
+def test_per_operation_watchdog_identifies_hanging_operation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from probe1_3d.trajectory_collector import _run_tracked_op
+
+    tracker = col_runner.CollectionProgressTracker(job_id="watchdog-test", output_dir=tmp_path)
+    gate = threading.Event()
+
+    def _slow_op() -> str:
+        gate.wait(timeout=0.25)
+        return "done"
+
+    res = _run_tracked_op(
+        tracker.record,
+        "final_step_sim_step",
+        "ep_pilot_0000",
+        _slow_op,
+        watchdog_seconds=0.04,
+    )
+    assert res == "done"
+    err = capsys.readouterr().err
+    assert "[HOROS][OP_WATCHDOG]" in err
+    assert "stage=final_step_sim_step" in err
+    prog = json.loads((tmp_path / "collection_progress.json").read_text(encoding="utf-8"))
+    assert prog["last_operation_entered"] == "final_step_sim_step"
+    stages = [h["current_stage"] for h in prog["history"]]
+    assert "final_step_sim_step_start" in stages
+    assert "final_step_sim_step_watchdog_timeout" in stages
+    assert "final_step_sim_step_complete" in stages
+
+
+def test_post_loop_stage_markers_and_atomic_hdf5_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from probe1_3d.data_storage import MultimodalEpisodePayload, save_episode_hdf5
+
+    # 1. Atomic HDF5 write cleans up temp file on error and leaves no partial .h5
+    h5_target = tmp_path / "episodes" / "ep_test.h5"
+    payload = MultimodalEpisodePayload(
+        episode_id="ep_test",
+        group_id="cfg0",
+        seed=0,
+        task="peg_in_hole",
+        stratum="train",
+        asset_revision="rev",
+        simulator_version="sim",
+        camera_calibration={"cameras_enabled": False},
+        observables={"timestamps_s": np.array([0.1, 0.2], dtype=np.float64), "control_subactions": np.zeros((2, 1, 7), dtype=np.float32)},
+        privileged_targets={"obj_pos_m": np.zeros((2, 3), dtype=np.float32)},
+    )
+    import probe1_3d.data_storage as ds
+
+    def _boom_h5(*_a: Any, **_kw: Any) -> Any:
+        raise OSError("disk full during hdf5 write")
+
+    monkeypatch.setattr(ds.h5py, "File", _boom_h5)
+    with pytest.raises(OSError, match="disk full"):
+        save_episode_hdf5(h5_target, payload)
+    assert not h5_target.exists()
+    assert not list((tmp_path / "episodes").glob(".*tmp*"))
+
+    # 2. Verify post-loop stage markers in collect_franka_peginhole_trajectories
+    monkeypatch.undo()
+    specs = build_physical_variation_matrix(mode="pilot")[:1]
+    ep0 = specs[0]
+    stages: List[str] = []
+    tracker = col_runner.CollectionProgressTracker(job_id="postloop-test", output_dir=tmp_path)
+
+    def _rec(s: str, e: str | None = None, d: Dict[str, Any] | None = None) -> None:
+        stages.append(s)
+        tracker.record(s, e, d)
+
+    class _FakeBackend:
+        def run_episode(self, ep_spec: Any, _scene_spec: Any) -> Dict[str, Any]:
+            step_dt = 1.0 / float(ep_spec.control_hz)
+            steps = []
+            for i in range(ep_spec.num_steps):
+                steps.append(
+                    {
+                        "timestep": i,
+                        "timestamp_s": float((i + 1) * step_dt),
+                        "joint_positions_rad": np.zeros(7, dtype=np.float32),
+                        "joint_velocities_rad_s": np.zeros(7, dtype=np.float32),
+                        "ee_pos_m": np.array([0.5, 0.0, 0.2], dtype=np.float32),
+                        "ee_quat_wxyz": np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+                        "ee_vel_m_s": np.zeros(3, dtype=np.float32),
+                        "obj_pos_m": np.array([0.5, 0.0, 0.1], dtype=np.float32),
+                        "obj_quat_wxyz": np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+                        "obj_lin_vel_m_s": np.zeros(3, dtype=np.float32),
+                        "obj_ang_vel_rad_s": np.zeros(3, dtype=np.float32),
+                        "action_type": "joint_pos_target_rad",
+                        "action_values": np.zeros(7, dtype=np.float32),
+                        "task_stage": "approach",
+                        "operational_mode": 0,
+                        "contact_net_force_n": None,
+                        "sensor_availability": {"contact_net_force_n": "UNAVAILABLE"},
+                    }
+                )
+            return {
+                "simulation_version": "isaacsim=5.1.0;isaaclab=2.3.2",
+                "effective_config": {
+                    "object_mass_kg": ep_spec.physical_context.object_mass_kg,
+                    "static_friction": ep_spec.physical_context.static_friction,
+                    "dynamic_friction": ep_spec.physical_context.dynamic_friction,
+                    "peg_radius_m": ep_spec.physical_context.peg_radius_m,
+                    "peg_length_m": ep_spec.physical_context.peg_length_m,
+                    "hole_radius_m": ep_spec.physical_context.hole_radius_m,
+                    "initial_alignment_offset_m": ep_spec.physical_context.initial_alignment_offset_m,
+                },
+                "steps": steps,
+                "success": True,
+                "termination_reason": "inserted",
+                "failure_category": None,
+                "recovery_outcome": None,
+            }
+
+        def close(self) -> Dict[str, Any]:
+            return {"shutdown_timed_out": False, "shutdown_forced_exit": False, "shutdown_error": None}
+
+    res = collect_franka_peginhole_trajectories(
+        [ep0],
+        output_dir=tmp_path,
+        execute_live=True,
+        nvidia_eula_accepted=True,
+        sim_backend=_FakeBackend(),
+        progress_cb=_rec,
+    )
+    assert Path(res["manifest_path"]).exists()
+    for expected in (
+        "verify_effective_config_start",
+        "verify_effective_config_complete",
+        "hdf5_serialization_start",
+        "hdf5_serialization_complete",
+        "episode_validation_start",
+        "episode_validation_complete",
+        "manifest_creation_start",
+        "manifest_creation_complete",
+        "artifact_persistence",
+    ):
+        assert expected in stages

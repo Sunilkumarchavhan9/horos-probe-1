@@ -62,6 +62,7 @@ class CollectionProgressTracker:
         self.failed_at_stage: Optional[str] = None
         self.last_successful_stage: Optional[str] = None
         self.last_operation_duration_ms: Optional[float] = None
+        self.last_operation_entered: Optional[str] = None
 
     def record(
         self,
@@ -75,6 +76,8 @@ class CollectionProgressTracker:
         if episode_id is not None:
             self.episode_id = episode_id
         det = details or {}
+        if det.get("last_operation_entered"):
+            self.last_operation_entered = str(det["last_operation_entered"])
         if det.get("success") is True:
             self.last_successful_stage = stage
         if det.get("exception_type") or det.get("traceback") or det.get("error"):
@@ -101,6 +104,7 @@ class CollectionProgressTracker:
             "traceback": self.last_traceback,
             "failed_at_stage": self.failed_at_stage,
             "last_successful_stage": self.last_successful_stage,
+            "last_operation_entered": self.last_operation_entered,
             "details": det,
         }
         self.history.append(entry)

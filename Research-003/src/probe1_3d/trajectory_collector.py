@@ -519,6 +519,102 @@ def extract_live_physx_effective_config(
     }
 
 
+DEFAULT_OP_WATCHDOG_SECONDS = 30.0
+
+
+def _run_tracked_op(
+    progress_cb: Optional[Callable[[str, Optional[str], Optional[Dict[str, Any]]], None]],
+    stage_prefix: str,
+    episode_id: Optional[str],
+    fn: Callable[[], Any],
+    *,
+    watchdog_seconds: Optional[float] = DEFAULT_OP_WATCHDOG_SECONDS,
+) -> Any:
+    """Execute fn with start/complete/failed stage markers, traceback flushing, and optional watchdog."""
+    import threading
+
+    if progress_cb is not None:
+        progress_cb(
+            f"{stage_prefix}_start",
+            episode_id,
+            {
+                "perf_counter_start": round(time.perf_counter(), 6),
+                "last_operation_entered": stage_prefix,
+            },
+        )
+    t0 = time.perf_counter()
+    timer: Optional[threading.Timer] = None
+    if watchdog_seconds is not None and float(watchdog_seconds) > 0.0:
+        def _on_watchdog() -> None:
+            elapsed_w = round(time.perf_counter() - t0, 3)
+            print(
+                f"[HOROS][OP_WATCHDOG] stage={stage_prefix} episode_id={episode_id} "
+                f"elapsed_s={elapsed_w} status=STILL_RUNNING",
+                file=sys.stderr,
+                flush=True,
+            )
+            if progress_cb is not None:
+                try:
+                    progress_cb(
+                        f"{stage_prefix}_watchdog_timeout",
+                        episode_id,
+                        {
+                            "duration_ms": round(elapsed_w * 1000.0, 3),
+                            "success": False,
+                            "last_operation_entered": stage_prefix,
+                            "failed_at_stage": f"{stage_prefix}_watchdog_timeout",
+                            "error": f"Operation {stage_prefix!r} still running after {float(watchdog_seconds):.1f}s",
+                        },
+                    )
+                except Exception:
+                    pass
+
+        timer = threading.Timer(float(watchdog_seconds), _on_watchdog)
+        timer.daemon = True
+        timer.start()
+
+    try:
+        out = fn()
+    except Exception as op_exc:
+        dur_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        tb_text = traceback.format_exc()
+        exc_type = type(op_exc).__name__
+        exc_msg = str(op_exc)
+        print(
+            f"[HOROS][OP_FAIL] stage={stage_prefix}_failed episode_id={episode_id} "
+            f"duration_ms={dur_ms} error={exc_type}: {exc_msg}\n{tb_text}",
+            file=sys.stderr,
+            flush=True,
+        )
+        if progress_cb is not None:
+            progress_cb(
+                f"{stage_prefix}_failed",
+                episode_id,
+                {
+                    "duration_ms": dur_ms,
+                    "success": False,
+                    "last_operation_entered": stage_prefix,
+                    "failed_at_stage": f"{stage_prefix}_failed",
+                    "exception_type": exc_type,
+                    "error": f"{exc_type}: {exc_msg}",
+                    "traceback": tb_text,
+                },
+            )
+        raise
+    finally:
+        if timer is not None:
+            timer.cancel()
+
+    dur_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+    if progress_cb is not None:
+        progress_cb(
+            f"{stage_prefix}_complete",
+            episode_id,
+            {"duration_ms": dur_ms, "success": True, "last_operation_entered": stage_prefix},
+        )
+    return out
+
+
 class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.0 / Isaac Lab v2.3.2
     """Live Isaac Sim 5.1.0 / Isaac Lab v2.3.2 trajectory execution backend.
 
@@ -748,49 +844,19 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
         if self._progress_cb is not None:
             self._progress_cb("simulation_reset", ep_spec.episode_id, None)
         sim.reset()
-        def _run_op(stage_prefix: str, fn: Callable[[], Any]) -> Any:
-            if self._progress_cb is not None:
-                self._progress_cb(
-                    f"{stage_prefix}_start",
-                    ep_spec.episode_id,
-                    {"perf_counter_start": round(time.perf_counter(), 6)},
-                )
-            t0 = time.perf_counter()
-            try:
-                out = fn()
-            except Exception as op_exc:
-                dur_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-                tb_text = traceback.format_exc()
-                exc_type = type(op_exc).__name__
-                exc_msg = str(op_exc)
-                print(
-                    f"[HOROS][OP_FAIL] stage={stage_prefix}_failed episode_id={ep_spec.episode_id} "
-                    f"duration_ms={dur_ms} error={exc_type}: {exc_msg}\n{tb_text}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                if self._progress_cb is not None:
-                    self._progress_cb(
-                        f"{stage_prefix}_failed",
-                        ep_spec.episode_id,
-                        {
-                            "duration_ms": dur_ms,
-                            "success": False,
-                            "failed_at_stage": f"{stage_prefix}_failed",
-                            "exception_type": exc_type,
-                            "error": f"{exc_type}: {exc_msg}",
-                            "traceback": tb_text,
-                        },
-                    )
-                raise
-            dur_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-            if self._progress_cb is not None:
-                self._progress_cb(
-                    f"{stage_prefix}_complete",
-                    ep_spec.episode_id,
-                    {"duration_ms": dur_ms, "success": True},
-                )
-            return out
+        def _run_op(
+            stage_prefix: str,
+            fn: Callable[[], Any],
+            *,
+            watchdog_seconds: Optional[float] = DEFAULT_OP_WATCHDOG_SECONDS,
+        ) -> Any:
+            return _run_tracked_op(
+                self._progress_cb,
+                stage_prefix,
+                ep_spec.episode_id,
+                fn,
+                watchdog_seconds=watchdog_seconds,
+            )
 
         if self._progress_cb is not None:
             self._progress_cb("franka_articulation_init", ep_spec.episode_id, None)
@@ -862,24 +928,29 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             self._progress_cb("episode_start", ep_spec.episode_id, {"num_steps": ep_spec.num_steps})
 
         for step_idx in range(ep_spec.num_steps):
+            is_final_step = step_idx == ep_spec.num_steps - 1
             if self._progress_cb is not None and (
-                step_idx == 0 or step_idx % 10 == 0 or step_idx == ep_spec.num_steps - 1
+                step_idx == 0 or step_idx % 10 == 0 or is_final_step
             ):
                 self._progress_cb(
                     "physics_stepping",
                     ep_spec.episode_id,
                     {"step": step_idx, "total_steps": ep_spec.num_steps},
                 )
-            q_curr = franka.data.joint_pos[0, :7].detach().cpu().numpy().astype(np.float32)
-            dq_curr = franka.data.joint_vel[0, :7].detach().cpu().numpy().astype(np.float32)
-            ee_state = franka.data.body_state_w[0, ee_body_idx].detach().cpu().numpy().astype(np.float32)
-            ee_pos = ee_state[0:3]
-            ee_quat = ee_state[3:7]
-            ee_vel = ee_state[7:10]
-            obj_pos = peg.data.root_pos_w[0].detach().cpu().numpy().astype(np.float32)
-            obj_quat = peg.data.root_quat_w[0].detach().cpu().numpy().astype(np.float32)
-            obj_lin_vel = peg.data.root_lin_vel_w[0].detach().cpu().numpy().astype(np.float32)
-            obj_ang_vel = peg.data.root_ang_vel_w[0].detach().cpu().numpy().astype(np.float32)
+
+            def _read_step_state() -> Tuple[np.ndarray, ...]:
+                q_c = franka.data.joint_pos[0, :7].detach().cpu().numpy().astype(np.float32)
+                dq_c = franka.data.joint_vel[0, :7].detach().cpu().numpy().astype(np.float32)
+                ee_st = franka.data.body_state_w[0, ee_body_idx].detach().cpu().numpy().astype(np.float32)
+                o_pos = peg.data.root_pos_w[0].detach().cpu().numpy().astype(np.float32)
+                o_quat = peg.data.root_quat_w[0].detach().cpu().numpy().astype(np.float32)
+                o_lv = peg.data.root_lin_vel_w[0].detach().cpu().numpy().astype(np.float32)
+                o_av = peg.data.root_ang_vel_w[0].detach().cpu().numpy().astype(np.float32)
+                return q_c, dq_c, ee_st[0:3], ee_st[3:7], ee_st[7:10], o_pos, o_quat, o_lv, o_av
+
+            q_curr, dq_curr, ee_pos, ee_quat, ee_vel, obj_pos, obj_quat, obj_lin_vel, obj_ang_vel = (
+                _run_op("final_step_state_read", _read_step_state) if is_final_step else _read_step_state()
+            )
 
             att_status = verify_peg_hand_attachment(
                 ee_pos, ee_quat, obj_pos, obj_quat, scene_spec.peg_attachment
@@ -889,87 +960,112 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
                     f"Peg-to-hand attachment drifted beyond tolerance at step {step_idx}: {att_status}"
                 )
 
-            cw = validate_contact_and_wrench_outputs(contact_sensor_obj=scene["peg_contact_sensor"])
-            contact_force: Optional[np.ndarray] = None
-            if cw["contact_sensor"].get("passed"):
-                contact_force = (
-                    scene["peg_contact_sensor"].data.net_forces_w[0, 0].detach().cpu().numpy().astype(np.float32)
-                )
+            def _read_contact_sensor() -> Optional[np.ndarray]:
+                cw = validate_contact_and_wrench_outputs(contact_sensor_obj=scene["peg_contact_sensor"])
+                if cw["contact_sensor"].get("passed"):
+                    return (
+                        scene["peg_contact_sensor"].data.net_forces_w[0, 0].detach().cpu().numpy().astype(np.float32)
+                    )
+                return None
 
-            step_res = controller.compute_safe_action(
-                step_idx=step_idx,
-                num_steps=ep_spec.num_steps,
-                q_curr=q_curr,
-                obj_pos_m=obj_pos,
-                hole_center_xyz=hole_xyz,
-                contact_force_n=contact_force,
-                action_scale=ep_spec.action_scale_m_rad,
-                dt_s=step_dt,
+            contact_force = (
+                _run_op("final_step_contact_sensor_read", _read_contact_sensor)
+                if is_final_step
+                else _read_contact_sensor()
             )
-            if step_res.rejected:
-                raise RuntimeError(f"Controller rejected step {step_idx}: {step_res.rejection_reason}")
+
+            def _update_controller() -> Any:
+                s_res = controller.compute_safe_action(
+                    step_idx=step_idx,
+                    num_steps=ep_spec.num_steps,
+                    q_curr=q_curr,
+                    obj_pos_m=obj_pos,
+                    hole_center_xyz=hole_xyz,
+                    contact_force_n=contact_force,
+                    action_scale=ep_spec.action_scale_m_rad,
+                    dt_s=step_dt,
+                )
+                if s_res.rejected:
+                    raise RuntimeError(f"Controller rejected step {step_idx}: {s_res.rejection_reason}")
+                cmd_t = franka.data.joint_pos.clone()
+                cmd_t[0, :7] = torch.tensor(s_res.q_target, device=cmd_t.device, dtype=cmd_t.dtype)
+                franka.set_joint_position_target(cmd_t)
+                return s_res
+
+            step_res = _run_op("final_step_controller_update", _update_controller) if is_final_step else _update_controller()
             q_target = step_res.q_target
 
-            cmd_t = franka.data.joint_pos.clone()
-            cmd_t[0, :7] = torch.tensor(q_target, device=cmd_t.device, dtype=cmd_t.dtype)
-            franka.set_joint_position_target(cmd_t)
+            def _do_sim_step() -> None:
+                for _ in range(scene_spec.decimation):
+                    scene.write_data_to_sim()
+                    sim.step(render=self.enable_cameras)
+                    scene.update(dt=scene_spec.physics_dt)
 
-            for _ in range(scene_spec.decimation):
-                scene.write_data_to_sim()
-                sim.step(render=self.enable_cameras)
-                scene.update(dt=scene_spec.physics_dt)
+            if is_final_step:
+                _run_op("final_step_sim_step", _do_sim_step)
+            else:
+                _do_sim_step()
 
-            rgb_status = "UNAVAILABLE"
-            depth_status = "UNAVAILABLE"
-            if self.enable_cameras:
-                w_cam = validate_rgbd_sensor_output(scene["wrist_rgbd"])
-                ws_cam = validate_rgbd_sensor_output(scene["workspace_rgbd"])
-                if w_cam.get("passed") and ws_cam.get("passed"):
-                    rgb_status = "AVAILABLE"
-                    depth_status = "AVAILABLE"
+            def _append_step_obs() -> None:
+                rgb_status = "UNAVAILABLE"
+                depth_status = "UNAVAILABLE"
+                if self.enable_cameras:
+                    w_cam = validate_rgbd_sensor_output(scene["wrist_rgbd"])
+                    ws_cam = validate_rgbd_sensor_output(scene["workspace_rgbd"])
+                    if w_cam.get("passed") and ws_cam.get("passed"):
+                        rgb_status = "AVAILABLE"
+                        depth_status = "AVAILABLE"
 
-            avail = {
-                "joint_efforts_nm": "UNAVAILABLE",
-                "contact_net_force_n": "AVAILABLE" if contact_force is not None else "UNAVAILABLE",
-                "wrench_6d": "NOT_IMPLEMENTED",
-                "tactile_forces": "NOT_IMPLEMENTED",
-                "rgb": rgb_status,
-                "depth": depth_status,
-            }
-            steps_raw.append(
-                {
-                    "timestep": step_idx,
-                    "timestamp_s": float((step_idx + 1) * step_dt),
-                    "joint_positions_rad": q_curr,
-                    "joint_velocities_rad_s": dq_curr,
-                    "ee_pos_m": ee_pos,
-                    "ee_quat_wxyz": ee_quat,
-                    "ee_vel_m_s": ee_vel,
-                    "obj_pos_m": obj_pos,
-                    "obj_quat_wxyz": obj_quat,
-                    "obj_lin_vel_m_s": obj_lin_vel,
-                    "obj_ang_vel_rad_s": obj_ang_vel,
-                    "peg_rel_hand_pos_m": att_status["peg_rel_hand_pos_m"],
-                    "peg_rel_hand_quat_wxyz": att_status["peg_rel_hand_quat_wxyz"],
-                    "action_type": "joint_pos_target_rad",
-                    "action_values": q_target,
-                    "action_clipped": step_res.clipped,
-                    "action_clip_reasons": list(step_res.clip_reasons),
-                    "task_stage": step_res.task_stage,
-                    "operational_mode": step_res.operational_mode,
-                    "contact_net_force_n": contact_force,
-                    "sensor_availability": avail,
+                avail = {
+                    "joint_efforts_nm": "UNAVAILABLE",
+                    "contact_net_force_n": "AVAILABLE" if contact_force is not None else "UNAVAILABLE",
+                    "wrench_6d": "NOT_IMPLEMENTED",
+                    "tactile_forces": "NOT_IMPLEMENTED",
+                    "rgb": rgb_status,
+                    "depth": depth_status,
                 }
-            )
-            obj_hist.append(obj_pos)
-            cf_hist.append(contact_force)
+                steps_raw.append(
+                    {
+                        "timestep": step_idx,
+                        "timestamp_s": float((step_idx + 1) * step_dt),
+                        "joint_positions_rad": q_curr,
+                        "joint_velocities_rad_s": dq_curr,
+                        "ee_pos_m": ee_pos,
+                        "ee_quat_wxyz": ee_quat,
+                        "ee_vel_m_s": ee_vel,
+                        "obj_pos_m": obj_pos,
+                        "obj_quat_wxyz": obj_quat,
+                        "obj_lin_vel_m_s": obj_lin_vel,
+                        "obj_ang_vel_rad_s": obj_ang_vel,
+                        "peg_rel_hand_pos_m": att_status["peg_rel_hand_pos_m"],
+                        "peg_rel_hand_quat_wxyz": att_status["peg_rel_hand_quat_wxyz"],
+                        "action_type": "joint_pos_target_rad",
+                        "action_values": q_target,
+                        "action_clipped": step_res.clipped,
+                        "action_clip_reasons": list(step_res.clip_reasons),
+                        "task_stage": step_res.task_stage,
+                        "operational_mode": step_res.operational_mode,
+                        "contact_net_force_n": contact_force,
+                        "sensor_availability": avail,
+                    }
+                )
+                obj_hist.append(obj_pos)
+                cf_hist.append(contact_force)
 
-        success, term_reason, fail_cat, rec_outcome = evaluate_episode_outcome(
-            obj_pos_history=obj_hist,
-            hole_center_xyz=hole_xyz,
-            hole_depth_m=scene_spec.hole.hole_depth_m,
-            clearance_m=scene_spec.hole.hole_radius_m - scene_spec.peg.radius_m,
-            contact_forces=cf_hist,
+            if is_final_step:
+                _run_op("final_step_observation_append", _append_step_obs)
+            else:
+                _append_step_obs()
+
+        success, term_reason, fail_cat, rec_outcome = _run_op(
+            "evaluate_episode_outcome",
+            lambda: evaluate_episode_outcome(
+                obj_pos_history=obj_hist,
+                hole_center_xyz=hole_xyz,
+                hole_depth_m=scene_spec.hole.hole_depth_m,
+                clearance_m=scene_spec.hole.hole_radius_m - scene_spec.peg.radius_m,
+                contact_forces=cf_hist,
+            ),
         )
         sim_ver = f"isaacsim={getattr(isaacsim, '__version__', 'unknown')};isaaclab={getattr(isaaclab, '__version__', 'unknown')}"
         return {
@@ -1077,7 +1173,12 @@ def collect_franka_peginhole_trajectories(
             h5_path = episodes_dir / f"{ep_spec.episode_id}.h5"
             try:
                 raw = sim_backend.run_episode(ep_spec, scene_spec)
-                ver = verify_effective_simulator_config(ep_spec.physical_context, raw["effective_config"])
+                ver = _run_tracked_op(
+                    progress_cb,
+                    "verify_effective_config",
+                    ep_spec.episode_id,
+                    lambda: verify_effective_simulator_config(ep_spec.physical_context, raw["effective_config"]),
+                )
                 config_verifications.append({"episode_id": ep_spec.episode_id, **ver})
 
                 step_records = tuple(
@@ -1126,10 +1227,16 @@ def collect_franka_peginhole_trajectories(
                 )
                 bundles.append(bundle)
 
-                if progress_cb is not None:
-                    progress_cb("episode_serialization", ep_spec.episode_id, None)
-                payload = bundle_to_hdf5_payload(bundle, group_id=ep_spec.environment_config_hash())
-                rec = save_episode_hdf5(h5_path, payload)
+                def _serialize_hdf5() -> Any:
+                    payload = bundle_to_hdf5_payload(bundle, group_id=ep_spec.environment_config_hash())
+                    return save_episode_hdf5(h5_path, payload)
+
+                rec = _run_tracked_op(
+                    progress_cb,
+                    "hdf5_serialization",
+                    ep_spec.episode_id,
+                    _serialize_hdf5,
+                )
                 manifest_records.append(
                     {
                         **asdict(rec),
@@ -1201,26 +1308,41 @@ def collect_franka_peginhole_trajectories(
         )
     else:
         splits = {"train": windows, "validation": [], "test": []}
-    if progress_cb is not None:
-        progress_cb("episode_validation", None, {"num_episodes": len(bundles)})
-    quality_report = validate_exp01_dataset_quality(bundles, splits)
+    quality_report = _run_tracked_op(
+        progress_cb,
+        "episode_validation",
+        None,
+        lambda: validate_exp01_dataset_quality(bundles, splits),
+    )
 
-    if progress_cb is not None:
-        progress_cb("manifest_creation", None, {"num_episodes": len(bundles)})
     manifest_path = out_dir / "collection_manifest.json"
-    manifest_obj = {
-        "schema_version": EXP01_SCHEMA_VERSION,
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "num_episodes": len(bundles),
-        "quality_report": asdict(quality_report),
-        "config_verifications": config_verifications,
-        "episodes": manifest_records,
-    }
-    manifest_path.write_text(json.dumps(manifest_obj, indent=2, sort_keys=True), encoding="utf-8")
     manifest_sidecar = out_dir / "collection_manifest.manifest.json"
-    write_detached_sha256_manifest(
-        report_path=manifest_path,
-        manifest_path=manifest_sidecar,
+
+    def _create_manifest() -> None:
+        manifest_obj = {
+            "schema_version": EXP01_SCHEMA_VERSION,
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "num_episodes": len(bundles),
+            "quality_report": asdict(quality_report),
+            "config_verifications": config_verifications,
+            "episodes": manifest_records,
+        }
+        tmp_manifest = manifest_path.with_name(f".{manifest_path.name}.tmp.{os.getpid()}")
+        with tmp_manifest.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps(manifest_obj, indent=2, sort_keys=True))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_manifest, manifest_path)
+        write_detached_sha256_manifest(
+            report_path=manifest_path,
+            manifest_path=manifest_sidecar,
+        )
+
+    _run_tracked_op(
+        progress_cb,
+        "manifest_creation",
+        None,
+        _create_manifest,
     )
     if progress_cb is not None:
         progress_cb("artifact_persistence", None, {"manifest_path": str(manifest_path)})

@@ -1103,15 +1103,75 @@ def bundle_to_hdf5_payload(
     group_id: str,
     stratum: str = "train",
 ) -> MultimodalEpisodePayload:
-    """Convert an Experiment01EpisodeBundle into a MultimodalEpisodePayload for HDF5."""
-    timestamps = np.array([s.timestamp_s for s in bundle.steps], dtype=np.float64)
-    q = np.stack([s.joint_positions_rad for s in bundle.steps], axis=0).astype(np.float32)
-    dq = np.stack([s.joint_velocities_rad_s for s in bundle.steps], axis=0).astype(np.float32)
-    ee_pos = np.stack([s.ee_pos_m for s in bundle.steps], axis=0).astype(np.float32)
-    ee_quat = np.stack([s.ee_quat_wxyz for s in bundle.steps], axis=0).astype(np.float32)
-    ee_vel = np.stack([s.ee_vel_m_s for s in bundle.steps], axis=0).astype(np.float32)
-    actions = np.stack([s.action_values for s in bundle.steps], axis=0).astype(np.float32)
-    subactions = actions[:, None, :]
+    """Convert an Experiment01EpisodeBundle into a 20 Hz MultimodalEpisodePayload for HDF5.
+
+    When steps are recorded at 100 Hz (0.01s), performs causal 5:1 temporal aggregation:
+    - Each 20 Hz observation is sampled at the END of its 5-step control window (0.05s).
+    - All 5 100 Hz control actions are preserved in `control_subactions` (N_obs, 5, A).
+    - Any incomplete trailing control steps (< 5) are preserved explicitly in
+      `trailing_control_actions_100hz` and `trailing_timestamps_100hz` with metadata.
+    """
+    if not bundle.steps:
+        raise ValueError(f"Cannot serialize empty episode {bundle.episode_id!r} to HDF5.")
+
+    step_control_hz = int(bundle.steps[0].control_hz)
+    dt_first = (
+        float(bundle.steps[1].timestamp_s - bundle.steps[0].timestamp_s)
+        if len(bundle.steps) >= 2
+        else (1.0 / max(1, step_control_hz))
+    )
+    is_100hz = abs(dt_first - 0.01) <= 1e-4
+
+    if is_100hz:
+        substeps_per_obs = 5
+        n_total = len(bundle.steps)
+        n_obs = n_total // substeps_per_obs
+        n_rem = n_total % substeps_per_obs
+        if n_obs == 0:
+            raise ValueError(
+                f"Episode {bundle.episode_id!r} has only {n_total} control steps at 100 Hz; "
+                f"need at least {substeps_per_obs} steps for 1 observation frame at 20 Hz."
+            )
+        end_indices = [w * substeps_per_obs + (substeps_per_obs - 1) for w in range(n_obs)]
+        obs_steps = [bundle.steps[i] for i in end_indices]
+        subactions = np.stack(
+            [
+                np.stack([s.action_values for s in bundle.steps[w * substeps_per_obs : (w + 1) * substeps_per_obs]], axis=0)
+                for w in range(n_obs)
+            ],
+            axis=0,
+        ).astype(np.float32)
+        agg_meta: Dict[str, Any] = {
+            "control_hz": 100,
+            "observation_hz": 20,
+            "substeps_per_obs": substeps_per_obs,
+            "aggregation_policy": "causal_window_end_5_to_1",
+            "temporal_alignment": "end_of_5_step_control_window",
+            "incomplete_final_window": bool(n_rem > 0),
+            "num_trailing_control_steps": int(n_rem),
+        }
+    else:
+        n_rem = 0
+        obs_steps = list(bundle.steps)
+        actions_all = np.stack([s.action_values for s in obs_steps], axis=0).astype(np.float32)
+        subactions = actions_all[:, None, :]
+        agg_meta = {
+            "control_hz": step_control_hz,
+            "observation_hz": 20,
+            "substeps_per_obs": 1,
+            "aggregation_policy": "passthrough_1_to_1",
+            "temporal_alignment": "step_aligned",
+            "incomplete_final_window": False,
+            "num_trailing_control_steps": 0,
+        }
+
+    timestamps = np.array([s.timestamp_s for s in obs_steps], dtype=np.float64)
+    q = np.stack([s.joint_positions_rad for s in obs_steps], axis=0).astype(np.float32)
+    dq = np.stack([s.joint_velocities_rad_s for s in obs_steps], axis=0).astype(np.float32)
+    ee_pos = np.stack([s.ee_pos_m for s in obs_steps], axis=0).astype(np.float32)
+    ee_quat = np.stack([s.ee_quat_wxyz for s in obs_steps], axis=0).astype(np.float32)
+    ee_vel = np.stack([s.ee_vel_m_s for s in obs_steps], axis=0).astype(np.float32)
+    actions = np.stack([s.action_values for s in obs_steps], axis=0).astype(np.float32)
 
     observables: Dict[str, np.ndarray] = {
         "timestamps_s": timestamps,
@@ -1123,18 +1183,41 @@ def bundle_to_hdf5_payload(
         "action_values": actions,
         "control_subactions": subactions,
     }
+    if is_100hz and n_rem > 0:
+        trailing = bundle.steps[-n_rem:]
+        observables["trailing_control_actions_100hz"] = np.stack(
+            [s.action_values for s in trailing], axis=0
+        ).astype(np.float32)
+        observables["trailing_timestamps_100hz"] = np.array(
+            [s.timestamp_s for s in trailing], dtype=np.float64
+        )
+
     privileged_targets: Dict[str, np.ndarray] = {
-        "obj_pos_m": np.stack([s.obj_pos_m for s in bundle.steps], axis=0).astype(np.float32),
-        "obj_quat_wxyz": np.stack([s.obj_quat_wxyz for s in bundle.steps], axis=0).astype(np.float32),
-        "obj_lin_vel_m_s": np.stack([s.obj_lin_vel_m_s for s in bundle.steps], axis=0).astype(np.float32),
-        "obj_ang_vel_rad_s": np.stack([s.obj_ang_vel_rad_s for s in bundle.steps], axis=0).astype(np.float32),
-        "operational_mode": np.array([s.operational_mode for s in bundle.steps], dtype=np.int32),
+        "obj_pos_m": np.stack([s.obj_pos_m for s in obs_steps], axis=0).astype(np.float32),
+        "obj_quat_wxyz": np.stack([s.obj_quat_wxyz for s in obs_steps], axis=0).astype(np.float32),
+        "obj_lin_vel_m_s": np.stack([s.obj_lin_vel_m_s for s in obs_steps], axis=0).astype(np.float32),
+        "obj_ang_vel_rad_s": np.stack([s.obj_ang_vel_rad_s for s in obs_steps], axis=0).astype(np.float32),
+        "operational_mode": np.array([s.operational_mode for s in obs_steps], dtype=np.int32),
     }
     if all(s.contact_net_force_n is not None for s in bundle.steps):
         privileged_targets["contact_net_force_n"] = np.stack(
-            [s.contact_net_force_n for s in bundle.steps if s.contact_net_force_n is not None],
+            [s.contact_net_force_n for s in obs_steps if s.contact_net_force_n is not None],
             axis=0,
         ).astype(np.float32)
+        if is_100hz:
+            privileged_targets["contact_events"] = np.array(
+                [
+                    1
+                    if any(
+                        float(np.linalg.norm(s.contact_net_force_n)) > 0.0
+                        for s in bundle.steps[w * 5 : (w + 1) * 5]
+                        if s.contact_net_force_n is not None
+                    )
+                    else 0
+                    for w in range(len(obs_steps))
+                ],
+                dtype=np.int64,
+            )
 
     return MultimodalEpisodePayload(
         episode_id=bundle.episode_id,
@@ -1144,7 +1227,7 @@ def bundle_to_hdf5_payload(
         stratum=stratum,
         asset_revision=FRANKA_PINNED_COMMIT,
         simulator_version=bundle.simulation_version,
-        camera_calibration={"cameras_enabled": False},
+        camera_calibration={"cameras_enabled": False, **agg_meta},
         observables=observables,
         privileged_targets=privileged_targets,
     )

@@ -248,3 +248,54 @@ def test_online_context_adapter_preserves_weights_and_bounds_context(tmp_path: P
     # Model weights must remain completely frozen and bitwise identical
     for k, v in model.state_dict().items():
         assert torch.equal(v, weights_before[k])
+
+
+def test_dataset_acceptance_gate_manifest_and_frozen_manifest_hash(tmp_path: Path) -> None:
+    import validate_probe1_dataset as val_cli
+    from probe1_3d.phase03g_qualification import write_detached_sha256_manifest
+    from probe1_3d.probe1_pytorch_world_model import Probe1PyTorchWorldModel
+
+    # 1. Verify frozen baseline manifest matches Probe1ModelConfig & parameter count
+    exp_manifest = json.loads(
+        (REPO_ROOT / "Research-003" / "configs" / "PROBE1_EXP001_EXPERIMENT_MANIFEST.json").read_text(encoding="utf-8")
+    )
+    baseline_cfg = Probe1ModelConfig(
+        **json.loads((REPO_ROOT / "Research-003" / "configs" / "probe1_exp001_baseline.json").read_text(encoding="utf-8"))["model"]
+    )
+    assert exp_manifest["frozen_baseline"]["model_config_sha256"] == baseline_cfg.config_sha256()
+    assert exp_manifest["frozen_baseline"]["parameter_count"] == sum(
+        p.numel() for p in Probe1PyTorchWorldModel(baseline_cfg).parameters()
+    )
+
+    # 2. Verify validate_dataset_directory with require_manifest=True
+    ep_dir = tmp_path / "episodes"
+    _make_synthetic_h5_dataset(ep_dir, num_configs=4, steps_per_ep=20)
+    manifest_path = tmp_path / "collection_manifest.json"
+    sidecar_path = tmp_path / "collection_manifest.manifest.json"
+    manifest_obj = {
+        "quality_report": {"passed": True},
+        "config_verifications": [{"episode_id": f"ep_{i:03d}", "verified": True} for i in range(4)],
+        "episodes": [
+            {"episode_id": f"ep_{i:03d}", "termination_reason": "inserted", "episode_outcome": "success"}
+            for i in range(4)
+        ],
+    }
+    manifest_path.write_text(json.dumps(manifest_obj, indent=2), encoding="utf-8")
+    write_detached_sha256_manifest(report_path=manifest_path, manifest_path=sidecar_path)
+
+    ok_res = val_cli.validate_dataset_directory(
+        ep_dir, require_context=False, require_manifest=True, manifest_path=manifest_path
+    )
+    assert ok_res["valid"] is True, ok_res["errors"]
+    assert ok_res["manifest_audit"]["sha256_verified"] is True
+    assert ok_res["manifest_audit"]["provenance_verified"] is True
+
+    # Unverified provenance -> BLOCKED
+    manifest_obj["config_verifications"][0]["verified"] = False
+    manifest_path.write_text(json.dumps(manifest_obj, indent=2), encoding="utf-8")
+    write_detached_sha256_manifest(report_path=manifest_path, manifest_path=sidecar_path)
+    bad_res = val_cli.validate_dataset_directory(
+        ep_dir, require_context=False, require_manifest=True, manifest_path=manifest_path
+    )
+    assert bad_res["valid"] is False
+    assert any("manifest_provenance" in e for e in bad_res["errors"])

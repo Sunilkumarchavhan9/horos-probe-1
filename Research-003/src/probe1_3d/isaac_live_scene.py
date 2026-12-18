@@ -543,6 +543,77 @@ def validate_rgbd_sensor_output(
     }
 
 
+def extract_filtered_peg_wall_contact_force(
+    contact_sensor_obj: Any,
+    *,
+    expected_num_filters: int = 4,
+) -> Dict[str, Any]:
+    """Extract peg-vs-HoleFixture wall contact force from ContactSensor.data.force_matrix_w.
+
+    Adapted from InsertAnything's filtered `force_matrix_w` contact pattern
+    (BSD 3-Clause, Copyright (c) 2026 InsertAnything contributors): sums only
+    across filtered wall collision partners so panda_hand / FixedJoint coupling
+    forces in `net_forces_w` are excluded. Never falls back to `net_forces_w`.
+    """
+    cs_data = getattr(contact_sensor_obj, "data", None)
+    force_matrix = getattr(cs_data, "force_matrix_w", None)
+    if force_matrix is None:
+        return {
+            "passed": False,
+            "status": "UNAVAILABLE",
+            "source": "force_matrix_w_missing",
+            "net_wall_force_n": None,
+            "reason": (
+                "ContactSensor.data.force_matrix_w is unavailable; refusing to substitute "
+                "unfiltered net_forces_w (which includes gripper/FixedJoint coupling)."
+            ),
+        }
+
+    fm_np = _to_numpy(force_matrix)
+    if fm_np.ndim != 4 or fm_np.shape[-1] != 3 or fm_np.shape[0] < 1 or fm_np.shape[1] < 1 or fm_np.shape[2] < 1:
+        return {
+            "passed": False,
+            "status": "FAILED",
+            "source": "force_matrix_w",
+            "net_wall_force_n": None,
+            "shape": list(fm_np.shape),
+            "reason": f"Expected 4D force_matrix_w (N_env, N_body, N_filter, 3), got {fm_np.shape}.",
+        }
+    if not bool(np.isfinite(fm_np).all()):
+        return {
+            "passed": False,
+            "status": "FAILED",
+            "source": "force_matrix_w",
+            "net_wall_force_n": None,
+            "shape": list(fm_np.shape),
+            "finite": False,
+            "reason": "ContactSensor.data.force_matrix_w contains non-finite/NaN values.",
+        }
+    if expected_num_filters > 0 and fm_np.shape[2] != expected_num_filters:
+        return {
+            "passed": False,
+            "status": "FAILED",
+            "source": "force_matrix_w",
+            "net_wall_force_n": None,
+            "shape": list(fm_np.shape),
+            "reason": f"Expected {expected_num_filters} HoleFixture wall filters, got {fm_np.shape[2]}.",
+        }
+
+    wall_forces = fm_np[0, 0]  # (N_filter, 3) in order [wall_pos_x, wall_neg_x, wall_pos_y, wall_neg_y]
+    net_wall_vec = wall_forces.sum(axis=0).astype(np.float32)
+    per_filter_norms = [float(x) for x in np.linalg.norm(wall_forces, axis=-1)]
+    return {
+        "passed": True,
+        "status": "PASSED",
+        "source": "force_matrix_w",
+        "net_wall_force_n": net_wall_vec,
+        "force_norm_n": float(np.linalg.norm(net_wall_vec)),
+        "per_filter_norms_n": per_filter_norms,
+        "shape": list(fm_np.shape),
+        "finite": True,
+    }
+
+
 def validate_contact_and_wrench_outputs(
     *,
     contact_sensor_obj: Any = None,
@@ -552,7 +623,7 @@ def validate_contact_and_wrench_outputs(
     """Validate real contact force, 6-axis wrench, and tactile tensors; mark missing ones honestly."""
     report: Dict[str, Any] = {}
 
-    # 1. Contact sensor (net_forces_w)
+    # 1. Contact sensor (net_forces_w + filtered force_matrix_w)
     cs_data = getattr(contact_sensor_obj, "data", None)
     net_forces = getattr(cs_data, "net_forces_w", None)
     if net_forces is None:
@@ -572,6 +643,7 @@ def validate_contact_and_wrench_outputs(
             "finite": bool(np.isfinite(nf_np).all()),
             "max_force_norm_n": float(np.linalg.norm(nf_np, axis=-1).max()) if nf_ok else None,
         }
+    report["filtered_wall_contact"] = extract_filtered_peg_wall_contact_force(contact_sensor_obj)
 
     # 2. Six-axis force/torque wrench
     if wrench_6d is None:

@@ -980,10 +980,9 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
 
             def _read_contact_sensor() -> Optional[np.ndarray]:
                 cw = validate_contact_and_wrench_outputs(contact_sensor_obj=scene["peg_contact_sensor"])
-                if cw["contact_sensor"].get("passed"):
-                    return (
-                        scene["peg_contact_sensor"].data.net_forces_w[0, 0].detach().cpu().numpy().astype(np.float32)
-                    )
+                fw = cw.get("filtered_wall_contact") or {}
+                if fw.get("passed") and fw.get("net_wall_force_n") is not None:
+                    return np.asarray(fw["net_wall_force_n"], dtype=np.float32)
                 return None
 
             contact_force = (

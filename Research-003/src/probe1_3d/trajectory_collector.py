@@ -861,6 +861,7 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             compute_expected_peg_pose_from_hand,
             compute_peg_geometry_metrics,
             compute_peg_tip_pos_w,
+            compute_peg_tip_velocity_w,
             validate_contact_and_wrench_outputs,
             validate_rgbd_sensor_output,
             verify_peg_hand_attachment,
@@ -1021,6 +1022,9 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             )
 
             peg_tip_step = compute_peg_tip_pos_w(obj_pos, obj_quat, peg_length_m=scene_spec.peg.length_m)
+            peg_tip_vel_step = compute_peg_tip_velocity_w(
+                obj_lin_vel, obj_ang_vel, obj_quat, peg_length_m=scene_spec.peg.length_m
+            )
 
             def _update_controller() -> Any:
                 s_res = controller.compute_safe_action(
@@ -1028,6 +1032,7 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
                     num_steps=ep_spec.num_steps,
                     q_curr=q_curr,
                     peg_tip_pos_m=peg_tip_step,
+                    peg_tip_velocity_m_s=peg_tip_vel_step,
                     hole_center_xyz=hole_xyz,
                     contact_force_n=contact_force,
                     action_scale=ep_spec.action_scale_m_rad,
@@ -1125,6 +1130,14 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
                         "fine_alignment_threshold_m": step_res.fine_alignment_threshold_m,
                         "available_radial_clearance_m": step_res.available_radial_clearance_m,
                         "commanded_cartesian_delta_m": list(step_res.commanded_cartesian_delta_m),
+                        "peg_tip_velocity_m_s": list(step_res.peg_tip_velocity_m_s) if step_res.peg_tip_velocity_m_s is not None else None,
+                        "xy_position_error_m": list(step_res.xy_position_error_m) if step_res.xy_position_error_m is not None else None,
+                        "xy_velocity_command_m_s": list(step_res.xy_velocity_command_m_s),
+                        "xy_acceleration_command_m_s2": list(step_res.xy_acceleration_command_m_s2),
+                        "xy_speed_limit_m_s": step_res.xy_speed_limit_m_s,
+                        "xy_acceleration_limit_m_s2": step_res.xy_acceleration_limit_m_s2,
+                        "q_ref_lag_max_rad": step_res.q_ref_lag_max_rad,
+                        "xy_damping_active": step_res.xy_damping_active,
                     }
                 )
                 cf_hist.append(contact_force)

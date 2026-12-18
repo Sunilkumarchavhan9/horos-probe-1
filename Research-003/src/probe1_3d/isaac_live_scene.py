@@ -209,6 +209,21 @@ def compute_peg_tip_pos_w(
     return tip.astype(np.float32)
 
 
+def compute_peg_tip_velocity_w(
+    peg_lin_vel_w: np.ndarray,
+    peg_ang_vel_w: np.ndarray,
+    peg_quat_wxyz: np.ndarray,
+    peg_length_m: float = 0.060,
+) -> np.ndarray:
+    """Compute world-frame peg tip velocity: v_tip = v_root + cross(omega_world, r_tip_world)."""
+    v_root = np.asarray(peg_lin_vel_w, dtype=np.float64).reshape(3)
+    omega_world = np.asarray(peg_ang_vel_w, dtype=np.float64).reshape(3)
+    r_peg = _quat_wxyz_to_rotmat(peg_quat_wxyz)
+    r_tip_world = r_peg @ np.array([0.0, 0.0, 0.5 * float(peg_length_m)], dtype=np.float64)
+    v_tip = v_root + np.cross(omega_world, r_tip_world)
+    return v_tip.astype(np.float32)
+
+
 def compute_peg_geometry_metrics(
     *,
     ee_pos_w: np.ndarray,

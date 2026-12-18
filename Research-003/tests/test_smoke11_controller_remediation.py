@@ -35,7 +35,7 @@ def test_01_gross_xy_misalignment_blocks_descent_and_insertion() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.450, 0.0, 0.150], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
     )
@@ -56,7 +56,7 @@ def test_02_coarse_alignment_allows_hover_only_not_insertion() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.496, 0.0, 0.100], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
     )
@@ -70,7 +70,7 @@ def test_02_coarse_alignment_allows_hover_only_not_insertion() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.496, 0.0, 0.043], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
     )
@@ -88,7 +88,7 @@ def test_03_fine_alignment_opens_insertion_gate() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.5001, 0.0, 0.043], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
         contact_sensor_valid=True,
@@ -109,7 +109,7 @@ def test_04_misalignment_during_insertion_stops_descent_and_retracts() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.502, 0.0, 0.025], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.array([1.0, 0.0, 0.0], dtype=np.float32),
         action_scale=0.015,
     )
@@ -128,7 +128,7 @@ def test_05_real_contact_outside_aperture_does_not_authorize_insertion() -> None
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.490, 0.0, 0.035], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.array([0.0, 0.0, 5.0], dtype=np.float32),
         action_scale=0.015,
     )
@@ -154,7 +154,7 @@ def test_06_peg_tip_vs_peg_center_discrepancy_uses_peg_tip() -> None:
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=peg_tip,
         obj_pos_m=peg_center,
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
     )
@@ -171,7 +171,7 @@ def test_07_peg_below_hole_entrance_and_misaligned_retracts() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.508, -0.071, 0.002], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.array([0.0, 0.0, 4.0], dtype=np.float32),
         action_scale=0.015,
     )
@@ -190,7 +190,7 @@ def test_08_missing_or_invalid_geometry_fails_closed() -> None:
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=None,
         obj_pos_m=np.array([0.50, 0.0, 0.05], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
     )
@@ -203,7 +203,7 @@ def test_08_missing_or_invalid_geometry_fails_closed() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([np.nan, 0.0, 0.10], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
     )
@@ -216,7 +216,7 @@ def test_08_missing_or_invalid_geometry_fails_closed() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.50, 0.0, 0.043], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.zeros(3, dtype=np.float32),
         action_scale=0.015,
         contact_sensor_valid=False,
@@ -230,7 +230,7 @@ def test_08_missing_or_invalid_geometry_fails_closed() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.50, 0.0, 0.043], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=None,
         action_scale=0.015,
         contact_sensor_valid=True,
@@ -245,7 +245,7 @@ def test_08_missing_or_invalid_geometry_fails_closed() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.50, 0.0, 0.043], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.array([0.0, np.nan, 0.0], dtype=np.float32),
         action_scale=0.015,
         contact_sensor_valid=True,
@@ -258,7 +258,7 @@ def test_08_missing_or_invalid_geometry_fails_closed() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.50, 0.0, 0.043], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.array([0.0, 0.0], dtype=np.float32),
         action_scale=0.015,
         contact_sensor_valid=True,
@@ -276,7 +276,7 @@ def test_08b_fine_alignment_above_hover_with_contact_blocks_insertion() -> None:
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.5001, 0.0, 0.080], dtype=np.float32),  # well above hover (0.043)
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.array([0.0, 0.0, 2.0], dtype=np.float32),
         action_scale=0.015,
         contact_sensor_valid=True,
@@ -294,7 +294,7 @@ def test_09_excessive_contact_force_triggers_recovery_and_no_false_insertion() -
         num_steps=250,
         q_curr=FRANKA_HOME_Q_RAD,
         peg_tip_pos_m=np.array([0.50, 0.0, 0.030], dtype=np.float32),
-        hole_center_xyz=HOLE_XYZ,
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32), hole_center_xyz=HOLE_XYZ,
         contact_force_n=np.array([0.0, 0.0, 33.0], dtype=np.float32),
         action_scale=0.015,
     )
@@ -327,13 +327,14 @@ def test_10_deterministic_250_step_sequence_aligns_before_descent() -> None:
 
     states_seen = []
     prev_dq = np.zeros(7, dtype=np.float32)
+    tip_vel = np.zeros(3, dtype=np.float32)
     for step_idx in range(250):
         res = ctrl.compute_safe_action(
             step_idx=step_idx,
             num_steps=250,
             q_curr=q,
             peg_tip_pos_m=tip,
-            hole_center_xyz=HOLE_XYZ,
+            peg_tip_velocity_m_s=tip_vel, hole_center_xyz=HOLE_XYZ,
             contact_force_n=np.zeros(3, dtype=np.float32),
             action_scale=0.015,
             dt_s=dt,
@@ -354,7 +355,9 @@ def test_10_deterministic_250_step_sequence_aligns_before_descent() -> None:
 
         states_seen.append(res.controller_state)
         q = res.q_target.copy()
-        tip = tip + np.array(res.commanded_cartesian_delta_m, dtype=np.float32)
+        delta = np.array(res.commanded_cartesian_delta_m, dtype=np.float32)
+        tip_vel = delta / dt
+        tip = tip + delta
 
     assert "XY_APPROACH" in states_seen
     assert "SAFE_HOVER" in states_seen

@@ -312,6 +312,7 @@ class FrankaPegInHoleController:
         fine_alignment_clearance_fraction: float = 0.65,
         kp_xy_vel_s1: float = 7.5,
         kv_xy_damp: float = 0.35,
+        nullspace_posture_gain_s1: float = 1.5,
         xy_speed_limit_m_s: float = 0.22,
         xy_acceleration_limit_m_s2: float = 3.5,
         xy_step_limit_m: float = 0.0025,
@@ -330,12 +331,17 @@ class FrankaPegInHoleController:
         self.fine_alignment_clearance_fraction = float(fine_alignment_clearance_fraction)
         self.kp_xy_vel_s1 = float(kp_xy_vel_s1)
         self.kv_xy_damp = float(kv_xy_damp)
+        self.nullspace_posture_gain_s1 = float(nullspace_posture_gain_s1)
         self.xy_speed_limit_m_s = float(xy_speed_limit_m_s)
         self.xy_acceleration_limit_m_s2 = float(xy_acceleration_limit_m_s2)
         self.xy_step_limit_m = float(xy_step_limit_m)
         self.velocity_ema_alpha = float(velocity_ema_alpha)
         self.q_ref_lag_limit_rad = float(q_ref_lag_limit_rad)
-        self.tip_offset_local_m = tuple(float(v) for v in tip_offset_local_m)  # type: ignore[assignment]
+        self.tip_offset_local_m: Tuple[float, float, float] = (
+            float(tip_offset_local_m[0]),
+            float(tip_offset_local_m[1]),
+            float(tip_offset_local_m[2]),
+        )
         self.available_radial_clearance_m = max(0.0, self.hole_radius_m - self.peg_radius_m)
         self.fine_alignment_threshold_m = (
             self.available_radial_clearance_m * self.fine_alignment_clearance_fraction
@@ -706,6 +712,16 @@ class FrankaPegInHoleController:
             self.last_step_result = res
             return res
 
+        if self.nullspace_posture_gain_s1 > 0.0 and controller_state != "TERMINAL":
+            j_pinv = np.linalg.pinv(J.astype(np.float64), rcond=1e-4)
+            null_proj = np.eye(7, dtype=np.float64) - j_pinv @ J.astype(np.float64)
+            dq_null = null_proj @ (
+                self.nullspace_posture_gain_s1
+                * (FRANKA_HOME_Q_RAD.astype(np.float64) - q_curr_arr.astype(np.float64))
+                * float(dt_s)
+            )
+            dq_raw = (dq_raw.astype(np.float64) + dq_null).astype(np.float32)
+
         clip_reasons: List[str] = []
         dq_cmd = dq_raw / float(dt_s)
 
@@ -731,8 +747,8 @@ class FrankaPegInHoleController:
             q_ref_lag_max = 0.0
         else:
             lag = self._q_ref - q_curr_arr
-            q_ref_lag_max = float(np.max(np.abs(lag)))
             self._q_ref = q_curr_arr + np.clip(lag, -self.q_ref_lag_limit_rad, self.q_ref_lag_limit_rad)
+            q_ref_lag_max = float(np.max(np.abs(self._q_ref - q_curr_arr)))
         q_unclipped = self._q_ref + dq_cmd * float(dt_s)
 
         # 3. Joint position limit enforcement

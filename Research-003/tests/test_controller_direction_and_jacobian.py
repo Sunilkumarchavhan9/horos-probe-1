@@ -18,6 +18,7 @@ from probe1_3d.franka_peginhole_controller import (  # noqa: E402
     NOMINAL_HOLE_CENTER_XY,
     compute_dls_ik_step,
     compute_franka_7dof_fk_and_jacobian,
+    compute_franka_7dof_peg_tip_fk_and_jacobian,
 )
 
 
@@ -101,12 +102,12 @@ def test_deterministic_kinematic_rollout_converges_toward_hole_xy() -> None:
     q = FRANKA_HOME_Q_RAD.copy()
     hole_xyz = (NOMINAL_HOLE_CENTER_XY[0], NOMINAL_HOLE_CENTER_XY[1], 0.035)
 
-    p_init, _ = compute_franka_7dof_fk_and_jacobian(q)
+    p_init, _ = compute_franka_7dof_peg_tip_fk_and_jacobian(q)
     err_init = float(np.hypot(p_init[0] - hole_xyz[0], p_init[1] - hole_xyz[1]))
 
     p_prev = p_init.copy()
     for step_idx in range(150):
-        p_curr, _ = compute_franka_7dof_fk_and_jacobian(q)
+        p_curr, _ = compute_franka_7dof_peg_tip_fk_and_jacobian(q)
         v_curr = ((p_curr - p_prev) / 0.01).astype(np.float32)
         res = ctrl.compute_safe_action(
             step_idx=step_idx,
@@ -123,7 +124,7 @@ def test_deterministic_kinematic_rollout_converges_toward_hole_xy() -> None:
         p_prev = p_curr
         q = res.q_target.copy()
 
-    p_final, _ = compute_franka_7dof_fk_and_jacobian(q)
+    p_final, _ = compute_franka_7dof_peg_tip_fk_and_jacobian(q)
     err_final = float(np.hypot(p_final[0] - hole_xyz[0], p_final[1] - hole_xyz[1]))
     assert p_final[0] > p_init[0], f"Expected +X progress toward 0.50m, got {p_init[0]:.4f} -> {p_final[0]:.4f}"
     assert err_final < 0.01, f"Expected convergence within 1 cm of hole XY, got err_final={err_final:.4f}m"

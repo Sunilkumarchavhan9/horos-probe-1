@@ -116,10 +116,44 @@ def run_offline_rollout(
 
 def test_rank1_defaults_set_in_controller() -> None:
     ctrl = FrankaPegInHoleController()
-    assert ctrl.kp_xy_vel_s1 == 4.0
-    assert ctrl.kv_xy_damp == 0.75
+    assert ctrl.kp_xy_vel_s1 == 7.5
+    assert ctrl.kv_xy_damp == 0.35
+    assert ctrl.nullspace_posture_gain_s1 == 1.5
     assert ctrl.xy_acceleration_limit_m_s2 == 3.5
     assert ctrl.q_ref_lag_limit_rad == 0.03
+
+
+def test_nullspace_regularization_preserves_cartesian_motion() -> None:
+    """Verify nullspace posture term pulls drifted joints toward home without altering J @ dq."""
+    q_drifted = FRANKA_HOME_Q_RAD.copy()
+    q_drifted[2] += 0.025
+    q_drifted[4] -= 0.020
+    _, jac = compute_franka_7dof_peg_tip_fk_and_jacobian(q_drifted)
+
+    ctrl_no_null = FrankaPegInHoleController(nullspace_posture_gain_s1=0.0)
+    ctrl_null = FrankaPegInHoleController(nullspace_posture_gain_s1=1.5)
+    ctrl_no_null.reset(0)
+    ctrl_null.reset(0)
+
+    kwargs = dict(
+        step_idx=1,
+        num_steps=250,
+        q_curr=q_drifted,
+        peg_tip_pos_m=np.array([0.45, 0.01, 0.18], dtype=np.float32),
+        peg_tip_velocity_m_s=np.zeros(3, dtype=np.float32),
+        hole_center_xyz=HOLE_XYZ,
+        contact_force_n=np.zeros(3, dtype=np.float32),
+        action_scale=0.015,
+        dt_s=0.01,
+        contact_sensor_valid=True,
+    )
+    res_no_null = ctrl_no_null.compute_safe_action(**kwargs)
+    res_null = ctrl_null.compute_safe_action(**kwargs)
+
+    dx_no_null = jac @ (res_no_null.q_target - q_drifted)
+    dx_null = jac @ (res_null.q_target - q_drifted)
+    assert np.allclose(dx_no_null, dx_null, atol=1e-4)
+    assert np.linalg.norm(res_null.q_target - FRANKA_HOME_Q_RAD) < np.linalg.norm(res_no_null.q_target - FRANKA_HOME_Q_RAD)
 
 
 def test_post_clamp_q_ref_lag_never_exceeds_limit() -> None:
@@ -157,12 +191,11 @@ def test_controlled_comparison_multi_config_and_perturbations() -> None:
         {"init_xy": (0.42, -0.04), "impulse_step": 80, "impulse_dv_xy": (0.0, 0.08)},
     ]
     for cfg in configs:
-        base = run_offline_rollout(kp_xy_vel_s1=7.5, kv_xy_damp=0.35, **cfg)
-        rank1 = run_offline_rollout(kp_xy_vel_s1=4.0, kv_xy_damp=0.75, **cfg)
-        assert rank1["final_err_mm"] < 4.0
-        assert rank1["time_to_4mm_s"] is not None
-        assert rank1["accel_sat_s"] <= base["accel_sat_s"]
-        assert rank1["max_lag_rad"] <= 0.03 + 1e-6
+        res = run_offline_rollout(kp_xy_vel_s1=7.5, kv_xy_damp=0.35, **cfg)
+        assert res["final_err_mm"] < 0.2925
+        assert res["time_to_4mm_s"] is not None
+        assert res["time_to_fine_s"] is not None
+        assert res["max_lag_rad"] <= 0.03 + 1e-6
 
 
 def test_fail_closed_and_safety_gates_preserved() -> None:

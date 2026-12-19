@@ -310,8 +310,8 @@ class FrankaPegInHoleController:
         peg_radius_m: float = 0.010,
         hole_radius_m: float = 0.01045,
         fine_alignment_clearance_fraction: float = 0.65,
-        kp_xy_vel_s1: float = 7.5,
-        kv_xy_damp: float = 0.35,
+        kp_xy_vel_s1: float = 4.0,
+        kv_xy_damp: float = 0.75,
         xy_speed_limit_m_s: float = 0.22,
         xy_acceleration_limit_m_s2: float = 3.5,
         xy_step_limit_m: float = 0.0025,
@@ -731,8 +731,8 @@ class FrankaPegInHoleController:
             q_ref_lag_max = 0.0
         else:
             lag = self._q_ref - q_curr_arr
-            q_ref_lag_max = float(np.max(np.abs(lag)))
             self._q_ref = q_curr_arr + np.clip(lag, -self.q_ref_lag_limit_rad, self.q_ref_lag_limit_rad)
+            q_ref_lag_max = float(np.max(np.abs(self._q_ref - q_curr_arr)))
         q_unclipped = self._q_ref + dq_cmd * float(dt_s)
 
         # 3. Joint position limit enforcement

@@ -95,7 +95,7 @@ def test_q_ref_lag_clamp_enforced_post_step():
         dt_s=0.01,
         contact_sensor_valid=True,
     )
-    assert res.q_ref_lag_max_rad == 0.045  # pre-clamp measurement
+    assert res.q_ref_lag_max_rad <= 0.03 + 1e-6  # post-clamp measurement
     # Post-clamp base _q_ref + dq_cmd*dt_s stays bounded near 0.03 + max_step
     assert float(np.max(np.abs(res.q_target - q))) <= 0.035
 

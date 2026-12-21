@@ -823,19 +823,20 @@ class FrankaPegInHoleController:
             if xy_damping_active and 0.0 < self.q_ref_braking_decay < 1.0:
                 vs_n = float(np.linalg.norm(vel_xy))
                 vc_n = float(np.linalg.norm(v_xy_cmd))
+                in_braking_zone = radial_err <= 0.035
                 dot_cond = float(np.dot(v_xy_cmd, vel_xy)) < 0.8 * vs_n * vs_n
                 mag_cond = vc_n < 0.8 * vs_n
-                if (vs_n > 0.005) and (dot_cond or mag_cond):
+                if not in_braking_zone:
+                    q_ref_decay_reason = "outside_braking_zone"
+                elif vs_n <= 0.005:
+                    q_ref_decay_reason = "low_speed"
+                elif dot_cond or mag_cond:
                     lag = lag * self.q_ref_braking_decay
                     q_ref_decay_active = True
                     q_ref_decay_factor_applied = float(self.q_ref_braking_decay)
-                    q_ref_decay_reason = (
-                        "braking_dot_and_mag"
-                        if (dot_cond and mag_cond)
-                        else ("braking_dot" if dot_cond else "braking_mag")
-                    )
+                    q_ref_decay_reason = "near_target_braking_mag" if mag_cond else "near_target_braking_dot"
                 else:
-                    q_ref_decay_reason = "low_speed" if vs_n <= 0.005 else "not_braking"
+                    q_ref_decay_reason = "not_braking"
             else:
                 q_ref_decay_reason = "xy_damping_inactive" if not xy_damping_active else "decay_disabled"
             self._q_ref = q_curr_arr + np.clip(lag, -self.q_ref_lag_limit_rad, self.q_ref_lag_limit_rad)

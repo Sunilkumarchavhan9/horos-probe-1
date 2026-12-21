@@ -46,7 +46,7 @@ def test_smoke24_qref_decay_telemetry_and_schedule() -> None:
     )
     assert r1.q_ref_decay_active is True
     assert np.isclose(r1.q_ref_decay_factor_applied, 0.80)
-    assert r1.q_ref_decay_reason in ("braking_dot", "braking_mag", "braking_dot_and_mag")
+    assert r1.q_ref_decay_reason in ("near_target_braking_dot", "near_target_braking_mag")
     assert r1.q_ref_before_decay is not None and len(r1.q_ref_before_decay) == 7
     assert r1.q_ref_after_decay is not None and len(r1.q_ref_after_decay) == 7
     before_lag = np.array(r1.q_ref_before_decay) - q

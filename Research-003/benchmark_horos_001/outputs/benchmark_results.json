@@ -1,0 +1,257 @@
+{
+  "benchmark_id": "HOROS-0.0.1-PROBE1-PEG-IN-HOLE",
+  "frozen_baseline": {
+    "architecture": "gru",
+    "history_len": 10,
+    "horizon": 10,
+    "hidden_dim": 128,
+    "num_layers": 2,
+    "seed": 3402026,
+    "config_sha256": "b07b931b2d9a41891741a64dcb02d65b9ab741dd0cf44dec41c27add42628468",
+    "verified": true
+  },
+  "episodes": [
+    {
+      "source_job": "phase043-modal-smoke-20",
+      "episode_id": "ep_pilot_0000",
+      "group_id": "c0b16d182cc5870d34ddce5f05368b145403df25c33d81f95723a9e679d3fe60",
+      "h5_sha256": "ca325a500a4e858bd8bd834f789ed211466ec846429d55bdc30c90860237fc9e",
+      "metric_source": "hdf5_20hz_obj_center_fallback",
+      "num_obs_frames": 50,
+      "num_control_steps": 250,
+      "control_hz": 100,
+      "obs_hz": 20,
+      "initial_xy_err_mm": 159.1432,
+      "min_xy_err_mm": 6.7257,
+      "final_xy_err_mm": 7.7122,
+      "peak_xy_err_mm": 159.1432,
+      "max_xy_vel_m_s": 0.1974,
+      "fine_align_threshold_mm": 0.2925,
+      "fine_align_crossings": 0,
+      "fine_align_steps": 0,
+      "safe_hover_steps": 0,
+      "insertion_allowed_steps": 0,
+      "joint_acc_clipped_steps": -1,
+      "far_field_decay_steps": -1,
+      "max_contact_force_n": 0.0,
+      "collision_detected": false,
+      "outcome": "FAILED",
+      "termination_reason": "horizon_reached_no_insertion",
+      "insertion_qualified": false,
+      "failure_category": "alignment_or_horizon_exhausted"
+    },
+    {
+      "source_job": "phase043-modal-smoke-22",
+      "episode_id": "ep_pilot_0000",
+      "group_id": "c0b16d182cc5870d34ddce5f05368b145403df25c33d81f95723a9e679d3fe60",
+      "h5_sha256": "334f78f023ce7ded82de1343aada6494f70d7888fe1376002c924a2e1ad0f05d",
+      "metric_source": "telemetry_100hz_measured",
+      "num_obs_frames": 80,
+      "num_control_steps": 400,
+      "control_hz": 100,
+      "obs_hz": 20,
+      "initial_xy_err_mm": 161.161,
+      "min_xy_err_mm": 0.559,
+      "final_xy_err_mm": 65.074,
+      "peak_xy_err_mm": 162.062,
+      "max_xy_vel_m_s": 0.2176,
+      "fine_align_threshold_mm": 0.2925,
+      "fine_align_crossings": 0,
+      "fine_align_steps": 0,
+      "safe_hover_steps": 14,
+      "insertion_allowed_steps": 0,
+      "joint_acc_clipped_steps": 1,
+      "far_field_decay_steps": 0,
+      "max_contact_force_n": 0.0,
+      "collision_detected": false,
+      "outcome": "FAILED",
+      "termination_reason": "horizon_reached_no_insertion",
+      "insertion_qualified": false,
+      "failure_category": "alignment_or_horizon_exhausted"
+    },
+    {
+      "source_job": "phase043-modal-smoke-24",
+      "episode_id": "ep_pilot_0000",
+      "group_id": "c0b16d182cc5870d34ddce5f05368b145403df25c33d81f95723a9e679d3fe60",
+      "h5_sha256": "bd2cae916424286218026c905e5ab79cc6cc5bec780f57969db5614aa14714fc",
+      "metric_source": "telemetry_100hz_measured",
+      "num_obs_frames": 80,
+      "num_control_steps": 400,
+      "control_hz": 100,
+      "obs_hz": 20,
+      "initial_xy_err_mm": 161.161,
+      "min_xy_err_mm": 31.336,
+      "final_xy_err_mm": 31.336,
+      "peak_xy_err_mm": 176.026,
+      "max_xy_vel_m_s": 0.1665,
+      "fine_align_threshold_mm": 0.2925,
+      "fine_align_crossings": 0,
+      "fine_align_steps": 0,
+      "safe_hover_steps": 0,
+      "insertion_allowed_steps": 0,
+      "joint_acc_clipped_steps": 41,
+      "far_field_decay_steps": 215,
+      "max_contact_force_n": 0.0,
+      "collision_detected": false,
+      "outcome": "FAILED",
+      "termination_reason": "horizon_reached_no_insertion",
+      "insertion_qualified": false,
+      "failure_category": "alignment_or_horizon_exhausted"
+    },
+    {
+      "source_job": "phase043-modal-smoke-26",
+      "episode_id": "ep_pilot_0000",
+      "group_id": "c0b16d182cc5870d34ddce5f05368b145403df25c33d81f95723a9e679d3fe60",
+      "h5_sha256": "769bcdd2e9981d7ef497bf89ca2470298585a2366f765b1559ebf099c38cf203",
+      "metric_source": "telemetry_100hz_measured",
+      "num_obs_frames": 80,
+      "num_control_steps": 400,
+      "control_hz": 100,
+      "obs_hz": 20,
+      "initial_xy_err_mm": 161.161,
+      "min_xy_err_mm": 9.532,
+      "final_xy_err_mm": 9.93,
+      "peak_xy_err_mm": 162.062,
+      "max_xy_vel_m_s": 0.1869,
+      "fine_align_threshold_mm": 0.2925,
+      "fine_align_crossings": 0,
+      "fine_align_steps": 0,
+      "safe_hover_steps": 0,
+      "insertion_allowed_steps": 0,
+      "joint_acc_clipped_steps": 0,
+      "far_field_decay_steps": 0,
+      "max_contact_force_n": 0.0,
+      "collision_detected": false,
+      "outcome": "FAILED",
+      "termination_reason": "horizon_reached_no_insertion",
+      "insertion_qualified": false,
+      "failure_category": "alignment_or_horizon_exhausted"
+    }
+  ],
+  "aggregate": {
+    "num_episodes": 4,
+    "insertion_success_count": 0,
+    "insertion_success_rate": 0.0,
+    "initial_xy_err_mm": {
+      "count": 4,
+      "mean": 160.6566,
+      "std": 0.8737,
+      "min": 159.1432,
+      "max": 161.161
+    },
+    "min_xy_err_mm": {
+      "count": 4,
+      "mean": 12.0382,
+      "std": 11.6047,
+      "min": 0.559,
+      "max": 31.336
+    },
+    "final_xy_err_mm": {
+      "count": 4,
+      "mean": 28.513,
+      "std": 23.0363,
+      "min": 7.7122,
+      "max": 65.074
+    },
+    "peak_xy_err_mm": {
+      "count": 4,
+      "mean": 164.8233,
+      "std": 6.5767,
+      "min": 159.1432,
+      "max": 176.026
+    },
+    "max_xy_vel_m_s": {
+      "count": 4,
+      "mean": 0.1921,
+      "std": 0.0184,
+      "min": 0.1665,
+      "max": 0.2176
+    },
+    "max_contact_force_n": {
+      "count": 4,
+      "mean": 0.0,
+      "std": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    },
+    "failure_categories": {
+      "alignment_or_horizon_exhausted": 4
+    }
+  },
+  "world_model_evaluation": {
+    "frozen_gru_sha256": "b07b931b2d9a41891741a64dcb02d65b9ab741dd0cf44dec41c27add42628468",
+    "frozen_gru_checkpoint_status": "NOT_TRAINED_YET",
+    "num_causal_windows_total": 214,
+    "history_len": 10,
+    "horizon": 10,
+    "persistence_baseline_all_windows": {
+      "horizons": {
+        "H=1": {
+          "state_mse": 0.011435287073254585,
+          "state_rmse": 0.10693590170403289,
+          "gaussian_nll": 0.005717643536627293,
+          "ee_pos_err_m": 0.004270360339432955,
+          "obj_pos_err_m": 0.004569229669868946,
+          "ee_rot_err_rad": 0.0118429996073246,
+          "obj_rot_err_rad": 0.01186488289386034
+        },
+        "H=3": {
+          "state_mse": 0.019605513662099838,
+          "state_rmse": 0.14001969026569028,
+          "gaussian_nll": 0.009802756831049919,
+          "ee_pos_err_m": 0.00844268873333931,
+          "obj_pos_err_m": 0.009019559249281883,
+          "ee_rot_err_rad": 0.02339373715221882,
+          "obj_rot_err_rad": 0.023406468331813812
+        },
+        "H=5": {
+          "state_mse": 0.026055533438920975,
+          "state_rmse": 0.16141726499640915,
+          "gaussian_nll": 0.013027766719460487,
+          "ee_pos_err_m": 0.012439928948879242,
+          "obj_pos_err_m": 0.013267227448523045,
+          "ee_rot_err_rad": 0.034377049654722214,
+          "obj_rot_err_rad": 0.03438667207956314
+        },
+        "H=10": {
+          "state_mse": 0.039294954389333725,
+          "state_rmse": 0.19822954973800885,
+          "gaussian_nll": 0.019647477194666862,
+          "ee_pos_err_m": 0.02141491323709488,
+          "obj_pos_err_m": 0.022745857015252113,
+          "ee_rot_err_rad": 0.058994099497795105,
+          "obj_rot_err_rad": 0.059000469744205475
+        }
+      },
+      "calibration": {
+        "coverage_1sigma": 0.9913867138166204,
+        "coverage_2sigma": 1.0,
+        "calibration_error": 0.17709335690831018
+      },
+      "robot_state": {
+        "joint_pos_rmse_rad": 0.031175563111901283,
+        "joint_vel_rmse_rad_s": 0.10604763776063919
+      },
+      "object_motion": {
+        "obj_lin_vel_rmse_m_s": 0.0521722137928009
+      },
+      "contact_prediction": {
+        "available": false,
+        "reason": "no_mode_predictions_or_labels"
+      },
+      "risk_prediction": {
+        "available": false,
+        "reason": "insufficient_or_single_class_risk_labels"
+      },
+      "per_config_generalization": {
+        "c0b16d182cc5870d34ddce5f05368b145403df25c33d81f95723a9e679d3fe60": {
+          "num_windows": 214,
+          "state_mse": 0.039294954389333725,
+          "state_rmse": 0.19822954973800885
+        }
+      }
+    },
+    "checkpoint_evaluation": null
+  },
+  "external_competitor_note": "No closed-source competitor scores are included or compared here because their weights and common evaluation harness are unavailable."
+}

@@ -325,6 +325,7 @@ class FrankaPegInHoleController:
         xy_step_limit_m: float = 0.0025,
         velocity_ema_alpha: float = 0.6,
         q_ref_lag_limit_rad: float = 0.03,
+        q_ref_braking_decay: float = 0.80,
         tip_offset_local_m: Tuple[float, float, float] = DEFAULT_PEG_TIP_OFFSET_LOCAL_M,
         enable_sign_aware_braking: bool = True,
         hover_max_lateral_speed_m_s: Optional[float] = 0.03,
@@ -346,6 +347,7 @@ class FrankaPegInHoleController:
         self.xy_step_limit_m = float(xy_step_limit_m)
         self.velocity_ema_alpha = float(velocity_ema_alpha)
         self.q_ref_lag_limit_rad = float(q_ref_lag_limit_rad)
+        self.q_ref_braking_decay = float(q_ref_braking_decay)
         self.enable_sign_aware_braking = bool(enable_sign_aware_braking)
         self.hover_max_lateral_speed_m_s = (
             None if hover_max_lateral_speed_m_s is None else float(hover_max_lateral_speed_m_s)
@@ -806,6 +808,14 @@ class FrankaPegInHoleController:
             q_ref_lag_max = 0.0
         else:
             lag = self._q_ref - q_curr_arr
+            if xy_damping_active and 0.0 < self.q_ref_braking_decay < 1.0:
+                vs_n = float(np.linalg.norm(vel_xy))
+                vc_n = float(np.linalg.norm(v_xy_cmd))
+                if (vs_n > 0.005) and (
+                    float(np.dot(v_xy_cmd, vel_xy)) < 0.8 * vs_n * vs_n
+                    or vc_n < 0.8 * vs_n
+                ):
+                    lag = lag * self.q_ref_braking_decay
             self._q_ref = q_curr_arr + np.clip(lag, -self.q_ref_lag_limit_rad, self.q_ref_lag_limit_rad)
             q_ref_lag_max = float(np.max(np.abs(self._q_ref - q_curr_arr)))
         q_unclipped = self._q_ref + dq_cmd * float(dt_s)

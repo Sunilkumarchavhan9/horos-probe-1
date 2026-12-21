@@ -88,6 +88,11 @@ class ControllerStepResult:
     prev_commanded_xy_velocity_m_s: Optional[Tuple[float, float]] = None
     dz_hover_m: float = 0.0
     joint_acc_clipped: bool = False
+    q_ref_before_decay: Optional[Tuple[float, ...]] = None
+    q_ref_after_decay: Optional[Tuple[float, ...]] = None
+    q_ref_decay_active: bool = False
+    q_ref_decay_factor_applied: float = 1.0
+    q_ref_decay_reason: str = "inactive"
 
 
 def _rot_x(a: float) -> np.ndarray:
@@ -803,20 +808,38 @@ class FrankaPegInHoleController:
             dq_cmd = dq_cmd / max_vel_ratio
 
         # Integrate reference posture with bounded lag against measured q_curr
+        q_ref_decay_active = False
+        q_ref_decay_factor_applied = 1.0
+        q_ref_decay_reason = "inactive"
         if self._q_ref is None:
             self._q_ref = q_curr_arr.copy()
+            q_ref_before_decay = self._q_ref.copy()
+            q_ref_after_decay = self._q_ref.copy()
             q_ref_lag_max = 0.0
+            q_ref_decay_reason = "first_step_init"
         else:
             lag = self._q_ref - q_curr_arr
+            q_ref_before_decay = self._q_ref.copy()
             if xy_damping_active and 0.0 < self.q_ref_braking_decay < 1.0:
                 vs_n = float(np.linalg.norm(vel_xy))
                 vc_n = float(np.linalg.norm(v_xy_cmd))
-                if (vs_n > 0.005) and (
-                    float(np.dot(v_xy_cmd, vel_xy)) < 0.8 * vs_n * vs_n
-                    or vc_n < 0.8 * vs_n
-                ):
+                dot_cond = float(np.dot(v_xy_cmd, vel_xy)) < 0.8 * vs_n * vs_n
+                mag_cond = vc_n < 0.8 * vs_n
+                if (vs_n > 0.005) and (dot_cond or mag_cond):
                     lag = lag * self.q_ref_braking_decay
+                    q_ref_decay_active = True
+                    q_ref_decay_factor_applied = float(self.q_ref_braking_decay)
+                    q_ref_decay_reason = (
+                        "braking_dot_and_mag"
+                        if (dot_cond and mag_cond)
+                        else ("braking_dot" if dot_cond else "braking_mag")
+                    )
+                else:
+                    q_ref_decay_reason = "low_speed" if vs_n <= 0.005 else "not_braking"
+            else:
+                q_ref_decay_reason = "xy_damping_inactive" if not xy_damping_active else "decay_disabled"
             self._q_ref = q_curr_arr + np.clip(lag, -self.q_ref_lag_limit_rad, self.q_ref_lag_limit_rad)
+            q_ref_after_decay = self._q_ref.copy()
             q_ref_lag_max = float(np.max(np.abs(self._q_ref - q_curr_arr)))
         q_unclipped = self._q_ref + dq_cmd * float(dt_s)
 
@@ -861,6 +884,11 @@ class FrankaPegInHoleController:
             prev_commanded_xy_velocity_m_s=self._last_v_base_xy,
             dz_hover_m=round(float(dz_hover), 6),
             joint_acc_clipped=("joint_acceleration_limit" in clip_reasons),
+            q_ref_before_decay=tuple(round(float(v), 6) for v in q_ref_before_decay),
+            q_ref_after_decay=tuple(round(float(v), 6) for v in q_ref_after_decay),
+            q_ref_decay_active=q_ref_decay_active,
+            q_ref_decay_factor_applied=round(q_ref_decay_factor_applied, 6),
+            q_ref_decay_reason=q_ref_decay_reason,
         )
         self.last_step_result = res
         return res

@@ -1167,6 +1167,19 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
                         ),
                         "dz_hover_m": step_res.dz_hover_m,
                         "joint_acc_clipped": step_res.joint_acc_clipped,
+                        "q_ref_before_decay": (
+                            list(step_res.q_ref_before_decay)
+                            if step_res.q_ref_before_decay is not None
+                            else None
+                        ),
+                        "q_ref_after_decay": (
+                            list(step_res.q_ref_after_decay)
+                            if step_res.q_ref_after_decay is not None
+                            else None
+                        ),
+                        "q_ref_decay_active": step_res.q_ref_decay_active,
+                        "q_ref_decay_factor_applied": step_res.q_ref_decay_factor_applied,
+                        "q_ref_decay_reason": step_res.q_ref_decay_reason,
                         "clip_reasons": list(step_res.clip_reasons),
                         "step_idx": int(step_idx),
                         "telemetry_source": "measured_live_controller_step",

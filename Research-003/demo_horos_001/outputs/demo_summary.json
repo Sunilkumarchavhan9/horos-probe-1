@@ -1,0 +1,65 @@
+{
+  "demo_id": "HOROS-0.0.1-PROBE1-DEMO",
+  "source_job": "phase043-modal-smoke-26",
+  "h5_sha256": "769bcdd2e9981d7ef497bf89ca2470298585a2366f765b1559ebf099c38cf203",
+  "telemetry_sha256": "0d4c0248a541028f3285d4e07947f54a4ea1beca5cc355f09e58240de5f97983",
+  "initial_state": {
+    "ee_pos_m": [
+      0.34152,
+      0.00018,
+      0.36385
+    ],
+    "joint_positions_rad": [
+      0.00035,
+      -0.56178,
+      0.00034,
+      -2.8006,
+      -0.00155,
+      2.23385,
+      0.77997
+    ],
+    "hole_mouth_pos_m": [
+      0.5,
+      0.0,
+      0.035
+    ],
+    "initial_xy_err_mm": 161.161
+  },
+  "controller_io": {
+    "num_control_steps": 400,
+    "num_obs_frames_20hz": 80,
+    "sample_step0_action_delta_m": [
+      0.00035,
+      0.0,
+      0.0
+    ],
+    "action_shape_hdf5": [
+      80,
+      7
+    ]
+  },
+  "trajectory_summary": {
+    "min_xy_err_mm": 9.532,
+    "min_xy_err_step": 317,
+    "final_xy_err_mm": 9.93,
+    "final_x_err_mm": 0.1,
+    "final_y_err_mm": -9.93,
+    "decay_active_steps": 28
+  },
+  "safety_and_contact": {
+    "max_contact_force_n": 0.0,
+    "collisions": 0,
+    "joint_acc_clipped_steps": 0,
+    "insertion_allowed_steps": 0
+  },
+  "final_outcome": {
+    "episode_outcome": "FAILED",
+    "termination_reason": "horizon_reached_no_insertion",
+    "insertion_qualified": false
+  },
+  "frozen_gru_baseline": {
+    "config_sha256": "b07b931b2d9a41891741a64dcb02d65b9ab741dd0cf44dec41c27add42628468",
+    "checkpoint_status": "NOT_TRAINED_YET (requires multi-config dataset)"
+  },
+  "visualization_svg": "c:\\projects\\horos-probe-1\\Research-003\\demo_horos_001\\outputs\\smoke26_peg_tip_error.svg"
+}

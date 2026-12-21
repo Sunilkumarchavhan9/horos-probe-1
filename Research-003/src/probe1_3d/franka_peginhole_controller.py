@@ -81,6 +81,13 @@ class ControllerStepResult:
     xy_acceleration_limit_m_s2: float = 1.20
     q_ref_lag_max_rad: float = 0.0
     xy_damping_active: bool = False
+    q_current: Optional[Tuple[float, ...]] = None
+    q_target_minus_q_current: Optional[Tuple[float, ...]] = None
+    filtered_peg_tip_velocity_xy_m_s: Optional[Tuple[float, float]] = None
+    desired_xy_velocity_m_s: Optional[Tuple[float, float]] = None
+    prev_commanded_xy_velocity_m_s: Optional[Tuple[float, float]] = None
+    dz_hover_m: float = 0.0
+    joint_acc_clipped: bool = False
 
 
 def _rot_x(a: float) -> np.ndarray:
@@ -359,6 +366,8 @@ class FrankaPegInHoleController:
         self._vel_ema: Optional[np.ndarray] = None
         self._prev_v_cmd_xy: Optional[np.ndarray] = None
         self._hover_descending: bool = False
+        self._last_v_des_xy: Optional[Tuple[float, float]] = None
+        self._last_v_base_xy: Optional[Tuple[float, float]] = None
         self.last_step_result: Optional[ControllerStepResult] = None
 
     def reset(self, seed: int) -> None:
@@ -369,6 +378,8 @@ class FrankaPegInHoleController:
         self._vel_ema = None
         self._prev_v_cmd_xy = None
         self._hover_descending = False
+        self._last_v_des_xy = None
+        self._last_v_base_xy = None
         self.last_step_result = None
 
     def _compute_damped_xy_command(
@@ -397,6 +408,8 @@ class FrankaPegInHoleController:
             if (self.enable_sign_aware_braking and self._prev_v_cmd_xy is not None)
             else vel_xy
         )
+        self._last_v_des_xy = (round(float(v_des[0]), 6), round(float(v_des[1]), 6))
+        self._last_v_base_xy = (round(float(v_base[0]), 6), round(float(v_base[1]), 6))
         a_cmd = (v_des - v_base) / float(dt_s)
         a_norm = float(np.linalg.norm(a_cmd))
         if a_norm > self.xy_acceleration_limit_m_s2 > 0.0:
@@ -621,7 +634,10 @@ class FrankaPegInHoleController:
         dx_ee = np.zeros((3,), dtype=np.float32)
         v_xy_cmd = np.zeros((2,), dtype=np.float32)
         a_xy_cmd = np.zeros((2,), dtype=np.float32)
+        dz_hover = 0.0
         xy_damping_active = False
+        self._last_v_des_xy = None
+        self._last_v_base_xy = None
         descent_gate_active = True
         descent_gate_reason = ""
         controller_state = ""
@@ -828,6 +844,13 @@ class FrankaPegInHoleController:
             xy_acceleration_limit_m_s2=self.xy_acceleration_limit_m_s2,
             q_ref_lag_max_rad=round(q_ref_lag_max, 6),
             xy_damping_active=xy_damping_active,
+            q_current=tuple(round(float(v), 6) for v in q_curr_arr),
+            q_target_minus_q_current=tuple(round(float(v), 6) for v in (q_target - q_curr_arr)),
+            filtered_peg_tip_velocity_xy_m_s=(round(float(vel_xy[0]), 6), round(float(vel_xy[1]), 6)),
+            desired_xy_velocity_m_s=self._last_v_des_xy,
+            prev_commanded_xy_velocity_m_s=self._last_v_base_xy,
+            dz_hover_m=round(float(dz_hover), 6),
+            joint_acc_clipped=("joint_acceleration_limit" in clip_reasons),
         )
         self.last_step_result = res
         return res

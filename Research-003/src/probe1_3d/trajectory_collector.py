@@ -1143,6 +1143,33 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
                         "xy_acceleration_limit_m_s2": step_res.xy_acceleration_limit_m_s2,
                         "q_ref_lag_max_rad": step_res.q_ref_lag_max_rad,
                         "xy_damping_active": step_res.xy_damping_active,
+                        "q_target": [round(float(v), 6) for v in step_res.q_target],
+                        "q_current": list(step_res.q_current) if step_res.q_current is not None else None,
+                        "q_target_minus_q_current": (
+                            list(step_res.q_target_minus_q_current)
+                            if step_res.q_target_minus_q_current is not None
+                            else None
+                        ),
+                        "filtered_peg_tip_velocity_xy_m_s": (
+                            list(step_res.filtered_peg_tip_velocity_xy_m_s)
+                            if step_res.filtered_peg_tip_velocity_xy_m_s is not None
+                            else None
+                        ),
+                        "desired_xy_velocity_m_s": (
+                            list(step_res.desired_xy_velocity_m_s)
+                            if step_res.desired_xy_velocity_m_s is not None
+                            else None
+                        ),
+                        "prev_commanded_xy_velocity_m_s": (
+                            list(step_res.prev_commanded_xy_velocity_m_s)
+                            if step_res.prev_commanded_xy_velocity_m_s is not None
+                            else None
+                        ),
+                        "dz_hover_m": step_res.dz_hover_m,
+                        "joint_acc_clipped": step_res.joint_acc_clipped,
+                        "clip_reasons": list(step_res.clip_reasons),
+                        "step_idx": int(step_idx),
+                        "telemetry_source": "measured_live_controller_step",
                     }
                 )
                 cf_hist.append(contact_force)
@@ -1186,6 +1213,7 @@ class IsaacLabEpisodeBackend:  # pragma: no cover - requires live Isaac Sim 5.1.
             "failure_category": fail_cat,
             "recovery_outcome": rec_outcome,
             "geometry_summary": geometry_summary,
+            "controller_telemetry_history": ctrl_telemetry_hist,
         }
 
 
@@ -1431,10 +1459,29 @@ def collect_franka_peginhole_trajectories(
                     _serialize_hdf5,
                 )
                 geom_summary = raw.get("geometry_summary") or {}
+                tel_hist = raw.get("controller_telemetry_history")
+                tel_path: Optional[Path] = None
+                if isinstance(tel_hist, list) and tel_hist:
+                    tel_path = episodes_dir / f"{ep_spec.episode_id}_telemetry.json"
+                    tmp_tel = tel_path.with_suffix(".json.tmp")
+                    tmp_tel.write_text(
+                        json.dumps(
+                            {
+                                "episode_id": ep_spec.episode_id,
+                                "num_control_steps": len(tel_hist),
+                                "telemetry_source": "measured_live_controller_step",
+                                "frames": tel_hist,
+                            },
+                            indent=2,
+                        ),
+                        encoding="utf-8",
+                    )
+                    os.replace(tmp_tel, tel_path)
                 manifest_records.append(
                     {
                         **asdict(rec),
                         "hdf5_path": str(h5_path),
+                        "telemetry_path": str(tel_path) if tel_path is not None else None,
                         "num_control_steps": len(bundle.steps),
                         "episode_duration_s": round(float(bundle.steps[-1].timestamp_s), 6),
                         "control_hz": int(bundle.steps[0].control_hz),

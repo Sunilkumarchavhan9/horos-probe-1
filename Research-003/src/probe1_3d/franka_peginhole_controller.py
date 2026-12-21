@@ -319,6 +319,8 @@ class FrankaPegInHoleController:
         velocity_ema_alpha: float = 0.6,
         q_ref_lag_limit_rad: float = 0.03,
         tip_offset_local_m: Tuple[float, float, float] = DEFAULT_PEG_TIP_OFFSET_LOCAL_M,
+        enable_sign_aware_braking: bool = True,
+        hover_max_lateral_speed_m_s: Optional[float] = 0.03,
     ) -> None:
         self.contact_force_threshold_n = contact_force_threshold_n
         self.damping = damping
@@ -337,6 +339,10 @@ class FrankaPegInHoleController:
         self.xy_step_limit_m = float(xy_step_limit_m)
         self.velocity_ema_alpha = float(velocity_ema_alpha)
         self.q_ref_lag_limit_rad = float(q_ref_lag_limit_rad)
+        self.enable_sign_aware_braking = bool(enable_sign_aware_braking)
+        self.hover_max_lateral_speed_m_s = (
+            None if hover_max_lateral_speed_m_s is None else float(hover_max_lateral_speed_m_s)
+        )
         self.tip_offset_local_m: Tuple[float, float, float] = (
             float(tip_offset_local_m[0]),
             float(tip_offset_local_m[1]),
@@ -351,6 +357,8 @@ class FrankaPegInHoleController:
         self._prev_dq = np.zeros((7,), dtype=np.float32)
         self._q_ref: Optional[np.ndarray] = None
         self._vel_ema: Optional[np.ndarray] = None
+        self._prev_v_cmd_xy: Optional[np.ndarray] = None
+        self._hover_descending: bool = False
         self.last_step_result: Optional[ControllerStepResult] = None
 
     def reset(self, seed: int) -> None:
@@ -359,6 +367,8 @@ class FrankaPegInHoleController:
         self._prev_dq = np.zeros((7,), dtype=np.float32)
         self._q_ref = None
         self._vel_ema = None
+        self._prev_v_cmd_xy = None
+        self._hover_descending = False
         self.last_step_result = None
 
     def _compute_damped_xy_command(
@@ -382,13 +392,31 @@ class FrankaPegInHoleController:
         if v_des_norm > v_limit > 0.0:
             v_des = v_des * (v_limit / v_des_norm)
 
-        a_cmd = (v_des - vel_xy) / float(dt_s)
+        v_base = (
+            self._prev_v_cmd_xy
+            if (self.enable_sign_aware_braking and self._prev_v_cmd_xy is not None)
+            else vel_xy
+        )
+        a_cmd = (v_des - v_base) / float(dt_s)
         a_norm = float(np.linalg.norm(a_cmd))
         if a_norm > self.xy_acceleration_limit_m_s2 > 0.0:
             a_cmd = a_cmd * (self.xy_acceleration_limit_m_s2 / a_norm)
-            v_cmd = vel_xy + a_cmd * float(dt_s)
+            v_cmd = v_base + a_cmd * float(dt_s)
         else:
             v_cmd = v_des
+
+        if self.enable_sign_aware_braking:
+            v_cmd = v_cmd.copy()
+            for ax in range(2):
+                # Do not allow bounded braking to flip sign away from target or grow away from target
+                if pos_err_xy[ax] != 0.0 and (v_cmd[ax] * pos_err_xy[ax] < 0.0):
+                    if v_base[ax] * pos_err_xy[ax] >= 0.0:
+                        v_cmd[ax] = 0.0
+                    elif abs(v_cmd[ax]) > abs(v_base[ax]):
+                        v_cmd[ax] = v_base[ax]
+                if abs(v_cmd[ax]) < 1e-4 and abs(v_des[ax]) < 1e-4:
+                    v_cmd[ax] = 0.0
+            a_cmd = (v_cmd - v_base) / float(dt_s)
 
         # Ensure v_cmd also respects speed & step limits
         v_norm = float(np.linalg.norm(v_cmd))
@@ -400,6 +428,7 @@ class FrankaPegInHoleController:
         if dx_norm > self.xy_step_limit_m > 0.0:
             dx_xy = dx_xy * (self.xy_step_limit_m / dx_norm)
             v_cmd = dx_xy / float(dt_s)
+        self._prev_v_cmd_xy = v_cmd.astype(np.float32).copy()
         return dx_xy.astype(np.float32), v_cmd.astype(np.float32), a_cmd.astype(np.float32)
 
     def compute_safe_action(
@@ -669,8 +698,22 @@ class FrankaPegInHoleController:
         elif float(tip_arr[2]) > hover_z + self.hover_band_m:
             stage = "alignment"
             controller_state = "SAFE_HOVER"
-            descent_gate_reason = "descending_to_safe_hover_plane_only"
-            dz_hover = -min(0.004 * scale_ratio, max(0.0, float(tip_arr[2]) - hover_z))
+            lat_speed = float(np.linalg.norm(vel_xy))
+            if self.hover_max_lateral_speed_m_s is None:
+                allow_hover_descent = True
+            else:
+                hyst = 0.005
+                if self._hover_descending:
+                    allow_hover_descent = lat_speed <= (self.hover_max_lateral_speed_m_s + hyst)
+                else:
+                    allow_hover_descent = lat_speed <= self.hover_max_lateral_speed_m_s
+                self._hover_descending = allow_hover_descent
+            if allow_hover_descent:
+                descent_gate_reason = "descending_to_safe_hover_plane_only"
+                dz_hover = -min(0.004 * scale_ratio, max(0.0, float(tip_arr[2]) - hover_z))
+            else:
+                descent_gate_reason = "holding_altitude_for_lateral_speed_gate"
+                dz_hover = 0.0
             dx_xy, v_xy_cmd, a_xy_cmd = self._compute_damped_xy_command(
                 pos_err_xy, vel_xy, dt_s=dt_s, scale_ratio=scale_ratio
             )

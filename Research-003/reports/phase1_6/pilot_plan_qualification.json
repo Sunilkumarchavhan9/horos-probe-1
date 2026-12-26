@@ -1,0 +1,16 @@
+{
+  "schema_version": "probe1_p16_plan_qualification_v1.0",
+  "passed": true,
+  "num_episodes": 100,
+  "scenario_counts": {
+    "initial_and_target_perturbation": 20,
+    "multi_joint_coordinated": 20,
+    "nominal_approach": 20,
+    "safe_contact_approach_retract": 20,
+    "single_joint_excitation": 20
+  },
+  "simulator_data_collected": false,
+  "unique_seeds": 100,
+  "unique_episode_ids": 100,
+  "errors": []
+}

@@ -32,11 +32,30 @@ from probe1_3d.franka_peginhole_controller import (
 
 # 1. Physically known / repo-configured constants
 FRANKA_NUM_DOF = 7
+FRANKA_JOINT_NAMES: Tuple[str, ...] = (
+    "panda_joint1",
+    "panda_joint2",
+    "panda_joint3",
+    "panda_joint4",
+    "panda_joint5",
+    "panda_joint6",
+    "panda_joint7",
+)
 DEFAULT_PHYSICS_DT_S = 0.002
 DEFAULT_DECIMATION = 5
 DEFAULT_PEG_MASS_KG = 0.350
 DEFAULT_GRAVITY_M_S2 = 9.81
 DEFAULT_JOINT_VEL_LIMIT_RAD_S = 2.175
+
+UNITS_CONVENTION: Dict[str, str] = {
+    "joint_position": "rad",
+    "joint_velocity": "rad/s",
+    "joint_acceleration": "rad/s^2",
+    "torque_effort": "N*m (effective normalized when unverified)",
+    "time": "s",
+    "mass": "kg",
+    "gravity": "m/s^2",
+}
 
 
 @dataclass(frozen=True)
@@ -127,7 +146,15 @@ class CoupledFrankaPlantConfig:
 
 
 class CoupledFrankaPlant:
-    """Deterministic coupled 7-DoF articulation simulator using RK2/substep integration."""
+    """Deterministic coupled 7-DoF articulation simulator using semi-implicit Euler integration.
+
+    NOTE: This is an *effective* coupled model (``is_physical_urdf_model = False``).
+    It does NOT replace a URDF-derived rigid-body inertia/Coriolis model until the
+    actual Franka Panda URDF inertial tensors and live ``FRANKA_PANDA_CFG`` actuator
+    constants are captured and verified.
+    """
+
+    is_physical_urdf_model: bool = False
 
     def __init__(self, config: CoupledFrankaPlantConfig) -> None:
         self.cfg = config
@@ -140,12 +167,26 @@ class CoupledFrankaPlant:
         self._coul = np.asarray(config.coulomb_friction, dtype=np.float64)
         self._visc = np.asarray(config.viscous_friction, dtype=np.float64)
 
+    @staticmethod
+    def _validate_vec7(name: str, arr: np.ndarray) -> np.ndarray:
+        vec = np.asarray(arr, dtype=np.float64).reshape(FRANKA_NUM_DOF)
+        if not np.all(np.isfinite(vec)):
+            raise ValueError(f"{name} must contain only finite values, got {vec!r}.")
+        return vec
+
+    def kinetic_energy(self, q: np.ndarray, dq: np.ndarray) -> float:
+        """Compute instantaneous generalized kinetic energy T = 0.5 * dq^T M(q) dq."""
+        q_vec = self._validate_vec7("q", q)
+        dq_vec = self._validate_vec7("dq", dq)
+        M = self.mass_matrix(q_vec)
+        return float(0.5 * dq_vec @ M @ dq_vec)
+
     def mass_matrix(self, q: np.ndarray) -> np.ndarray:
         """Compute symmetric positive-definite effective mass matrix M(q) (7x7).
 
         Built as M(q) = diag(I_eff) + sum_k r_k r_k^T so SPD holds for all finite parameters.
         """
-        q_arr = np.asarray(q, dtype=np.float64).reshape(FRANKA_NUM_DOF)
+        q_arr = self._validate_vec7("q", q)
         M = np.diag(self._i_base.copy())
         # Slight configuration dependence from cos(q1 - q3) on pitch/arm inertia
         cfg_mod = 1.0 + 0.05 * math.cos(float(q_arr[1] - q_arr[3]))
@@ -168,7 +209,7 @@ class CoupledFrankaPlant:
     def coriolis_torque(self, q: np.ndarray, dq: np.ndarray) -> np.ndarray:
         """Compute effective velocity-dependent cross-coupling torque C(q, dq) dq."""
         _ = q
-        dq_arr = np.asarray(dq, dtype=np.float64).reshape(FRANKA_NUM_DOF)
+        dq_arr = self._validate_vec7("dq", dq)
         tau_c = np.zeros(FRANKA_NUM_DOF, dtype=np.float64)
         tau_c[6] += self.cfg.coriolis_j0_on_j6 * dq_arr[0]
         tau_c[6] += self.cfg.coriolis_j2_on_j6 * dq_arr[2]
@@ -177,7 +218,7 @@ class CoupledFrankaPlant:
 
     def gravity_torque(self, q: np.ndarray) -> np.ndarray:
         """Compute static bias plus optional peg gravity moment on pitch joints (J1, J3, J5)."""
-        q_arr = np.asarray(q, dtype=np.float64).reshape(FRANKA_NUM_DOF)
+        q_arr = self._validate_vec7("q", q)
         g = -self._bias.copy()  # g(q) enters on LHS: M*qdd + C*dq + g + tau_f = tau_act
         if abs(self.cfg.peg_gravity_gain) > 1e-12:
             m_g = self.cfg.peg_mass_kg * DEFAULT_GRAVITY_M_S2 * self.cfg.peg_gravity_gain
@@ -187,16 +228,45 @@ class CoupledFrankaPlant:
         return g
 
     def friction_torque(self, dq: np.ndarray) -> np.ndarray:
-        dq_arr = np.asarray(dq, dtype=np.float64).reshape(FRANKA_NUM_DOF)
+        dq_arr = self._validate_vec7("dq", dq)
         eps = max(float(self.cfg.friction_tanh_eps), 1e-4)
         return self._coul * np.tanh(dq_arr / eps) + self._visc * dq_arr
 
-    def actuator_torque(self, q: np.ndarray, dq: np.ndarray, q_target: np.ndarray) -> Tuple[np.ndarray, bool]:
-        """Compute saturated PD drive torque tau_actuator and saturation flag."""
-        raw_tau = self._kp * (q_target - q) - self._kd * dq
+    def actuator_torque_with_mask(
+        self,
+        q: np.ndarray,
+        dq: np.ndarray,
+        q_target: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Compute saturated PD drive torque and per-joint boolean saturation mask."""
+        q_vec = self._validate_vec7("q", q)
+        dq_vec = self._validate_vec7("dq", dq)
+        qt_vec = self._validate_vec7("q_target", q_target)
+        raw_tau = self._kp * (qt_vec - q_vec) - self._kd * dq_vec
         sat_tau = np.clip(raw_tau, -self._tau_lim, self._tau_lim)
-        saturated = bool(np.any(np.abs(sat_tau - raw_tau) > 1e-9))
-        return sat_tau, saturated
+        sat_mask = np.abs(sat_tau - raw_tau) > 1e-9
+        return sat_tau, sat_mask
+
+    def actuator_torque(self, q: np.ndarray, dq: np.ndarray, q_target: np.ndarray) -> Tuple[np.ndarray, bool]:
+        """Compute saturated PD drive torque tau_actuator and scalar saturation flag."""
+        sat_tau, sat_mask = self.actuator_torque_with_mask(q, dq, q_target)
+        return sat_tau, bool(np.any(sat_mask))
+
+    def compute_acceleration(
+        self,
+        q: np.ndarray,
+        dq: np.ndarray,
+        q_target: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Solve M(q) qdd = tau_act - C(q, dq) dq - g(q) - tau_friction."""
+        q_vec = self._validate_vec7("q", q)
+        dq_vec = self._validate_vec7("dq", dq)
+        qt_vec = self._validate_vec7("q_target", q_target)
+        M = self.mass_matrix(q_vec)
+        tau_act, sat_mask = self.actuator_torque_with_mask(q_vec, dq_vec, qt_vec)
+        rhs = tau_act - self.coriolis_torque(q_vec, dq_vec) - self.gravity_torque(q_vec) - self.friction_torque(dq_vec)
+        qdd = np.linalg.solve(M, rhs)
+        return qdd, tau_act, sat_mask
 
     def step_substep(
         self,
@@ -207,13 +277,14 @@ class CoupledFrankaPlant:
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
         """Advance one physics substep using semi-implicit Euler with coupled M(q) solve."""
         dt = float(self.cfg.physics_dt_s if dt_s is None else dt_s)
-        M = self.mass_matrix(q)
-        tau_act, sat = self.actuator_torque(q, dq, q_target)
-        rhs = tau_act - self.coriolis_torque(q, dq) - self.gravity_torque(q) - self.friction_torque(dq)
-        qdd = np.linalg.solve(M, rhs)
-        dq_next = np.clip(dq + qdd * dt, -self._vel_lim, self._vel_lim)
-        q_next = np.clip(q + dq_next * dt, FRANKA_JOINT_LOWER_RAD, FRANKA_JOINT_UPPER_RAD)
-        return q_next, dq_next, tau_act, sat
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError(f"dt_s must be finite and > 0, got {dt_s!r}.")
+        qdd, tau_act, sat_mask = self.compute_acceleration(q, dq, q_target)
+        q_vec = np.asarray(q, dtype=np.float64).reshape(FRANKA_NUM_DOF)
+        dq_vec = np.asarray(dq, dtype=np.float64).reshape(FRANKA_NUM_DOF)
+        dq_next = np.clip(dq_vec + qdd * dt, -self._vel_lim, self._vel_lim)
+        q_next = np.clip(q_vec + dq_next * dt, FRANKA_JOINT_LOWER_RAD, FRANKA_JOINT_UPPER_RAD)
+        return q_next, dq_next, tau_act, bool(np.any(sat_mask))
 
     def rollout_open_loop(
         self,
@@ -223,26 +294,42 @@ class CoupledFrankaPlant:
     ) -> Dict[str, np.ndarray]:
         """Roll out recorded 100 Hz q_target sequence across all steps."""
         qt_arr = np.asarray(q_targets, dtype=np.float64)
+        if qt_arr.ndim != 2 or qt_arr.shape[1] != FRANKA_NUM_DOF:
+            raise ValueError(f"q_targets must have shape (N, {FRANKA_NUM_DOF}), got {qt_arr.shape}.")
+        if not np.all(np.isfinite(qt_arr)):
+            raise ValueError("q_targets must contain only finite values.")
         n = qt_arr.shape[0]
-        q = np.asarray(q0, dtype=np.float64).copy()
-        dq = np.zeros(FRANKA_NUM_DOF, dtype=np.float64) if dq0 is None else np.asarray(dq0, dtype=np.float64).copy()
+        q = self._validate_vec7("q0", q0).copy()
+        dq = np.zeros(FRANKA_NUM_DOF, dtype=np.float64) if dq0 is None else self._validate_vec7("dq0", dq0).copy()
         q_hist = np.zeros((n, FRANKA_NUM_DOF), dtype=np.float64)
         dq_hist = np.zeros((n, FRANKA_NUM_DOF), dtype=np.float64)
+        qdd_hist = np.zeros((n, FRANKA_NUM_DOF), dtype=np.float64)
         tau_hist = np.zeros((n, FRANKA_NUM_DOF), dtype=np.float64)
         sat_hist = np.zeros(n, dtype=bool)
+        sat_joint_hist = np.zeros((n, FRANKA_NUM_DOF), dtype=bool)
+        ctrl_dt = float(self.cfg.physics_dt_s) * float(self.cfg.decimation)
+        timestamps = np.arange(n, dtype=np.float64) * ctrl_dt
         for k in range(n):
             q_hist[k] = q
             dq_hist[k] = dq
-            sat_any = False
+            sat_any_joint = np.zeros(FRANKA_NUM_DOF, dtype=bool)
             tau_last = np.zeros(FRANKA_NUM_DOF, dtype=np.float64)
+            qdd_last = np.zeros(FRANKA_NUM_DOF, dtype=np.float64)
             for _ in range(self.cfg.decimation):
-                q, dq, tau_last, sat = self.step_substep(q, dq, qt_arr[k], self.cfg.physics_dt_s)
-                sat_any = sat_any or sat
+                qdd_last, tau_last, sat_mask = self.compute_acceleration(q, dq, qt_arr[k])
+                dq = np.clip(dq + qdd_last * self.cfg.physics_dt_s, -self._vel_lim, self._vel_lim)
+                q = np.clip(q + dq * self.cfg.physics_dt_s, FRANKA_JOINT_LOWER_RAD, FRANKA_JOINT_UPPER_RAD)
+                sat_any_joint |= sat_mask
+            qdd_hist[k] = qdd_last
             tau_hist[k] = tau_last
-            sat_hist[k] = sat_any
+            sat_joint_hist[k] = sat_any_joint
+            sat_hist[k] = bool(np.any(sat_any_joint))
         return {
+            "timestamp_s": timestamps,
             "q_rad": q_hist,
             "dq_rad_s": dq_hist,
+            "qdd_rad_s2": qdd_hist,
             "tau_act": tau_hist,
             "saturated": sat_hist,
+            "saturated_per_joint": sat_joint_hist,
         }

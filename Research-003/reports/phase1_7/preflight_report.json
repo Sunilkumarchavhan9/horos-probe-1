@@ -1,0 +1,20 @@
+{
+  "schema_version": "probe1_p17_preflight_report_v1.0",
+  "config_valid": true,
+  "auth_locks": {
+    "ok": true,
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0
+  },
+  "manifest_hash_verified": true,
+  "runtime": {
+    "torch_available": false,
+    "torch_version": null,
+    "cuda_available": false,
+    "isaacsim_available": false,
+    "isaaclab_available": false
+  },
+  "real_pilot_collected": false,
+  "status": "RUNTIME_BLOCKED",
+  "errors": []
+}

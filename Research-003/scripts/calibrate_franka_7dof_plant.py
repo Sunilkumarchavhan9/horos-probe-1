@@ -7,12 +7,13 @@ Does NOT modify any original artifacts, safety limits, controller code, or froze
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
 from pathlib import Path
 import sys
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import h5py
 import numpy as np
@@ -304,16 +305,34 @@ def write_svg(path: Path, title: str, true_vals: np.ndarray, sim_pd: np.ndarray,
     path.write_text(svg, encoding="utf-8")
 
 
-def main() -> int:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    datasets = {name: load_smoke_dataset(name, path) for name, path in SMOKE_RUNS.items()}
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Offline diagonal 7-DoF Franka plant calibration & LOSO validation."
+    )
+    parser.add_argument("--experiments-dir", type=Path, default=EXP_DIR, help="Root experiments directory.")
+    parser.add_argument("--output-dir", type=Path, default=OUT_DIR, help="Directory for calibration JSON outputs.")
+    parser.add_argument("--report-dir", type=Path, default=REPORT_DIR, help="Directory for SVG comparison plots.")
+    args = parser.parse_args(argv)
+
+    exp_dir: Path = args.experiments_dir
+    out_dir: Path = args.output_dir
+    report_dir: Path = args.report_dir
+    smoke_runs = {
+        "smoke22": exp_dir / "phase043_modal_smoke_22_artifacts" / "phase043-modal-smoke-22",
+        "smoke24": exp_dir / "phase043_modal_smoke_24_artifacts" / "phase043-modal-smoke-24",
+        "smoke26": exp_dir / "phase043_modal_smoke_26_artifacts" / "phase043-modal-smoke-26",
+    }
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report_dir.mkdir(parents=True, exist_ok=True)
+    datasets = {name: load_smoke_dataset(name, path) for name, path in smoke_runs.items()}
 
     # Save machine-readable dataset provenance manifest
     dataset_meta = {
         name: {k: v for k, v in ds.items() if k not in ("q_curr", "q_targ", "q_ref_before_decay", "dq_fd", "tip_vel", "xy_err", "r_err", "frames")}
         for name, ds in datasets.items()
     }
-    (OUT_DIR / "calibration_dataset_manifest.json").write_text(json.dumps(dataset_meta, indent=2), encoding="utf-8")
+    (out_dir / "calibration_dataset_manifest.json").write_text(json.dumps(dataset_meta, indent=2), encoding="utf-8")
 
     # Baseline uncalibrated plants
     pd_kp, pd_kd = np.full(7, 18.0), np.full(7, 2.6)
@@ -360,7 +379,7 @@ def main() -> int:
 
     # Full fit across all 3 runs for calibrated_plant_params.json
     full_params = fit_full_plant([datasets["smoke22"], datasets["smoke24"], datasets["smoke26"]])
-    (OUT_DIR / "calibrated_plant_params.json").write_text(json.dumps(full_params, indent=2), encoding="utf-8")
+    (out_dir / "calibrated_plant_params.json").write_text(json.dumps(full_params, indent=2), encoding="utf-8")
 
     # Closed-loop replay of accepted Smoke-25 controller on calibrated plant
     cl_smoke25 = replay_closed_loop_smoke25(full_params)
@@ -371,13 +390,13 @@ def main() -> int:
         "full_fit_params": full_params,
         "closed_loop_smoke25_on_calibrated_plant": cl_smoke25,
     }
-    (OUT_DIR / "calibration_loso_results.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    (out_dir / "calibration_loso_results.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     # Plots for held-out Smoke-26 (Exp A)
     s26 = datasets["smoke26"]
     qp26, _ = simulate_joint_open_loop(s26["q_targ"], s26["q_curr"][0], np.zeros(7), pd_kp, pd_kd, pd_z, pd_z)
-    write_svg(REPORT_DIR / "calibrated_plant_j0_fit.svg", "Held-Out Smoke-26 — J0 Position (Exp A: Fit on Smoke-22 + Smoke-24)", s26["q_curr"][:, 0], qp26[:, 0], heldout_s26_q[:, 0], "J0 Angle (rad)")
-    write_svg(REPORT_DIR / "calibrated_plant_j6_fit.svg", "Held-Out Smoke-26 — J6 Position (Exp A: Fit on Smoke-22 + Smoke-24)", s26["q_curr"][:, 6], qp26[:, 6], heldout_s26_q[:, 6], "J6 Angle (rad)")
+    write_svg(report_dir / "calibrated_plant_j0_fit.svg", "Held-Out Smoke-26 — J0 Position (Exp A: Fit on Smoke-22 + Smoke-24)", s26["q_curr"][:, 0], qp26[:, 0], heldout_s26_q[:, 0], "J0 Angle (rad)")
+    write_svg(report_dir / "calibrated_plant_j6_fit.svg", "Held-Out Smoke-26 — J6 Position (Exp A: Fit on Smoke-22 + Smoke-24)", s26["q_curr"][:, 6], qp26[:, 6], heldout_s26_q[:, 6], "J6 Angle (rad)")
 
     print(json.dumps(summary, indent=2))
     return 0

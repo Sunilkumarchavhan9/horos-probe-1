@@ -13,12 +13,19 @@ Strictly fail-closed:
 from __future__ import annotations
 
 import argparse
+import ctypes
+import hashlib
+import importlib
+import importlib.metadata
 import importlib.util
 import json
 import math
+import os
 from pathlib import Path
 import platform
-from typing import Any, Dict, List, Optional
+import shutil
+import subprocess
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -34,58 +41,227 @@ EXPECTED_OBS_FRAMES = 80
 EXPECTED_PHYSICS_HZ = 500
 EXPECTED_CONTROL_HZ = 100
 EXPECTED_OBS_HZ = 20
+EXPECTED_SUBSTEPS_PER_CONTROL = EXPECTED_PHYSICS_HZ // EXPECTED_CONTROL_HZ
 TARGET_VRAM_MIB = 24000
 TARGET_RAM_GB = 32.0
+PINNED_UBUNTU_VERSION = "22.04"
+PINNED_ISAACSIM_VERSION = "5.1.0"
+PINNED_ISAACLAB_VERSION = "2.3.2"
+PINNED_TORCH_VERSION = "2.7.0"
+REQUIRED_AVAILABILITY_KEYS: Tuple[str, ...] = (
+    "applied_torque_nm",
+    "computed_torque_nm",
+    "contact_force_n",
+    "wrench_6d",
+)
 
 
-def probe_simulator_runtime() -> Dict[str, Any]:
-    """Read-only hardware & Isaac Sim 5.1.0 / Isaac Lab 2.3.2 runtime probe."""
+def _detect_linux_distro() -> Tuple[Optional[str], Optional[str]]:
+    """Read /etc/os-release on Linux without external dependencies."""
+    os_release = Path("/etc/os-release")
+    if not os_release.is_file():
+        return None, None
+    data: Dict[str, str] = {}
+    for line in os_release.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            data[k.strip()] = v.strip().strip('"')
+    return data.get("ID"), data.get("VERSION_ID")
+
+
+def _detect_system_ram_gb() -> Optional[float]:
+    """Read total physical system RAM in GiB (read-only)."""
     sys_name = platform.system()
-    has_isaacsim = importlib.util.find_spec("isaacsim") is not None
-    has_isaaclab = importlib.util.find_spec("isaaclab") is not None
-    has_torch = importlib.util.find_spec("torch") is not None
+    if sys_name == "Linux":
+        meminfo = Path("/proc/meminfo")
+        if meminfo.is_file():
+            for line in meminfo.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return round(int(parts[1]) / (1024 ** 2), 2)
+    elif sys_name == "Windows":
+        class _MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+        stat = _MEMORYSTATUSEX()
+        stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            return round(stat.ullTotalPhys / (1024 ** 3), 2)
+    return None
 
-    gpu_name: Optional[str] = None
-    vram_mib: Optional[float] = None
-    cuda_ok = False
-    torch_ver: Optional[str] = None
-    if has_torch:
-        import torch  # type: ignore
 
-        torch_ver = str(torch.__version__)
-        cuda_ok = bool(torch.cuda.is_available())
-        if cuda_ok:
-            props = torch.cuda.get_device_properties(0)
-            gpu_name = props.name
-            vram_mib = round(props.total_memory / (1024 ** 2), 1)
+def _detect_nvidia_driver() -> Optional[str]:
+    """Query nvidia-smi for host driver version (read-only)."""
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return None
+    try:
+        proc = subprocess.run(
+            [smi, "--query-gpu=driver_version", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            first = proc.stdout.strip().splitlines()
+            if first:
+                return first[0].strip()
+    except Exception:
+        return None
+    return None
 
+
+def _detect_package_version(dist_names: Tuple[str, ...], module_name: str) -> Optional[str]:
+    """Resolve exact installed package version via metadata or module __version__."""
+    for dist in dist_names:
+        try:
+            ver = importlib.metadata.version(dist)
+            if ver:
+                return str(ver).strip()
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        except Exception:
+            continue
+    try:
+        if importlib.util.find_spec(module_name) is not None:
+            mod = importlib.import_module(module_name)
+            ver = getattr(mod, "__version__", None)
+            if ver:
+                return str(ver).strip()
+    except Exception:
+        return None
+    return None
+
+
+def _normalize_ver(ver: Optional[str]) -> Optional[str]:
+    if not ver:
+        return None
+    s = str(ver).strip().lstrip("vV")
+    return s.split("+", 1)[0]
+
+
+def evaluate_runtime_qualification(
+    snapshot: Dict[str, Any],
+    *,
+    required_os: str = "Linux",
+    required_distro_id: str = "ubuntu",
+    required_distro_version: str = PINNED_UBUNTU_VERSION,
+    required_isaacsim_version: str = PINNED_ISAACSIM_VERSION,
+    required_isaaclab_version: str = PINNED_ISAACLAB_VERSION,
+    required_torch_version: str = PINNED_TORCH_VERSION,
+    min_vram_mib: float = TARGET_VRAM_MIB,
+    min_ram_gb: float = TARGET_RAM_GB,
+    require_headless_renderer: bool = True,
+) -> Dict[str, Any]:
+    """Pure, deterministic fail-closed evaluator for runtime qualification snapshots.
+
+    Never treats bare module importability as proof of version compatibility.
+    """
     blockers: List[str] = []
-    if sys_name != "Linux":
-        blockers.append(f"os_mismatch: detected {sys_name!r}, target is Ubuntu 22.04 Linux.")
-    if not has_isaacsim:
-        blockers.append("isaacsim_5_1_0_missing")
-    if not has_isaaclab:
-        blockers.append("isaaclab_2_3_2_missing")
-    if vram_mib is not None and vram_mib < TARGET_VRAM_MIB:
-        blockers.append(f"vram_below_target: {vram_mib} MiB < {TARGET_VRAM_MIB} MiB target.")
 
-    ready = has_isaacsim and has_isaaclab and sys_name == "Linux"
-    verdict = (
-        "SIMULATOR_RUNTIME_READY"
-        if ready
-        else ("REMOTE_GPU_REQUIRED" if (sys_name != "Linux" or (vram_mib is not None and vram_mib < TARGET_VRAM_MIB)) else "SIMULATOR_RUNTIME_BLOCKED")
+    sys_name = snapshot.get("system")
+    distro_id = (snapshot.get("distro_id") or "").lower() or None
+    distro_ver = snapshot.get("distro_version")
+    if sys_name != required_os:
+        blockers.append(f"os_mismatch: detected {sys_name!r}, required {required_os!r} ({required_distro_id} {required_distro_version}).")
+    else:
+        if distro_id != required_distro_id or distro_ver != required_distro_version:
+            blockers.append(
+                f"distro_mismatch: detected {distro_id!r} {distro_ver!r}, required {required_distro_id!r} {required_distro_version!r}."
+            )
+
+    if not snapshot.get("isaacsim_available"):
+        blockers.append("isaacsim_5_1_0_missing")
+    else:
+        sim_ver = _normalize_ver(snapshot.get("isaacsim_version"))
+        if sim_ver != required_isaacsim_version:
+            blockers.append(
+                f"isaacsim_version_mismatch: detected {snapshot.get('isaacsim_version')!r}, required {required_isaacsim_version!r}."
+            )
+
+    if not snapshot.get("isaaclab_available"):
+        blockers.append("isaaclab_2_3_2_missing")
+    else:
+        lab_ver = _normalize_ver(snapshot.get("isaaclab_version"))
+        if lab_ver != required_isaaclab_version:
+            blockers.append(
+                f"isaaclab_version_mismatch: detected {snapshot.get('isaaclab_version')!r}, required {required_isaaclab_version!r}."
+            )
+
+    torch_ver = _normalize_ver(snapshot.get("torch_version"))
+    if torch_ver is None:
+        blockers.append("torch_missing")
+    elif torch_ver != required_torch_version:
+        blockers.append(
+            f"torch_version_mismatch: detected {snapshot.get('torch_version')!r}, required {required_torch_version!r}."
+        )
+
+    if not snapshot.get("cuda_available"):
+        blockers.append("cuda_unavailable")
+
+    vram_mib = snapshot.get("vram_mib")
+    if vram_mib is None:
+        blockers.append("vram_unknown")
+    elif float(vram_mib) < float(min_vram_mib):
+        blockers.append(f"vram_below_target: {vram_mib} MiB < {min_vram_mib} MiB required.")
+
+    ram_gb = snapshot.get("system_ram_gb")
+    if ram_gb is None:
+        blockers.append("ram_unknown")
+    elif float(ram_gb) < float(min_ram_gb):
+        blockers.append(f"ram_below_target: {ram_gb} GB < {min_ram_gb} GB required.")
+
+    if not snapshot.get("nvidia_driver_version"):
+        blockers.append("nvidia_driver_unknown")
+
+    if require_headless_renderer and not snapshot.get("headless_renderer_available"):
+        blockers.append("headless_renderer_unavailable")
+
+    ready = len(blockers) == 0
+    needs_remote = (
+        sys_name != required_os
+        or (vram_mib is not None and float(vram_mib) < float(min_vram_mib))
+        or (ram_gb is not None and float(ram_gb) < float(min_ram_gb))
     )
+    verdict = "SIMULATOR_RUNTIME_READY" if ready else ("REMOTE_GPU_REQUIRED" if needs_remote else "SIMULATOR_RUNTIME_BLOCKED")
     return {
-        "schema_version": "probe1_p20_simulator_qualification_v1.0",
+        "schema_version": "probe1_p21_simulator_qualification_v1.1",
         "runtime_verdict": verdict,
-        "os": f"{sys_name} {platform.release()}",
-        "python_version": platform.python_version(),
-        "torch_version": torch_ver,
-        "cuda_available": cuda_ok,
-        "gpu_name": gpu_name,
+        "os": f"{sys_name} {snapshot.get('os_release', '')}".strip(),
+        "distro_id": distro_id,
+        "distro_version": distro_ver,
+        "python_version": snapshot.get("python_version"),
+        "nvidia_driver_version": snapshot.get("nvidia_driver_version"),
+        "cuda_runtime_version": snapshot.get("cuda_runtime_version"),
+        "torch_version": snapshot.get("torch_version"),
+        "cuda_available": bool(snapshot.get("cuda_available")),
+        "gpu_name": snapshot.get("gpu_name"),
         "vram_mib": vram_mib,
-        "isaacsim_available": has_isaacsim,
-        "isaaclab_available": has_isaaclab,
+        "system_ram_gb": ram_gb,
+        "isaacsim_available": bool(snapshot.get("isaacsim_available")),
+        "isaacsim_version": snapshot.get("isaacsim_version"),
+        "isaaclab_available": bool(snapshot.get("isaaclab_available")),
+        "isaaclab_version": snapshot.get("isaaclab_version"),
+        "headless_renderer_available": bool(snapshot.get("headless_renderer_available")),
+        "requirements": {
+            "os": f"{required_distro_id} {required_distro_version}",
+            "isaacsim_version": required_isaacsim_version,
+            "isaaclab_version": required_isaaclab_version,
+            "torch_version": required_torch_version,
+            "min_vram_mib": min_vram_mib,
+            "min_ram_gb": min_ram_gb,
+        },
         "blockers": blockers,
         "frequencies_hz": {
             "physics": EXPECTED_PHYSICS_HZ,
@@ -94,6 +270,72 @@ def probe_simulator_runtime() -> Dict[str, Any]:
             "raw_telemetry": EXPECTED_CONTROL_HZ,
         },
     }
+
+
+def probe_simulator_runtime(
+    *,
+    min_vram_mib: float = TARGET_VRAM_MIB,
+    min_ram_gb: float = TARGET_RAM_GB,
+) -> Dict[str, Any]:
+    """Read-only hardware & exact-version Isaac Sim 5.1.0 / Isaac Lab 2.3.2 runtime probe."""
+    sys_name = platform.system()
+    distro_id, distro_ver = _detect_linux_distro() if sys_name == "Linux" else (None, None)
+    has_isaacsim = importlib.util.find_spec("isaacsim") is not None
+    has_isaaclab = importlib.util.find_spec("isaaclab") is not None
+    has_torch = importlib.util.find_spec("torch") is not None
+
+    isaacsim_ver = _detect_package_version(("isaacsim", "isaacsim-core"), "isaacsim") if has_isaacsim else None
+    isaaclab_ver = _detect_package_version(("isaaclab", "isaac-lab"), "isaaclab") if has_isaaclab else None
+
+    gpu_name: Optional[str] = None
+    vram_mib: Optional[float] = None
+    cuda_ok = False
+    torch_ver: Optional[str] = None
+    cuda_runtime_ver: Optional[str] = None
+    if has_torch:
+        import torch  # type: ignore
+
+        torch_ver = str(torch.__version__)
+        cuda_runtime_ver = getattr(torch.version, "cuda", None)
+        cuda_ok = bool(torch.cuda.is_available())
+        if cuda_ok:
+            props = torch.cuda.get_device_properties(0)
+            gpu_name = props.name
+            vram_mib = round(props.total_memory / (1024 ** 2), 1)
+
+    vulkan_icd = any(
+        Path(p).is_file()
+        for p in (
+            "/etc/vulkan/icd.d/nvidia_icd.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.json",
+        )
+    )
+    headless_ok = bool(sys_name == "Linux" and (vulkan_icd or bool(os.environ.get("DISPLAY"))))
+
+    snapshot: Dict[str, Any] = {
+        "system": sys_name,
+        "os_release": platform.release(),
+        "distro_id": distro_id,
+        "distro_version": distro_ver,
+        "python_version": platform.python_version(),
+        "nvidia_driver_version": _detect_nvidia_driver(),
+        "cuda_runtime_version": cuda_runtime_ver,
+        "torch_version": torch_ver,
+        "cuda_available": cuda_ok,
+        "gpu_name": gpu_name,
+        "vram_mib": vram_mib,
+        "system_ram_gb": _detect_system_ram_gb(),
+        "isaacsim_available": has_isaacsim,
+        "isaacsim_version": isaacsim_ver,
+        "isaaclab_available": has_isaaclab,
+        "isaaclab_version": isaaclab_ver,
+        "headless_renderer_available": headless_ok,
+    }
+    return evaluate_runtime_qualification(
+        snapshot,
+        min_vram_mib=min_vram_mib,
+        min_ram_gb=min_ram_gb,
+    )
 
 
 def load_verified_target_episode(
@@ -152,14 +394,34 @@ def validate_first_episode_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             elif req_key == "q_rad":
                 if not bool(np.all(arr >= FRANKA_JOINT_LOWER_RAD - 1e-4) and np.all(arr <= FRANKA_JOINT_UPPER_RAD + 1e-4)):
                     errors.append(f"frames[{i}].q_rad violates Franka joint limits.")
-        avail = fr.get("availability", {})
-        for opt_key in ("applied_torque_nm", "computed_torque_nm", "contact_force_n", "wrench_6d"):
-            if avail.get(opt_key) == "UNAVAILABLE" and fr.get(opt_key) is not None:
-                errors.append(f"frames[{i}].{opt_key} marked UNAVAILABLE but contains non-null data.")
+        avail = fr.get("availability")
+        if not isinstance(avail, dict):
+            errors.append(f"frames[{i}].availability must be a dict.")
+        else:
+            for opt_key in REQUIRED_AVAILABILITY_KEYS:
+                status = avail.get(opt_key)
+                if status not in ("AVAILABLE", "UNAVAILABLE"):
+                    errors.append(f"frames[{i}].availability.{opt_key} must be 'AVAILABLE' or 'UNAVAILABLE', got {status!r}.")
+                elif status == "UNAVAILABLE" and fr.get(opt_key) is not None:
+                    errors.append(f"frames[{i}].{opt_key} marked UNAVAILABLE but contains non-null data.")
         if fr.get("collision_violation") is True:
             errors.append(f"frames[{i}] reports collision_violation=True.")
         if fr.get("torque_limit_violation") is True:
             errors.append(f"frames[{i}] reports torque_limit_violation=True.")
+
+    obs_indices = payload.get("observation_step_indices")
+    if obs_indices is not None:
+        expected_indices = [(k + 1) * EXPECTED_SUBSTEPS_PER_CONTROL - 1 for k in range(EXPECTED_OBS_FRAMES)]
+        if obs_indices != expected_indices:
+            errors.append("observation_step_indices do not match exact 1:5 control-to-observation alignment.")
+
+    declared_sha = payload.get("payload_sha256")
+    if declared_sha is not None:
+        stripped = {k: v for k, v in payload.items() if k != "payload_sha256"}
+        canonical = json.dumps(stripped, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        recomputed = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        if declared_sha != recomputed:
+            errors.append(f"payload_sha256 mismatch: declared={declared_sha!r}, recomputed={recomputed!r}.")
 
     qualified = len(errors) == 0
     return {

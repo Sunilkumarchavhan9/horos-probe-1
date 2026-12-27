@@ -47,7 +47,12 @@ TARGET_RAM_GB = 32.0
 PINNED_UBUNTU_VERSION = "22.04"
 PINNED_ISAACSIM_VERSION = "5.1.0"
 PINNED_ISAACLAB_VERSION = "2.3.2"
+PINNED_ISAACLAB_PACKAGE_VERSION = "0.54.2"
+PINNED_ISAACLAB_COMMIT = "37ddf626871758333d6ed89cf64ad702aef127d0"
+PINNED_ISAACLAB_ROOT = "/opt/IsaacLab"
 PINNED_TORCH_VERSION = "2.7.0"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_PILOT_MANIFEST_PATH = _REPO_ROOT / "Research-003" / "reports" / "phase1_6" / "pilot_plan_manifest.json"
 REQUIRED_AVAILABILITY_KEYS: Tuple[str, ...] = (
     "applied_torque_nm",
     "computed_torque_nm",
@@ -145,10 +150,79 @@ def _detect_package_version(dist_names: Tuple[str, ...], module_name: str) -> Op
 
 
 def _normalize_ver(ver: Optional[str]) -> Optional[str]:
+    """Normalize a version string by stripping leading v/V, build metadata (+...), and trailing .0 segments only."""
     if not ver:
         return None
     s = str(ver).strip().lstrip("vV")
-    return s.split("+", 1)[0]
+    s = s.split("+", 1)[0]
+    parts = s.split(".")
+    if all(p.isdigit() for p in parts):
+        while len(parts) > 1 and parts[-1] == "0":
+            parts.pop()
+        return ".".join(parts)
+    return s
+
+
+def _probe_isaaclab_provenance(
+    *,
+    repo_root: str = PINNED_ISAACLAB_ROOT,
+) -> Dict[str, Any]:
+    """Read-only provenance check for the pinned Isaac Lab checkout and resolved Python package."""
+    repo_path = Path(repo_root)
+    info: Dict[str, Any] = {
+        "isaaclab_repo_path": None,
+        "isaaclab_git_commit": None,
+        "isaaclab_git_dirty": None,
+        "isaaclab_package_path": None,
+        "isaaclab_package_resolves_to_repo": None,
+    }
+    if not repo_path.is_dir():
+        return info
+    try:
+        resolved_repo = repo_path.resolve()
+        info["isaaclab_repo_path"] = str(resolved_repo)
+    except Exception:
+        return info
+
+    git_bin = shutil.which("git")
+    if git_bin:
+        try:
+            head_proc = subprocess.run(
+                [git_bin, "-C", str(resolved_repo), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if head_proc.returncode == 0:
+                commit = head_proc.stdout.strip()
+                if commit:
+                    info["isaaclab_git_commit"] = commit
+        except Exception:
+            pass
+        try:
+            status_proc = subprocess.run(
+                [git_bin, "-C", str(resolved_repo), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if status_proc.returncode == 0:
+                info["isaaclab_git_dirty"] = bool(status_proc.stdout.strip())
+        except Exception:
+            pass
+
+    try:
+        spec = importlib.util.find_spec("isaaclab")
+        origin = getattr(spec, "origin", None) if spec is not None else None
+        if origin:
+            pkg_path = Path(origin).resolve()
+            info["isaaclab_package_path"] = str(pkg_path)
+            info["isaaclab_package_resolves_to_repo"] = resolved_repo in pkg_path.parents or pkg_path == resolved_repo
+    except Exception:
+        pass
+    return info
 
 
 def evaluate_runtime_qualification(
@@ -185,7 +259,8 @@ def evaluate_runtime_qualification(
         blockers.append("isaacsim_5_1_0_missing")
     else:
         sim_ver = _normalize_ver(snapshot.get("isaacsim_version"))
-        if sim_ver != required_isaacsim_version:
+        req_sim_ver = _normalize_ver(required_isaacsim_version)
+        if sim_ver != req_sim_ver:
             blockers.append(
                 f"isaacsim_version_mismatch: detected {snapshot.get('isaacsim_version')!r}, required {required_isaacsim_version!r}."
             )
@@ -193,16 +268,49 @@ def evaluate_runtime_qualification(
     if not snapshot.get("isaaclab_available"):
         blockers.append("isaaclab_2_3_2_missing")
     else:
-        lab_ver = _normalize_ver(snapshot.get("isaaclab_version"))
-        if lab_ver != required_isaaclab_version:
+        raw_lab_ver = snapshot.get("isaaclab_version")
+        lab_ver = _normalize_ver(raw_lab_ver)
+        req_lab_ver = _normalize_ver(required_isaaclab_version)
+        if lab_ver == req_lab_ver:
+            pass
+        elif lab_ver == _normalize_ver(PINNED_ISAACLAB_PACKAGE_VERSION):
+            repo_path = snapshot.get("isaaclab_repo_path")
+            git_commit = snapshot.get("isaaclab_git_commit")
+            git_dirty = snapshot.get("isaaclab_git_dirty")
+            pkg_in_repo = snapshot.get("isaaclab_package_resolves_to_repo")
+
+            prov_errors: List[str] = []
+            if not repo_path or str(repo_path).rstrip("/") != PINNED_ISAACLAB_ROOT:
+                prov_errors.append(
+                    f"repo_path={repo_path!r} != required {PINNED_ISAACLAB_ROOT!r}"
+                )
+            if git_commit != PINNED_ISAACLAB_COMMIT:
+                prov_errors.append(
+                    f"git_commit={git_commit!r} != required {PINNED_ISAACLAB_COMMIT!r}"
+                )
+            if git_dirty is not False:
+                prov_errors.append(
+                    f"git_dirty={git_dirty!r} (must be strictly False / clean checkout)"
+                )
+            if pkg_in_repo is not True:
+                prov_errors.append(
+                    f"package_resolves_to_repo={pkg_in_repo!r} (must be strictly True)"
+                )
+            if prov_errors:
+                blockers.append(
+                    "isaaclab_provenance_failed: "
+                    f"metadata {raw_lab_ver!r} rejected ({'; '.join(prov_errors)})."
+                )
+        else:
             blockers.append(
-                f"isaaclab_version_mismatch: detected {snapshot.get('isaaclab_version')!r}, required {required_isaaclab_version!r}."
+                f"isaaclab_version_mismatch: detected {raw_lab_ver!r}, required {required_isaaclab_version!r}."
             )
 
     torch_ver = _normalize_ver(snapshot.get("torch_version"))
+    req_torch_ver = _normalize_ver(required_torch_version)
     if torch_ver is None:
         blockers.append("torch_missing")
-    elif torch_ver != required_torch_version:
+    elif torch_ver != req_torch_ver:
         blockers.append(
             f"torch_version_mismatch: detected {snapshot.get('torch_version')!r}, required {required_torch_version!r}."
         )
@@ -286,6 +394,7 @@ def probe_simulator_runtime(
 
     isaacsim_ver = _detect_package_version(("isaacsim", "isaacsim-core"), "isaacsim") if has_isaacsim else None
     isaaclab_ver = _detect_package_version(("isaaclab", "isaac-lab"), "isaaclab") if has_isaaclab else None
+    isaaclab_prov = _probe_isaaclab_provenance() if has_isaaclab else {}
 
     gpu_name: Optional[str] = None
     vram_mib: Optional[float] = None
@@ -329,6 +438,7 @@ def probe_simulator_runtime(
         "isaacsim_version": isaacsim_ver,
         "isaaclab_available": has_isaaclab,
         "isaaclab_version": isaaclab_ver,
+        **isaaclab_prov,
         "headless_renderer_available": headless_ok,
     }
     return evaluate_runtime_qualification(
@@ -438,7 +548,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--qualify", action="store_true", help="Run read-only runtime & manifest qualification.")
     parser.add_argument("--run-live", action="store_true", help="Attempt single diagnostic episode (requires authorization + Isaac Sim).")
     parser.add_argument("--owner-authorized", action="store_true", help="Explicit owner authorization flag (never set automatically).")
-    parser.add_argument("--manifest", type=Path, default=Path("Research-003/reports/phase1_6/pilot_plan_manifest.json"))
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_PILOT_MANIFEST_PATH)
     parser.add_argument("--expected-sha256", default="e373f4563b6936aa43a06b0c7f081197455686d6a9512e6506d421ffea74f3d1")
     parser.add_argument("--output-json", type=Path, default=None)
     args = parser.parse_args(argv)

@@ -150,6 +150,13 @@ def validate_training_config(
         errors.append(f"Research-002 auth lock check failed: {auth}")
 
     runtime = detect_runtime_stack()
+    qual_ev = cfg.get("qualification_evidence", {})
+    evidence = {
+        "cuda_qualified": bool(qual_ev.get("cuda_qualified", False)),
+        "hctt_fwdbwd_qualified": bool(qual_ev.get("hctt_fwdbwd_qualified", False)),
+        "checkpoint_qualified": bool(qual_ev.get("checkpoint_qualified", False)),
+    }
+    all_evidence_ready = all(evidence.values())
     config_ok = len(errors) == 0
     return {
         "schema_version": "probe1_p17_preflight_report_v1.0",
@@ -157,11 +164,12 @@ def validate_training_config(
         "auth_locks": auth,
         "manifest_hash_verified": manifest_hash_ok,
         "manifest_integrity": manifest_check,
+        "qualification_evidence": evidence,
         "runtime": runtime,
         "real_pilot_collected": bool(ds.get("real_pilot_collected", False)),
         "status": (
             "TRAINING_PREFLIGHT_READY"
-            if (config_ok and runtime["torch_available"] and ds.get("real_pilot_collected"))
+            if (config_ok and runtime["torch_available"] and all_evidence_ready and ds.get("real_pilot_collected"))
             else ("RUNTIME_BLOCKED" if config_ok else "CONFIG_INVALID")
         ),
         "errors": errors,

@@ -1,0 +1,11 @@
+{
+  "schema_version": "probe1_p23_franka_scene_runtime_v1.0",
+  "status": "OWNER_APPROVAL_REQUIRED",
+  "franka_scene_ready": false,
+  "franka_backend_ready": false,
+  "physics_smoke_test_ready": false,
+  "joint_names": null,
+  "contact_sensor_bound": null,
+  "controller_commit": "e6fe623991d75dbd87630bd0a3560fccd5a14315",
+  "live_episode_collected": false
+}

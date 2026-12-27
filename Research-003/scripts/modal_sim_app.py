@@ -425,17 +425,32 @@ def build_modal_worker_command(
             approver_identity,
         ]
         return cmd, "phase03f_qualification_report.json", env_overrides
-    cmd = [
-        sys.executable,
-        "Research-003/scripts/run_phase03b_smoke_test.py",
-        "--isaaclab-repo",
-        isaaclab_repo,
-        "--output-dir",
-        output_dir,
-        "--accept-nvidia-eula",
-        "--execute",
-    ]
-    return cmd, "phase03b_smoke_test_report.json", env_overrides
+    if job_kind == "phase23_live_qualification":
+        cmd = [
+            sys.executable,
+            "Research-003/src/probe1_world_model/phase23_live_qualification.py",
+            "--owner-approved",
+            "--eula-accepted",
+            "--smoke-steps",
+            "5",
+        ]
+        if output_dir:
+            cmd.extend(["--output-dir", output_dir])
+        env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
+        return cmd, "phase23_live_qualification_inline.json", env_overrides
+    if job_kind == "smoke_test":
+        cmd = [
+            sys.executable,
+            "Research-003/scripts/run_phase03b_smoke_test.py",
+            "--isaaclab-repo",
+            isaaclab_repo,
+            "--output-dir",
+            output_dir,
+            "--accept-nvidia-eula",
+            "--execute",
+        ]
+        return cmd, "phase03b_smoke_test_report.json", env_overrides
+    raise ValueError(f"Unsupported job_kind for worker dispatch: {job_kind!r}")
 
 
 def _terminate_process_tree(proc: Any, *, grace_seconds: float = 5.0) -> None:
@@ -649,19 +664,35 @@ def _execute_remote_worker(
             and not approve_remote_image_build
         ):
             gate.require_for_existing_image_execution()
+        elif job_kind == "phase23_live_qualification":
+            gate.require_valid_eula_record()
+            if approve_existing_image_use and not approve_remote_image_build:
+                gate.require_for_action("existing_image_use")
+            else:
+                gate.require_for_action("image_build")
+            gate.require_for_action("gpu_provision")
+            if approve_paid_job_execution is not True:
+                raise PermissionError(
+                    "Action 'paid_execute' blocked; missing explicit human approvals: ['approve_paid_job_execution']"
+                )
         else:
             gate.require_all_live_approvals()
-        if job_kind in ("phase03g_qualification", "physics_pass", "phase043_smoke_collection", "phase043_pilot_collection"):
+        if job_kind in ("phase03g_qualification", "physics_pass", "phase043_smoke_collection", "phase043_pilot_collection", "phase23_live_qualification"):
             apply_nvidia_eula_env_after_validation(gate)
         else:
             os.environ["ACCEPT_EULA"] = "Y"
             os.environ["OMNI_KIT_ACCEPT_EULA"] = "YES"
 
+        effective_output_dir = (
+            output_dir
+            if (job_kind != "phase23_live_qualification" or approve_remote_artifact_write)
+            else ""
+        )
         cmd, report_filename, env_overrides = build_modal_worker_command(
             job_id=job_id,
             job_kind=job_kind,
             isaaclab_repo=isaaclab_repo,
-            output_dir=output_dir,
+            output_dir=effective_output_dir,
             approver_identity=approver_identity,
             eula_accepted_at=eula_accepted_at,
             eula_version=eula_version,
@@ -752,6 +783,23 @@ def _execute_remote_worker(
                     "reason": "Collection manifest missing; diagnostic logs and supervisor report committed.",
                 }
                 returncode = 124 if timed_out else 1
+        elif job_kind == "phase23_live_qualification":
+            if approve_remote_artifact_write:
+                sim_outputs_volume.commit()
+                kit_cache_volume.commit()
+                persistence = {
+                    "persisted": True,
+                    "verification_status": "PASS",
+                    "output_dir": effective_output_dir,
+                    "reason": "Explicit approve_remote_artifact_write=True granted.",
+                }
+            else:
+                persistence = {
+                    "persisted": False,
+                    "verification_status": "INLINE_ONLY",
+                    "output_dir": None,
+                    "reason": "Returned inline via Modal function result; approve_remote_artifact_write=False (no volume commit).",
+                }
         else:
             sim_outputs_volume.commit()
             kit_cache_volume.commit()
@@ -788,12 +836,18 @@ def _execute_remote_worker(
             pass
 
         report_payload: Dict[str, Any] = {}
-        try:
-            report_payload = json.loads(
-                (Path(output_dir) / report_filename).read_text(encoding="utf-8")
-            )
-        except Exception:
-            pass
+        if job_kind == "phase23_live_qualification" and not approve_remote_artifact_write:
+            try:
+                report_payload = json.loads(stdout_text)
+            except Exception:
+                report_payload = {}
+        else:
+            try:
+                report_payload = json.loads(
+                    (Path(output_dir) / report_filename).read_text(encoding="utf-8")
+                )
+            except Exception:
+                pass
         if (
             job_kind == "phase03g_qualification"
             and persistence is not None
@@ -833,6 +887,9 @@ def _execute_remote_worker(
                 "report_path": str(Path(output_dir) / report_filename),
                 "supervisor_report": supervisor_report,
                 "artifact_persistence": persistence,
+                "inline_qualification_report": (
+                    report_payload if job_kind == "phase23_live_qualification" else None
+                ),
                 "attestation": attestation,
             }
         )
@@ -853,6 +910,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "phase03g_qualification",
             "phase043_smoke_collection",
             "phase043_pilot_collection",
+            "phase23_live_qualification",
             "physics_pass",
             "rgbd_replay",
         ),
@@ -974,6 +1032,29 @@ def main(argv: Optional[list[str]] = None) -> int:
                 )
             )
             return 1
+    elif job_cfg.job_kind == "phase23_live_qualification":
+        gate.require_valid_eula_record()
+        if gate.approve_existing_image_use and not gate.approve_remote_image_build:
+            gate.require_for_action("existing_image_use")
+        else:
+            gate.require_for_action("image_build")
+            try:
+                eula_build_args = _build_validated_image_build_args(gate)
+            except PermissionError as exc:
+                print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, indent=2))
+                return 1
+        gate.require_for_action("gpu_provision")
+        if gate.approve_paid_job_execution is not True:
+            print(
+                json.dumps(
+                    {
+                        "status": "BLOCKED",
+                        "reason": "Action 'paid_execute' blocked; missing explicit human approvals: ['approve_paid_job_execution']",
+                    },
+                    indent=2,
+                )
+            )
+            return 1
     else:
         gate.require_all_live_approvals()
         gate.require_for_action("image_build")
@@ -981,6 +1062,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "phase03g_qualification",
             "phase043_smoke_collection",
             "phase043_pilot_collection",
+            "phase23_live_qualification",
         ):
             try:
                 eula_build_args = _build_validated_image_build_args(gate)

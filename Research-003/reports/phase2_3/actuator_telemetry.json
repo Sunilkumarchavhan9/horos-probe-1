@@ -1,0 +1,8 @@
+{
+  "schema_version": "probe1_p23_actuator_telemetry_v1.0",
+  "status": "OWNER_APPROVAL_REQUIRED",
+  "telemetry_live_verified": false,
+  "actuator_config_snapshot": null,
+  "smoke_frames": [],
+  "unavailable_fields_policy": "null + UNAVAILABLE (never fabricated zeros)"
+}

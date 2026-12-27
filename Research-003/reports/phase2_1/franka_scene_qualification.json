@@ -1,0 +1,32 @@
+{
+  "schema_version": "probe1_p21_franka_scene_qualification_v1.0",
+  "status": "BLOCKED",
+  "reason": "REMOTE_GPU_REQUIRED: Isaac Sim 5.1.0 / Isaac Lab v2.3.2 not installed on local Windows 11 host.",
+  "scene_spec_module": "Research-003/src/probe1_3d/isaac_live_scene.py",
+  "controller_module": "Research-003/src/probe1_3d/franka_peginhole_controller.py",
+  "controller_commit": "e6fe623991d75dbd87630bd0a3560fccd5a14315",
+  "telemetry_module": "Research-003/src/probe1_3d/live_actuator_telemetry.py",
+  "expected_frequencies_hz": {
+    "physics": 500,
+    "control": 100,
+    "observation": 20,
+    "raw_telemetry": 100
+  },
+  "expected_physics_dt_s": 0.002,
+  "expected_joint_count": 7,
+  "live_scene_loaded": false,
+  "live_values_measured": false,
+  "unresolved_live_parameters": [
+    "FRANKA_PANDA_CFG.actuators.stiffness",
+    "FRANKA_PANDA_CFG.actuators.damping",
+    "FRANKA_PANDA_CFG.actuators.armature",
+    "FRANKA_PANDA_CFG.actuators.effort_limit",
+    "FRANKA_PANDA_CFG.actuators.velocity_limit",
+    "panda_hand_usd_mass_and_inertia",
+    "physx_solver_position_velocity_iterations",
+    "applied_joint_efforts_nm",
+    "computed_joint_efforts_nm",
+    "contact_force_n",
+    "wrench_6d"
+  ]
+}

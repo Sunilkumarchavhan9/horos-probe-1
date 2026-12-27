@@ -320,6 +320,91 @@ class IsaacLabFrankaBackend:
             },
         }
 
+    def run_neutral_physics_qualification(
+        self,
+        *,
+        control_intervals: int = 5,
+        substeps_per_interval: int = EXPECTED_SUBSTEPS_PER_CONTROL,
+    ) -> Dict[str, Any]:
+        """Dedicated Phase 2.3A qualification-only neutral physics check.
+
+        Never calls ``FrankaPegInHoleController.compute_step()``, never runs
+        peg-in-hole task logic, never creates an episode ID, dataset record, or
+        training artifact. Guarantees clean shutdown in ``finally``.
+        """
+        if control_intervals <= 0 or substeps_per_interval <= 0:
+            raise ValueError("control_intervals and substeps_per_interval must be positive.")
+
+        startup_info: Dict[str, Any] = {}
+        frames: List[Dict[str, Any]] = []
+        shutdown_info: Dict[str, Any] = {"shutdown_ok": False}
+        initial_q: Optional[List[float]] = None
+        initial_dq: Optional[List[float]] = None
+        try:
+            startup_info = self.start()
+            if self._sim_ctx is not None and hasattr(self._sim_ctx, "reset"):
+                self._sim_ctx.reset()
+            self._sim_step_count = 0
+
+            data = getattr(self._franka, "data", None)
+            initial_q = _to_float_list(getattr(data, "joint_pos", None), 7)
+            initial_dq = _to_float_list(getattr(data, "joint_vel", None), 7)
+            if initial_q is None or initial_dq is None:
+                raise RuntimeError("Initial Franka joint_pos / joint_vel unavailable or non-finite.")
+
+            # Hold stationary initial joint positions for exact physics-only stepping.
+            hold_target = list(initial_q)
+            for interval_idx in range(control_intervals):
+                for _ in range(substeps_per_interval):
+                    if hasattr(self._franka, "set_joint_position_target"):
+                        self._franka.set_joint_position_target(hold_target)
+                    if self._scene is not None and hasattr(self._scene, "write_data_to_sim"):
+                        self._scene.write_data_to_sim()
+                    self._sim_ctx.step()
+                    if self._scene is not None and hasattr(self._scene, "update"):
+                        self._scene.update(self.physics_dt_s)
+                    self._sim_step_count += 1
+
+                post_data = getattr(self._franka, "data", None)
+                q_post = _to_float_list(getattr(post_data, "joint_pos", None), 7)
+                dq_post = _to_float_list(getattr(post_data, "joint_vel", None), 7)
+                if q_post is None or dq_post is None:
+                    raise RuntimeError("Post-step Franka joint_pos / joint_vel unavailable or non-finite.")
+
+                applied_trq = _to_float_list(getattr(post_data, "applied_torque", None), 7)
+                computed_trq = _to_float_list(getattr(post_data, "computed_torque", None), 7)
+                frames.append(
+                    {
+                        "interval_idx": int(interval_idx),
+                        "simulation_step": int(self._sim_step_count),
+                        "timestamp_ns": int(round(self._sim_step_count * self.physics_dt_s * 1e9)),
+                        "q_rad": q_post,
+                        "dq_rad_s": dq_post,
+                        "hold_target_rad": hold_target,
+                        "applied_torque_nm": applied_trq,
+                        "computed_torque_nm": computed_trq,
+                        "availability": {
+                            "applied_torque_nm": "AVAILABLE" if applied_trq is not None else "UNAVAILABLE",
+                            "computed_torque_nm": "AVAILABLE" if computed_trq is not None else "UNAVAILABLE",
+                        },
+                    }
+                )
+        finally:
+            shutdown_info = self.shutdown()
+
+        return {
+            "kind": "NEUTRAL_PHYSICS_ONLY_QUALIFICATION",
+            "task_controller_invoked": False,
+            "control_intervals": int(control_intervals),
+            "substeps_per_interval": int(substeps_per_interval),
+            "physics_substeps_executed": int(control_intervals * substeps_per_interval),
+            "startup_info": startup_info,
+            "initial_q_rad": initial_q,
+            "initial_dq_rad_s": initial_dq,
+            "frames": frames,
+            "shutdown_info": shutdown_info,
+        }
+
     def shutdown(self) -> Dict[str, Any]:
         errors: List[str] = []
         if self._sim_ctx is not None:

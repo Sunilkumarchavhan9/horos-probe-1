@@ -289,6 +289,7 @@ class ModalJobConfig:
             "phase03g_qualification",
             "phase043_smoke_collection",
             "phase043_pilot_collection",
+            "phase23_live_qualification",
             "physics_pass",
             "rgbd_replay",
         ):
@@ -517,6 +518,19 @@ def plan_or_validate_modal_job(
         and not job_cfg.approval.approve_remote_image_build
     ):
         job_cfg.approval.require_for_existing_image_execution()
+    elif job_cfg.job_kind == "phase23_live_qualification":
+        # Phase 2.3A: return JSON evidence inline via Modal function result unless
+        # approve_remote_artifact_write is explicitly granted. Do NOT weaken HumanApprovalGate.
+        job_cfg.approval.require_valid_eula_record()
+        if job_cfg.approval.approve_existing_image_use and not job_cfg.approval.approve_remote_image_build:
+            job_cfg.approval.require_for_action("existing_image_use")
+        else:
+            job_cfg.approval.require_for_action("image_build")
+        job_cfg.approval.require_for_action("gpu_provision")
+        if job_cfg.approval.approve_paid_job_execution is not True:
+            raise PermissionError(
+                "Action 'paid_execute' blocked; missing explicit human approvals: ['approve_paid_job_execution']"
+            )
     else:
         job_cfg.approval.require_all_live_approvals()
     return redact_secrets(

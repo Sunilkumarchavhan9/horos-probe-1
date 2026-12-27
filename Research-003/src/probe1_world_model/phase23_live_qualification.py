@@ -36,12 +36,18 @@ def run_live_qualification(
     eula_accepted: bool = False,
     smoke_control_steps: int = DEFAULT_SMOKE_CONTROL_STEPS,
     runtime_report: Optional[Dict[str, Any]] = None,
-    backend: Optional[SimulatorBackendProtocol] = None,
+    backend: Optional[Any] = None,
     output_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Execute the non-episode Phase 2.3 live simulator & Franka backend qualification."""
-    if smoke_control_steps <= 0 or smoke_control_steps > 20:
-        raise ValueError(f"smoke_control_steps must be in [1, 20], got {smoke_control_steps}.")
+    """Execute the neutral, physics-only Phase 2.3A live simulator qualification.
+
+    Never invokes ``FrankaPegInHoleController.compute_step()``, never generates an
+    episode ID, dataset record, or training artifact. When ``output_dir`` is omitted,
+    returns JSON evidence strictly inline (zero persistent volume writes).
+    """
+    if smoke_control_steps != DEFAULT_SMOKE_CONTROL_STEPS:
+        if smoke_control_steps <= 0 or smoke_control_steps > 20:
+            raise ValueError(f"smoke_control_steps must be in [1, 20], got {smoke_control_steps}.")
 
     rt = runtime_report if runtime_report is not None else probe_simulator_runtime()
     if not owner_approved or not eula_accepted:
@@ -50,6 +56,7 @@ def run_live_qualification(
             "owner_approved": bool(owner_approved),
             "eula_accepted": bool(eula_accepted),
             "runtime_verdict": rt.get("runtime_verdict"),
+            "task_controller_invoked": False,
             "live_episode_collected": False,
             "training_occurred": False,
             "verdicts": {
@@ -68,6 +75,7 @@ def run_live_qualification(
             "status": "BLOCKED",
             "reason": f"Runtime not ready: {rt.get('runtime_verdict')}",
             "blockers": rt.get("blockers", []),
+            "task_controller_invoked": False,
             "live_episode_collected": False,
             "training_occurred": False,
             "verdicts": {
@@ -82,22 +90,36 @@ def run_live_qualification(
         }
 
     active_backend = backend if backend is not None else IsaacLabFrankaBackend(headless=True)
-    smoke_frames: List[Dict[str, Any]] = []
-    startup_info: Dict[str, Any] = {}
-    reset_info: Dict[str, Any] = {}
-    shutdown_info: Dict[str, Any] = {"shutdown_ok": False}
-
-    try:
-        startup_info = active_backend.start()
-        reset_info = active_backend.reset_episode(
-            {"episode_id": "phase23_non_episode_smoke_test", "seed": 0}
+    if hasattr(active_backend, "run_neutral_physics_qualification"):
+        qual = active_backend.run_neutral_physics_qualification(
+            control_intervals=smoke_control_steps,
+            substeps_per_interval=EXPECTED_SUBSTEPS_PER_CONTROL,
         )
-        for step_idx in range(smoke_control_steps):
-            smoke_frames.append(
-                active_backend.step_control(step_idx, EXPECTED_SUBSTEPS_PER_CONTROL)
+        startup_info = qual.get("startup_info", {})
+        smoke_frames = qual.get("frames", [])
+        shutdown_info = qual.get("shutdown_info", {"shutdown_ok": False})
+        reset_info: Dict[str, Any] = {
+            "initial_q_rad": qual.get("initial_q_rad"),
+            "initial_dq_rad_s": qual.get("initial_dq_rad_s"),
+        }
+        task_controller_invoked = bool(qual.get("task_controller_invoked", False))
+    else:
+        smoke_frames = []
+        startup_info = {}
+        reset_info = {}
+        shutdown_info = {"shutdown_ok": False}
+        task_controller_invoked = False
+        try:
+            startup_info = active_backend.start()
+            reset_info = active_backend.reset_episode(
+                {"seed": 0, "kind": "NEUTRAL_PHYSICS_ONLY_QUALIFICATION"}
             )
-    finally:
-        shutdown_info = active_backend.shutdown()
+            for step_idx in range(smoke_control_steps):
+                smoke_frames.append(
+                    active_backend.step_control(step_idx, EXPECTED_SUBSTEPS_PER_CONTROL)
+                )
+        finally:
+            shutdown_info = active_backend.shutdown()
 
     scene_ok = bool(startup_info.get("scene_spec_present") and len(startup_info.get("joint_names", [])) >= 7)
     physics_ok = len(smoke_frames) == smoke_control_steps
@@ -109,8 +131,9 @@ def run_live_qualification(
     )
 
     result: Dict[str, Any] = {
-        "status": "QUALIFIED" if (scene_ok and physics_ok and telemetry_ok and shutdown_ok) else "BLOCKED",
-        "kind": "NON_EPISODE_PHYSICS_SMOKE_TEST",
+        "status": "QUALIFIED" if (scene_ok and physics_ok and telemetry_ok and shutdown_ok and not task_controller_invoked) else "BLOCKED",
+        "kind": "NEUTRAL_PHYSICS_ONLY_QUALIFICATION",
+        "task_controller_invoked": task_controller_invoked,
         "smoke_control_steps": smoke_control_steps,
         "physics_substeps_executed": smoke_control_steps * EXPECTED_SUBSTEPS_PER_CONTROL,
         "runtime": rt,
@@ -120,6 +143,7 @@ def run_live_qualification(
         "shutdown_info": shutdown_info,
         "live_episode_collected": False,
         "training_occurred": False,
+        "persistent_volume_written": output_dir is not None,
         "verdicts": {
             "ISAAC_SIM_RUNTIME_READY": True,
             "FRANKA_SCENE_READY": scene_ok,

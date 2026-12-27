@@ -30,7 +30,7 @@ class _SyntheticSmokeBackend:
         }
 
     def reset_episode(self, episode_spec: Dict[str, Any]) -> Dict[str, Any]:
-        return {"episode_id": episode_spec["episode_id"], "reset_ok": True}
+        return {"episode_id": episode_spec.get("episode_id"), "kind": episode_spec.get("kind"), "reset_ok": True}
 
     def step_control(self, step_idx: int, substeps: int) -> Dict[str, Any]:
         self.steps += substeps
@@ -88,7 +88,7 @@ def test_phase23_synthetic_smoke_writes_four_artifacts(tmp_path: Path) -> None:
         output_dir=tmp_path,
     )
     assert res["status"] == "QUALIFIED"
-    assert res["kind"] == "NON_EPISODE_PHYSICS_SMOKE_TEST"
+    assert res["kind"] == "NEUTRAL_PHYSICS_ONLY_QUALIFICATION"
     assert res["physics_substeps_executed"] == 15
     assert backend.closed is True
     assert res["live_episode_collected"] is False

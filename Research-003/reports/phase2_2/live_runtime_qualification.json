@@ -1,0 +1,18 @@
+{
+  "schema_version": "probe1_p22_live_runtime_qualification_v1.0",
+  "status": "OWNER_APPROVAL_REQUIRED",
+  "isaac_sim_runtime_ready": false,
+  "modal_resource_provisioned": false,
+  "local_host_gpu": "NVIDIA GeForce RTX 5070 Laptop GPU",
+  "local_host_vram_mib": 8151,
+  "local_host_ram_gb": 15.21,
+  "local_host_os": "Windows 11 Home (10.0.26300)",
+  "isaacsim_installed": false,
+  "isaaclab_installed": false,
+  "headless_startup_executed": false,
+  "clean_shutdown_executed": false,
+  "blockers": [
+    "Owner approval required before provisioning Modal L40S container (estimated ~$0.49 for 15-min qualification).",
+    "Local host is Windows 11 with 8 GB VRAM / 15.21 GB RAM (below Ubuntu 22.04 / 24+ GB VRAM / 32+ GB RAM target)."
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "schema_version": "probe1_p22_franka_backend_qualification_v1.0",
+  "status": "FRANKA_BACKEND_READY",
+  "live_scene_status": "OWNER_APPROVAL_REQUIRED",
+  "live_episode_status": "LIVE_EPISODE_NOT_AUTHORIZED",
+  "backend_module": "Research-003/src/probe1_world_model/phase21_episode_collector.py",
+  "backend_class": "IsaacLabFrankaBackend",
+  "controller_module": "Research-003/src/probe1_3d/franka_peginhole_controller.py",
+  "controller_commit": "e6fe623991d75dbd87630bd0a3560fccd5a14315",
+  "controller_modified": false,
+  "lifecycle_methods_implemented": [
+    "start",
+    "reset_episode",
+    "step_control",
+    "shutdown"
+  ],
+  "physics_dt_s": 0.002,
+  "substeps_per_control_step": 5,
+  "control_hz": 100,
+  "observation_hz": 20,
+  "filtered_wall_contact_force_only": true,
+  "missing_signals_preserved_as_null": true,
+  "unit_tested_with_synthetic_doubles": true,
+  "live_physics_step_executed": false,
+  "live_episode_collected": false,
+  "training_occurred": false
+}

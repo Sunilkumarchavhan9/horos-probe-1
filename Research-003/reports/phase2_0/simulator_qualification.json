@@ -1,0 +1,56 @@
+{
+  "runtime": {
+    "schema_version": "probe1_p20_simulator_qualification_v1.0",
+    "runtime_verdict": "REMOTE_GPU_REQUIRED",
+    "os": "Windows 11",
+    "python_version": "3.12.10",
+    "torch_version": "2.7.0+cu128",
+    "cuda_available": true,
+    "gpu_name": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "vram_mib": 8123.8,
+    "isaacsim_available": false,
+    "isaaclab_available": false,
+    "blockers": [
+      "os_mismatch: detected 'Windows', target is Ubuntu 22.04 Linux.",
+      "isaacsim_5_1_0_missing",
+      "isaaclab_2_3_2_missing",
+      "vram_below_target: 8123.8 MiB < 24000 MiB target."
+    ],
+    "frequencies_hz": {
+      "physics": 500,
+      "control": 100,
+      "observation": 20,
+      "raw_telemetry": 100
+    }
+  },
+  "manifest_integrity": {
+    "ok": true,
+    "recomputed_sha256": "e373f4563b6936aa43a06b0c7f081197455686d6a9512e6506d421ffea74f3d1",
+    "embedded_sha256": "e373f4563b6936aa43a06b0c7f081197455686d6a9512e6506d421ffea74f3d1",
+    "configured_sha256": "e373f4563b6936aa43a06b0c7f081197455686d6a9512e6506d421ffea74f3d1",
+    "errors": []
+  },
+  "target_episode_spec": {
+    "config_id": "cfg_nominal_approach_00_m250_mu30",
+    "control_hz": 100,
+    "controller_commit": "e6fe623991d75dbd87630bd0a3560fccd5a14315",
+    "decimation": 5,
+    "dynamic_friction": 0.25,
+    "episode_id": "p16_nominal_approach_00",
+    "excitation_joint": null,
+    "hole_offset_xy_m": [
+      -0.00359,
+      0.0144
+    ],
+    "horizon_steps": 400,
+    "obs_hz": 20,
+    "peg_mass_kg": 0.25,
+    "physics_dt_s": 0.002,
+    "scenario_family": "nominal_approach",
+    "seed": 3402026,
+    "static_friction": 0.3
+  },
+  "live_episode_status": "EXECUTION_NOT_AUTHORIZED",
+  "data_collected": false,
+  "training_occurred": false
+}

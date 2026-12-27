@@ -38,6 +38,7 @@ def check_cuda_runtime() -> Dict[str, Any]:
         }
 
     device = torch.device("cuda:0")
+    torch.empty(1, device=device)  # initialize CUDA caching allocator before peak-stat reset
     torch.cuda.reset_peak_memory_stats(device)
     a = torch.randn((256, 256), device=device, dtype=torch.float32)
     b = torch.randn((256, 256), device=device, dtype=torch.float32)

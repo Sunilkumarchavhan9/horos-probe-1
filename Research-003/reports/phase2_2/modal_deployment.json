@@ -1,0 +1,42 @@
+{
+  "schema_version": "probe1_p22_modal_deployment_v1.0",
+  "status": "OWNER_APPROVAL_REQUIRED",
+  "deployment_config_ready": true,
+  "modal_resource_provisioned": false,
+  "workspace_profile": "sunilkumarchavhan9",
+  "modal_cli_version": "1.7.1",
+  "target_gpu": "L40S",
+  "target_vram_gb": 48,
+  "target_memory_mib": 32768,
+  "dockerfile_path": "Research-003/docker/Dockerfile.isaaclab23",
+  "existing_apps_running": 0,
+  "existing_secrets": [],
+  "existing_volumes": {
+    "horos-probe1-kit-cache": {
+      "mount": "/vol/kit_cache",
+      "reusable": true,
+      "existing_dirs": ["xdg_cache"]
+    },
+    "horos-probe1-sim-outputs": {
+      "mount": "/vol/sim_outputs",
+      "reusable": true,
+      "existing_dirs": ["smoke_test_reports", "datasets"]
+    }
+  },
+  "estimated_storage_gb": {
+    "container_image_approx_gb": 22,
+    "kit_shader_cache_gb": 4,
+    "single_episode_outputs_mb": 25
+  },
+  "cost_estimate_usd": {
+    "l40s_hourly_estimate_usd": 1.95,
+    "qualification_run_15min_estimate_usd": 0.49,
+    "image_build_cold_overhead_note": "Initial Docker build billed on CPU/build time; subsequent runs reuse cached image + horos-probe1-kit-cache.",
+    "costs_incurred_this_phase_usd": 0.0
+  },
+  "governance": {
+    "TRAINING_PERMITTED": 0,
+    "EXECUTION_AUTHORIZED": 0,
+    "paid_resources_created": false
+  }
+}

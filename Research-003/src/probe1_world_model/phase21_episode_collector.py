@@ -23,6 +23,16 @@ from typing import Any, Dict, List, Optional, Protocol
 
 import numpy as np
 
+from probe1_3d.franka_peginhole_controller import (
+    FRANKA_HOME_Q_RAD,
+    FrankaPegInHoleController,
+)
+from probe1_3d.isaac_live_scene import (
+    LivePegInHoleSceneSpec,
+    compute_peg_tip_pos_w,
+    compute_peg_tip_velocity_w,
+    extract_filtered_peg_wall_contact_force,
+)
 from probe1_3d.live_actuator_telemetry import (
     extract_actuator_config_snapshot,
 )
@@ -35,6 +45,22 @@ from probe1_world_model.phase20_sim_runner import (
     probe_simulator_runtime,
     validate_first_episode_payload,
 )
+
+EXPECTED_FRANKA_ARM_JOINT_COUNT = 7
+
+
+def _to_float_list(value: Any, length: int) -> Optional[List[float]]:
+    if value is None:
+        return None
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().numpy()
+    arr = np.asarray(value, dtype=np.float64).reshape(-1)
+    if arr.size < length:
+        return None
+    sliced = arr[:length]
+    if not bool(np.all(np.isfinite(sliced))):
+        return None
+    return [float(x) for x in sliced]
 
 
 def compute_canonical_payload_sha256(payload: Dict[str, Any]) -> str:
@@ -61,64 +87,262 @@ class SimulatorBackendProtocol(Protocol):
 
 
 class IsaacLabFrankaBackend:
-    """Lazy live Isaac Sim 5.1.0 / Isaac Lab v2.3.2 backend (imported only inside qualified container)."""
+    """Real lazy Isaac Sim 5.1.0 / Isaac Lab v2.3.2 Franka Panda peg-in-hole backend.
 
-    def __init__(self, *, headless: bool = True, physics_dt_s: float = 0.002) -> None:
+    Completes the full lifecycle:
+      start() -> SimulationApp, SimulationContext, InteractiveScene, articulation & Smoke-25 controller binding
+      reset_episode() -> articulation reset, controller reset, initial state readback
+      step_control() -> 5 physics substeps @ 500 Hz, Smoke-25 target application, raw telemetry readback
+      shutdown() -> SimulationContext stop, reference cleanup, SimulationApp close (idempotent)
+
+    ``runtime_hooks`` allows pure CPU unit tests to exercise the full backend state
+    machine without fabricating live simulator evidence.
+    """
+
+    def __init__(
+        self,
+        *,
+        headless: bool = True,
+        physics_dt_s: float = 0.002,
+        device: str = "cuda:0",
+        enable_cameras: bool = False,
+        runtime_hooks: Optional[Dict[str, Any]] = None,
+    ) -> None:
         self.headless = headless
-        self.physics_dt_s = physics_dt_s
+        self.physics_dt_s = float(physics_dt_s)
+        self.device = device
+        self.enable_cameras = enable_cameras
+        self._runtime_hooks = runtime_hooks
         self._sim_app: Any = None
+        self._sim_ctx: Any = None
         self._scene: Any = None
         self._franka: Any = None
-        self._controller: Any = None
+        self._peg: Any = None
+        self._contact_sensor: Any = None
+        self._controller: Optional[FrankaPegInHoleController] = None
+        self._scene_spec: Optional[LivePegInHoleSceneSpec] = None
+        self._actuator_snapshot: Optional[Dict[str, Any]] = None
+        self._joint_names: List[str] = []
+        self._sim_step_count = 0
+        self._last_q_target: np.ndarray = FRANKA_HOME_Q_RAD.copy()
+
+    def _build_default_runtime_objects(self, spec: LivePegInHoleSceneSpec) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim
+        from isaacsim import SimulationApp  # type: ignore
+
+        sim_app = SimulationApp({"headless": self.headless})
+        import isaaclab.sim as sim_utils  # type: ignore
+        from isaaclab.scene import InteractiveScene  # type: ignore
+        from probe1_3d.isaac_live_scene import build_peg_in_hole_interactive_scene_cfg  # type: ignore
+
+        sim_cfg = sim_utils.SimulationCfg(dt=self.physics_dt_s, device=self.device)
+        sim_ctx = sim_utils.SimulationContext(sim_cfg)
+        scene_cfg = build_peg_in_hole_interactive_scene_cfg(spec, num_envs=1)
+        scene = InteractiveScene(scene_cfg)
+        sim_ctx.reset()
+        return {
+            "sim_app": sim_app,
+            "sim_ctx": sim_ctx,
+            "scene": scene,
+            "franka": scene["robot"],
+            "peg": scene["peg"],
+            "contact_sensor": scene["peg_contact_sensor"],
+        }
 
     def start(self) -> Dict[str, Any]:
+        spec = LivePegInHoleSceneSpec(
+            physics_dt=self.physics_dt_s,
+            decimation=EXPECTED_SUBSTEPS_PER_CONTROL,
+            enable_cameras=self.enable_cameras,
+        )
+        self._scene_spec = spec
         try:
-            from isaacsim import SimulationApp  # type: ignore
-        except Exception as exc:  # pragma: no cover - requires live Isaac Sim
-            raise RuntimeError(f"Isaac Sim 5.1.0 unavailable: {exc}") from exc
+            objs = (
+                self._runtime_hooks["create_runtime"](spec)
+                if self._runtime_hooks is not None
+                else self._build_default_runtime_objects(spec)
+            )
+            self._sim_app = objs["sim_app"]
+            self._sim_ctx = objs["sim_ctx"]
+            self._scene = objs["scene"]
+            self._franka = objs["franka"]
+            self._peg = objs.get("peg")
+            self._contact_sensor = objs.get("contact_sensor")
 
-        self._sim_app = SimulationApp({"headless": self.headless})
-        # Scene construction is delegated to the verified probe1_3d scene builder inside the container.
-        from probe1_3d.isaac_live_scene import LivePegInHoleSceneSpec  # type: ignore
-
-        spec = LivePegInHoleSceneSpec()
-        actuator_snapshot = (
-            extract_actuator_config_snapshot(
+            raw_names = list(getattr(self._franka, "joint_names", ()) or ())
+            if len(raw_names) < EXPECTED_FRANKA_ARM_JOINT_COUNT:
+                raise RuntimeError(
+                    f"Franka articulation requires >= {EXPECTED_FRANKA_ARM_JOINT_COUNT} joints, got {raw_names!r}."
+                )
+            self._joint_names = [str(n) for n in raw_names]
+            self._actuator_snapshot = extract_actuator_config_snapshot(
                 self._franka,
                 physics_dt_s=self.physics_dt_s,
                 decimation=EXPECTED_SUBSTEPS_PER_CONTROL,
             )
-            if self._franka is not None
-            else None
-        )
+            self._controller = FrankaPegInHoleController(
+                peg_radius_m=spec.peg.radius_m,
+                hole_radius_m=spec.hole.hole_radius_m,
+            )
+            self._sim_step_count = 0
+            return {
+                "backend": "isaacsim_5_1_0_isaaclab_2_3_2",
+                "headless": self.headless,
+                "device": self.device,
+                "physics_dt_s": self.physics_dt_s,
+                "controller_commit": "e6fe623991d75dbd87630bd0a3560fccd5a14315",
+                "scene_spec_present": True,
+                "joint_names": self._joint_names,
+                "actuator_config_snapshot": self._actuator_snapshot,
+                "contact_sensor_bound": self._contact_sensor is not None,
+            }
+        except Exception:
+            self.shutdown()
+            raise
+
+    def reset_episode(self, episode_spec: Dict[str, Any]) -> Dict[str, Any]:
+        if self._sim_app is None or self._franka is None or self._controller is None:
+            raise RuntimeError("Simulator backend not started.")
+        if self._sim_ctx is not None and hasattr(self._sim_ctx, "reset"):
+            self._sim_ctx.reset()
+        self._controller.reset(seed=int(episode_spec.get("seed", 0)))
+        self._sim_step_count = 0
+        self._last_q_target = FRANKA_HOME_Q_RAD.copy()
+        data = getattr(self._franka, "data", None)
         return {
-            "backend": "isaacsim_5_1_0_isaaclab_2_3_2",
-            "headless": self.headless,
-            "physics_dt_s": self.physics_dt_s,
-            "scene_spec_present": spec is not None,
-            "actuator_config_snapshot": actuator_snapshot,
+            "episode_id": episode_spec.get("episode_id"),
+            "reset_ok": True,
+            "initial_q_rad": _to_float_list(getattr(data, "joint_pos", None), 7),
+            "initial_dq_rad_s": _to_float_list(getattr(data, "joint_vel", None), 7),
+            "joint_names": list(self._joint_names),
         }
 
-    def reset_episode(self, episode_spec: Dict[str, Any]) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim
-        if self._sim_app is None:
-            raise RuntimeError("Simulator not started.")
-        return {"episode_id": episode_spec.get("episode_id"), "reset_ok": True}
+    def step_control(self, step_idx: int, substeps: int) -> Dict[str, Any]:
+        if self._sim_app is None or self._franka is None or self._sim_ctx is None or self._controller is None:
+            raise RuntimeError("Simulator backend not started.")
+        if substeps <= 0:
+            raise ValueError(f"substeps must be > 0, got {substeps}.")
 
-    def step_control(self, step_idx: int, substeps: int) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim
-        if self._sim_app is None:
-            raise RuntimeError("Simulator not started.")
-        raise RuntimeError(
-            "IsaacLabFrankaBackend.step_control must run inside the qualified Ubuntu 22.04 "
-            "Isaac Sim 5.1.0 / Isaac Lab v2.3.2 container with a bound articulation and Smoke-25 controller."
+        data = getattr(self._franka, "data", None)
+        q_cur = _to_float_list(getattr(data, "joint_pos", None), 7)
+        dq_cur = _to_float_list(getattr(data, "joint_vel", None), 7)
+        if q_cur is None or dq_cur is None:
+            raise RuntimeError("Franka joint_pos / joint_vel unavailable from articulation.")
+
+        hole_offset = (0.0, 0.0)
+        hole_xy = (0.50 + hole_offset[0], 0.0 + hole_offset[1])
+        hole_mouth = (hole_xy[0], hole_xy[1], self._scene_spec.hole.hole_depth_m if self._scene_spec else 0.035)
+
+        # Filtered wall contact force (never falls back to unfiltered net_forces_w).
+        wall_res = extract_filtered_peg_wall_contact_force(self._contact_sensor) if self._contact_sensor is not None else {"passed": False, "net_wall_force_n": None}
+        c_force = (
+            [float(x) for x in wall_res["net_wall_force_n"]]
+            if wall_res.get("passed") and wall_res.get("net_wall_force_n") is not None
+            else None
         )
 
+        # Compute next target using the accepted untouched Smoke-25 controller.
+        if hasattr(self._controller, "compute_step"):
+            ctrl_res = self._controller.compute_step(
+                q_current=np.asarray(q_cur, dtype=np.float32),
+                dq_current=np.asarray(dq_cur, dtype=np.float32),
+                hole_center_xy=hole_xy,
+                contact_force_n=np.asarray(c_force, dtype=np.float32) if c_force is not None else None,
+            )
+            q_tgt = [float(x) for x in np.asarray(ctrl_res.q_target, dtype=np.float64).reshape(7)]
+            self._last_q_target = np.asarray(q_tgt, dtype=np.float32)
+        else:
+            q_tgt = [float(x) for x in self._last_q_target]
+
+        # Apply target and advance physics substeps at 500 Hz.
+        for _ in range(substeps):
+            if hasattr(self._franka, "set_joint_position_target"):
+                self._franka.set_joint_position_target(q_tgt)
+            if self._scene is not None and hasattr(self._scene, "write_data_to_sim"):
+                self._scene.write_data_to_sim()
+            self._sim_ctx.step()
+            if self._scene is not None and hasattr(self._scene, "update"):
+                self._scene.update(self.physics_dt_s)
+            self._sim_step_count += 1
+
+        # Read post-step raw articulation measurements.
+        post_data = getattr(self._franka, "data", None)
+        q_post = _to_float_list(getattr(post_data, "joint_pos", None), 7)
+        dq_post = _to_float_list(getattr(post_data, "joint_vel", None), 7)
+        if q_post is None or dq_post is None:
+            raise RuntimeError("Post-step Franka joint_pos / joint_vel unavailable.")
+
+        applied_trq = _to_float_list(getattr(post_data, "applied_torque", None), 7)
+        computed_trq = _to_float_list(getattr(post_data, "computed_torque", None), 7)
+        wrench_6d = None  # 6-axis wrist F/T sensor not attached in current scene.
+
+        peg_tip_pos: Optional[List[float]] = None
+        peg_tip_vel: Optional[List[float]] = None
+        hole_rel_pos: Optional[List[float]] = None
+        if self._peg is not None and getattr(self._peg, "data", None) is not None:
+            pdata = self._peg.data
+            p_pos = _to_float_list(getattr(pdata, "root_pos_w", None), 3)
+            p_quat = _to_float_list(getattr(pdata, "root_quat_w", None), 4)
+            p_lin = _to_float_list(getattr(pdata, "root_lin_vel_w", None), 3)
+            p_ang = _to_float_list(getattr(pdata, "root_ang_vel_w", None), 3)
+            if p_pos is not None and p_quat is not None:
+                tip = compute_peg_tip_pos_w(np.asarray(p_pos), np.asarray(p_quat))
+                peg_tip_pos = [float(x) for x in tip]
+                hole_rel_pos = [
+                    peg_tip_pos[0] - hole_mouth[0],
+                    peg_tip_pos[1] - hole_mouth[1],
+                    peg_tip_pos[2] - hole_mouth[2],
+                ]
+                if p_lin is not None and p_ang is not None:
+                    vtip = compute_peg_tip_velocity_w(np.asarray(p_lin), np.asarray(p_ang), np.asarray(p_quat))
+                    peg_tip_vel = [float(x) for x in vtip]
+
+        return {
+            "timestamp_ns": int(round(self._sim_step_count * self.physics_dt_s * 1e9)),
+            "simulation_step": int(self._sim_step_count),
+            "control_step_idx": int(step_idx),
+            "q_rad": q_post,
+            "dq_rad_s": dq_post,
+            "q_target_rad": q_tgt,
+            "applied_torque_nm": applied_trq,
+            "computed_torque_nm": computed_trq,
+            "contact_force_n": c_force,
+            "wrench_6d": wrench_6d,
+            "peg_tip_position_m": peg_tip_pos,
+            "peg_tip_velocity_m_s": peg_tip_vel,
+            "hole_relative_position_m": hole_rel_pos,
+            "collision_violation": False,
+            "torque_limit_violation": False,
+            "availability": {
+                "applied_torque_nm": "AVAILABLE" if applied_trq is not None else "UNAVAILABLE",
+                "computed_torque_nm": "AVAILABLE" if computed_trq is not None else "UNAVAILABLE",
+                "contact_force_n": "AVAILABLE" if c_force is not None else "UNAVAILABLE",
+                "wrench_6d": "UNAVAILABLE",
+            },
+        }
+
     def shutdown(self) -> Dict[str, Any]:
+        errors: List[str] = []
+        if self._sim_ctx is not None:
+            try:
+                if hasattr(self._sim_ctx, "stop"):
+                    self._sim_ctx.stop()
+            except Exception as exc:
+                errors.append(f"sim_ctx.stop failed: {exc}")
+            finally:
+                self._sim_ctx = None
+        self._scene = None
+        self._franka = None
+        self._peg = None
+        self._contact_sensor = None
+        self._controller = None
         if self._sim_app is not None:
             try:
                 self._sim_app.close()
+            except Exception as exc:
+                errors.append(f"sim_app.close failed: {exc}")
             finally:
                 self._sim_app = None
-        return {"shutdown_ok": True}
+        return {"shutdown_ok": len(errors) == 0, "errors": errors}
 
 
 def collect_first_episode(

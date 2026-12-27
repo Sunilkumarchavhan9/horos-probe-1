@@ -1,0 +1,183 @@
+"""Phase 2.3 — First Live Isaac Sim Qualification runner (non-episode physics smoke test).
+
+Designed to run inside the pinned Modal L40S Ubuntu 22.04 container
+(``Research-003/docker/Dockerfile.isaaclab23``) ONLY after explicit owner approval
+and NVIDIA EULA acceptance.
+
+Strictly fail-closed:
+  - Never provisions cloud resources.
+  - Never collects ``p16_nominal_approach_00`` or runs HCTT training.
+  - Guarantees clean simulator shutdown in ``finally``.
+  - Never marks any live gate ready without actual runtime evidence.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from probe1_world_model.phase20_sim_runner import (
+    EXPECTED_SUBSTEPS_PER_CONTROL,
+    probe_simulator_runtime,
+)
+from probe1_world_model.phase21_episode_collector import (
+    IsaacLabFrankaBackend,
+    SimulatorBackendProtocol,
+)
+
+DEFAULT_SMOKE_CONTROL_STEPS = 5  # 25 physics substeps @ 500 Hz (NOT a research episode)
+
+
+def run_live_qualification(
+    *,
+    owner_approved: bool = False,
+    eula_accepted: bool = False,
+    smoke_control_steps: int = DEFAULT_SMOKE_CONTROL_STEPS,
+    runtime_report: Optional[Dict[str, Any]] = None,
+    backend: Optional[SimulatorBackendProtocol] = None,
+    output_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Execute the non-episode Phase 2.3 live simulator & Franka backend qualification."""
+    if smoke_control_steps <= 0 or smoke_control_steps > 20:
+        raise ValueError(f"smoke_control_steps must be in [1, 20], got {smoke_control_steps}.")
+
+    rt = runtime_report if runtime_report is not None else probe_simulator_runtime()
+    if not owner_approved or not eula_accepted:
+        return {
+            "status": "OWNER_APPROVAL_REQUIRED",
+            "owner_approved": bool(owner_approved),
+            "eula_accepted": bool(eula_accepted),
+            "runtime_verdict": rt.get("runtime_verdict"),
+            "live_episode_collected": False,
+            "training_occurred": False,
+            "verdicts": {
+                "MODAL_RESOURCE_PROVISIONED": False,
+                "ISAAC_SIM_RUNTIME_READY": False,
+                "FRANKA_SCENE_READY": False,
+                "FRANKA_BACKEND_READY": False,
+                "PHYSICS_SMOKE_TEST_READY": False,
+                "TELEMETRY_LIVE_VERIFIED": False,
+                "CLEAN_SHUTDOWN_VERIFIED": False,
+            },
+        }
+
+    if rt.get("runtime_verdict") != "SIMULATOR_RUNTIME_READY":
+        return {
+            "status": "BLOCKED",
+            "reason": f"Runtime not ready: {rt.get('runtime_verdict')}",
+            "blockers": rt.get("blockers", []),
+            "live_episode_collected": False,
+            "training_occurred": False,
+            "verdicts": {
+                "MODAL_RESOURCE_PROVISIONED": False,
+                "ISAAC_SIM_RUNTIME_READY": False,
+                "FRANKA_SCENE_READY": False,
+                "FRANKA_BACKEND_READY": False,
+                "PHYSICS_SMOKE_TEST_READY": False,
+                "TELEMETRY_LIVE_VERIFIED": False,
+                "CLEAN_SHUTDOWN_VERIFIED": False,
+            },
+        }
+
+    active_backend = backend if backend is not None else IsaacLabFrankaBackend(headless=True)
+    smoke_frames: List[Dict[str, Any]] = []
+    startup_info: Dict[str, Any] = {}
+    reset_info: Dict[str, Any] = {}
+    shutdown_info: Dict[str, Any] = {"shutdown_ok": False}
+
+    try:
+        startup_info = active_backend.start()
+        reset_info = active_backend.reset_episode(
+            {"episode_id": "phase23_non_episode_smoke_test", "seed": 0}
+        )
+        for step_idx in range(smoke_control_steps):
+            smoke_frames.append(
+                active_backend.step_control(step_idx, EXPECTED_SUBSTEPS_PER_CONTROL)
+            )
+    finally:
+        shutdown_info = active_backend.shutdown()
+
+    scene_ok = bool(startup_info.get("scene_spec_present") and len(startup_info.get("joint_names", [])) >= 7)
+    physics_ok = len(smoke_frames) == smoke_control_steps
+    shutdown_ok = bool(shutdown_info.get("shutdown_ok"))
+    telemetry_ok = physics_ok and all(
+        isinstance(f.get("q_rad"), list) and len(f["q_rad"]) == 7
+        and isinstance(f.get("dq_rad_s"), list) and len(f["dq_rad_s"]) == 7
+        for f in smoke_frames
+    )
+
+    result: Dict[str, Any] = {
+        "status": "QUALIFIED" if (scene_ok and physics_ok and telemetry_ok and shutdown_ok) else "BLOCKED",
+        "kind": "NON_EPISODE_PHYSICS_SMOKE_TEST",
+        "smoke_control_steps": smoke_control_steps,
+        "physics_substeps_executed": smoke_control_steps * EXPECTED_SUBSTEPS_PER_CONTROL,
+        "runtime": rt,
+        "startup_info": startup_info,
+        "reset_info": reset_info,
+        "smoke_frames": smoke_frames,
+        "shutdown_info": shutdown_info,
+        "live_episode_collected": False,
+        "training_occurred": False,
+        "verdicts": {
+            "ISAAC_SIM_RUNTIME_READY": True,
+            "FRANKA_SCENE_READY": scene_ok,
+            "FRANKA_BACKEND_READY": scene_ok and physics_ok,
+            "PHYSICS_SMOKE_TEST_READY": physics_ok,
+            "TELEMETRY_LIVE_VERIFIED": telemetry_ok,
+            "CLEAN_SHUTDOWN_VERIFIED": shutdown_ok,
+        },
+    }
+
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "modal_runtime.json").write_text(json.dumps(rt, indent=2), encoding="utf-8")
+        (output_dir / "simulator_startup.json").write_text(
+            json.dumps({"startup_info": startup_info, "shutdown_info": shutdown_info}, indent=2),
+            encoding="utf-8",
+        )
+        (output_dir / "franka_scene_runtime.json").write_text(
+            json.dumps(
+                {
+                    "joint_names": startup_info.get("joint_names"),
+                    "contact_sensor_bound": startup_info.get("contact_sensor_bound"),
+                    "reset_info": reset_info,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        (output_dir / "actuator_telemetry.json").write_text(
+            json.dumps(
+                {
+                    "actuator_config_snapshot": startup_info.get("actuator_config_snapshot"),
+                    "smoke_frames": smoke_frames,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    return result
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="HOROS PROBE-1 Phase 2.3 live Isaac Sim qualification.")
+    parser.add_argument("--owner-approved", action="store_true", help="Explicit owner approval for paid Modal run.")
+    parser.add_argument("--eula-accepted", action="store_true", help="Explicit NVIDIA Isaac Sim EULA acceptance.")
+    parser.add_argument("--smoke-steps", type=int, default=DEFAULT_SMOKE_CONTROL_STEPS)
+    parser.add_argument("--output-dir", type=Path, default=None)
+    args = parser.parse_args(argv)
+
+    res = run_live_qualification(
+        owner_approved=args.owner_approved,
+        eula_accepted=args.eula_accepted,
+        smoke_control_steps=args.smoke_steps,
+        output_dir=args.output_dir,
+    )
+    print(json.dumps(res, indent=2))
+    return 0 if res["status"] == "QUALIFIED" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,9 @@
+{
+  "schema_version": "probe1_p23_simulator_startup_v1.0",
+  "status": "OWNER_APPROVAL_REQUIRED",
+  "isaac_sim_runtime_ready": false,
+  "clean_shutdown_verified": false,
+  "headless_startup_executed": false,
+  "exact_isaacsim_version": null,
+  "exact_isaaclab_version": null
+}

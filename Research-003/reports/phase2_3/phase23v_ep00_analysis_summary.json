@@ -1,0 +1,263 @@
+{
+  "artifact_hashes": {
+    "computed_payload_sha256": "29d42f5f1967192addde37e423d92bbfba5206b232a4b4dd034998fed12b1776",
+    "hashes_verified": "true",
+    "raw_file_sha256": "51effc2734ec93eb7877f8d612ad9f4c44bd47a4f2905e6119b2b343ad575e53",
+    "recorded_payload_sha256": "29d42f5f1967192addde37e423d92bbfba5206b232a4b4dd034998fed12b1776"
+  },
+  "contact_summary": {
+    "above_0p5n_threshold_frames": 11,
+    "non_zero_force_frames": 15,
+    "peak_force_n": 12.494154,
+    "peak_force_step": 13,
+    "peak_force_vector_n": [
+      6.47588,
+      0.0,
+      10.68489
+    ],
+    "wrench_6d_available_frames": 0
+  },
+  "controller_commit": "e6fe623991d75dbd87630bd0a3560fccd5a14315",
+  "duration_s": 4.0,
+  "episode_id": "p16_nominal_approach_00",
+  "fk_divergence_summary": {
+    "final_fk_tip_vs_peg_diff_m": 0.522657,
+    "initial_fk_tip_vs_peg_diff_m": 0.16833,
+    "joint_excursion_abs_rad": [
+      0.580418,
+      0.306571,
+      0.517142,
+      0.262596,
+      0.210343,
+      0.188834,
+      0.0
+    ],
+    "max_fk_tip_vs_peg_diff_m": 0.522657
+  },
+  "frame_count": 400,
+  "geometry": {
+    "controller_target_hole_xy_m": [
+      0.49641,
+      0.0144
+    ],
+    "hole_mouth_z_m": 0.035,
+    "hole_offset_norm_m": 0.014841,
+    "hole_offset_xy_m": [
+      -0.00359,
+      0.0144
+    ],
+    "hole_radius_m": 0.01045,
+    "nominal_hole_xy_m": [
+      0.5,
+      0.0
+    ],
+    "peg_length_m": 0.06,
+    "peg_radius_m": 0.01,
+    "radial_clearance_m": 0.00045
+  },
+  "manifest_plan_sha256": "e373f4563b6936aa43a06b0c7f081197455686d6a9512e6506d421ffea74f3d1",
+  "mode_transitions": [
+    {
+      "from": 0,
+      "step": 12,
+      "time_s": 0.13,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "step": 14,
+      "time_s": 0.15000000000000002,
+      "to": 0
+    },
+    {
+      "from": 0,
+      "step": 15,
+      "time_s": 0.16,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "step": 22,
+      "time_s": 0.23,
+      "to": 0
+    },
+    {
+      "from": 0,
+      "step": 28,
+      "time_s": 0.29000000000000004,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "step": 29,
+      "time_s": 0.30000000000000004,
+      "to": 0
+    },
+    {
+      "from": 0,
+      "step": 33,
+      "time_s": 0.34,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "step": 34,
+      "time_s": 0.35000000000000003,
+      "to": 0
+    },
+    {
+      "from": 0,
+      "step": 399,
+      "time_s": 4.0,
+      "to": 4
+    }
+  ],
+  "outputs": {
+    "csv_path": "phase23v_ep00_trajectory_metrics.csv",
+    "json_path": "phase23v_ep00_analysis_summary.json",
+    "plots": {
+      "errors_and_contact_svg": "phase23v_errors_and_contact.svg",
+      "peg_tip_trajectory_svg": "phase23v_peg_tip_trajectory.svg",
+      "stage_and_mode_svg": "phase23v_stage_and_mode.svg"
+    }
+  },
+  "peg_tip_summary": {
+    "final_axial_dist_m": 0.025,
+    "final_pos_m": [
+      0.499833,
+      8.5e-05,
+      0.06
+    ],
+    "final_radial_err_nominal_m": 0.000187,
+    "final_radial_err_target_m": 0.014719,
+    "first_contact_step": 11,
+    "first_rebound_step": 10,
+    "free_fall_az_steps_1_9_m_s2": [
+      -9.81,
+      -9.81,
+      -9.81,
+      -9.81,
+      -9.81,
+      -9.81,
+      -9.81,
+      -9.81,
+      -9.81
+    ],
+    "free_fall_confirmed": true,
+    "initial_pos_m": [
+      0.5,
+      0.0,
+      0.148901
+    ],
+    "max_radial_err_target_m": 0.021291,
+    "min_axial_dist_m": 0.025,
+    "min_radial_err_nominal_m": 0.0,
+    "min_radial_err_target_m": 0.014575,
+    "z_max_m": 0.148901,
+    "z_min_m": 0.06
+  },
+  "root_cause_hypotheses": {
+    "H1_coordinate_transform_and_tip_sign": "PROVED_SECONDARY",
+    "H2_peg_unattached_free_fall_geometry": "PROVED_PRIMARY",
+    "H3_target_hole_center_mismatch": "PROVED_SECONDARY",
+    "H4_controller_convergence_failure": "CONSEQUENCE_OF_H2_OPEN_LOOP",
+    "H5_contact_detection_or_transition": "REJECTED",
+    "H6_termination_conditions": "REJECTED",
+    "H7_initial_state_or_approach_offset": "PARTIAL_CONTRIBUTING"
+  },
+  "safety_and_telemetry_audit": {
+    "action_step_norm_max_rad": 0.012696,
+    "action_step_norm_mean_rad": 0.002928,
+    "action_step_norm_min_rad": 0.00095,
+    "all_finite": true,
+    "collision_violation_count": 0,
+    "max_abs_applied_torque_nm": [
+      1.613728,
+      1.947326,
+      1.662276,
+      1.174489,
+      0.19721,
+      0.145196,
+      0.010079
+    ],
+    "max_abs_joint_vel_rad_s": [
+      0.29789,
+      0.262342,
+      0.208948,
+      0.182552,
+      0.204974,
+      0.555266,
+      0.002223
+    ],
+    "max_applied_vs_computed_torque_diff_nm": 0.0,
+    "max_joint_vel_limit_ratio": 0.212745,
+    "min_joint_lower_margin_rad": 0.2324,
+    "min_joint_upper_margin_rad": 1.322689,
+    "torque_limit_violation_count": 0,
+    "torque_saturation_count": 0,
+    "velocity_limit_violation_count": 0
+  },
+  "schema_version": "probe1_p23p_single_episode_v1.0",
+  "stage_counts": {
+    "approach": 388,
+    "contact": 11,
+    "terminal": 1
+  },
+  "stage_transitions": [
+    {
+      "from": "approach",
+      "step": 12,
+      "time_s": 0.13,
+      "to": "contact"
+    },
+    {
+      "from": "contact",
+      "step": 14,
+      "time_s": 0.15000000000000002,
+      "to": "approach"
+    },
+    {
+      "from": "approach",
+      "step": 15,
+      "time_s": 0.16,
+      "to": "contact"
+    },
+    {
+      "from": "contact",
+      "step": 22,
+      "time_s": 0.23,
+      "to": "approach"
+    },
+    {
+      "from": "approach",
+      "step": 28,
+      "time_s": 0.29000000000000004,
+      "to": "contact"
+    },
+    {
+      "from": "contact",
+      "step": 29,
+      "time_s": 0.30000000000000004,
+      "to": "approach"
+    },
+    {
+      "from": "approach",
+      "step": 33,
+      "time_s": 0.34,
+      "to": "contact"
+    },
+    {
+      "from": "contact",
+      "step": 34,
+      "time_s": 0.35000000000000003,
+      "to": "approach"
+    },
+    {
+      "from": "approach",
+      "step": 399,
+      "time_s": 4.0,
+      "to": "terminal"
+    }
+  ],
+  "timestamp_strictly_increasing": true
+}

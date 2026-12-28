@@ -82,6 +82,7 @@ def run_probe1_smoke_test_remote_fn(
     eula_source: str = "cli_explicit_flag",
     collection_subprocess_timeout_seconds: Optional[int] = None,
     episode_steps: Optional[int] = None,
+    allow_forced_exit: bool = False,
 ) -> Dict[str, Any]:  # pragma: no cover - executes inside Modal container
     """Module-scope Modal worker entrypoint (registered with serialized=False)."""
     sim_outputs_vol = modal.Volume.from_name(MODAL_SIM_OUTPUTS_VOLUME_NAME) if modal is not None else None
@@ -106,6 +107,7 @@ def run_probe1_smoke_test_remote_fn(
         kit_cache_volume=kit_cache_vol,
         collection_subprocess_timeout_seconds=collection_subprocess_timeout_seconds,
         episode_steps=episode_steps,
+        allow_forced_exit=allow_forced_exit,
     )
 
 
@@ -299,34 +301,45 @@ def _create_modal_app_and_worker(
     return local_app, registered_worker
 
 
+def _is_qualification_report_candidate(obj: Any) -> bool:
+    """Strict schema check distinguishing the Phase 2.3 report from arbitrary log JSON fragments."""
+    if not isinstance(obj, dict):
+        return False
+    if "status" not in obj or "verdicts" not in obj:
+        return False
+    if not isinstance(obj.get("verdicts"), dict):
+        return False
+    return ("kind" in obj) or ("physics_substeps_executed" in obj)
+
+
 def extract_inline_qualification_report(stdout_text: str) -> Optional[Dict[str, Any]]:
-    """Extract the structured Phase 2.3 JSON report even when Kit startup logs precede stdout."""
+    """Extract the structured Phase 2.3 JSON report even with Kit banners before AND warnings after."""
     if not isinstance(stdout_text, str) or not stdout_text.strip():
         return None
     stripped = stdout_text.strip()
     try:
         parsed = json.loads(stripped)
-        return parsed if isinstance(parsed, dict) else None
+        return parsed if _is_qualification_report_candidate(parsed) else None
     except Exception:
         pass
+
     decoder = json.JSONDecoder()
-    idx = len(stripped) - 1
-    while idx >= 0:
-        pos = stripped.rfind("{", 0, idx + 1)
-        if pos < 0:
+    best: Optional[Dict[str, Any]] = None
+    pos = 0
+    while True:
+        idx = stripped.find("{", pos)
+        if idx < 0:
             break
         try:
-            candidate, end_offset = decoder.raw_decode(stripped[pos:])
-            if (
-                isinstance(candidate, dict)
-                and "status" in candidate
-                and not stripped[pos + end_offset :].strip()
-            ):
-                return candidate
+            candidate, end_offset = decoder.raw_decode(stripped[idx:])
+            if _is_qualification_report_candidate(candidate):
+                best = candidate
+                pos = idx + end_offset
+                continue
         except Exception:
             pass
-        idx = pos - 1
-    return None
+        pos = idx + 1
+    return best
 
 
 def validate_phase23_inline_report(
@@ -359,6 +372,71 @@ def validate_phase23_inline_report(
     return len(errors) == 0, errors
 
 
+def validate_phase23_forced_exit_report(
+    report: Any,
+    *,
+    expected_substeps: int = 25,
+) -> Tuple[bool, list[str]]:
+    """Strict validator for PHYSICS_QUALIFIED_WITH_FORCED_EXIT reports (never marks clean shutdown)."""
+    errors: list[str] = []
+    if not isinstance(report, dict) or not report:
+        return False, ["Forced-exit report is missing, empty, or not a JSON object."]
+    if report.get("status") != "PHYSICS_QUALIFIED_WITH_FORCED_EXIT":
+        errors.append(
+            f"Report status must be 'PHYSICS_QUALIFIED_WITH_FORCED_EXIT', got {report.get('status')!r}."
+        )
+    substeps = report.get("physics_substeps_executed")
+    if isinstance(substeps, bool) or substeps != expected_substeps:
+        errors.append(f"Expected {expected_substeps} physics_substeps_executed, got {substeps!r}.")
+    if report.get("task_controller_invoked") is not False:
+        errors.append(f"task_controller_invoked must be strictly False, got {report.get('task_controller_invoked')!r}.")
+    if report.get("forced_exit_requested") is not True:
+        errors.append("forced_exit_requested must be strictly True.")
+    verdicts = report.get("verdicts")
+    if not isinstance(verdicts, dict):
+        errors.append("verdicts dict is missing.")
+    else:
+        for req_true in (
+            "ISAAC_SIM_RUNTIME_READY",
+            "FRANKA_SCENE_READY",
+            "FRANKA_BACKEND_READY",
+            "PHYSICS_SMOKE_TEST_READY",
+            "TELEMETRY_LIVE_VERIFIED",
+            "BOUNDED_SHUTDOWN_FORCED_EXIT",
+        ):
+            if verdicts.get(req_true) is not True:
+                errors.append(f"verdicts.{req_true} is not True.")
+        if verdicts.get("CLEAN_SHUTDOWN_VERIFIED") is not False:
+            errors.append("verdicts.CLEAN_SHUTDOWN_VERIFIED must be strictly False for forced exit.")
+    shutdown_info = report.get("shutdown_info")
+    if not isinstance(shutdown_info, dict):
+        errors.append("shutdown_info dict is missing.")
+    else:
+        if shutdown_info.get("shutdown_ok") is not False:
+            errors.append("shutdown_info.shutdown_ok must be strictly False for forced exit.")
+        if shutdown_info.get("shutdown_timed_out") is not True:
+            errors.append("shutdown_info.shutdown_timed_out must be strictly True for forced exit.")
+    return len(errors) == 0, errors
+
+
+def classify_phase23_result(
+    report: Any,
+    *,
+    allow_forced_exit: bool = False,
+    expected_substeps: int = 25,
+) -> Tuple[str, list[str]]:
+    """Explicit parent classification for Phase 2.3 live qualification reports."""
+    ok_clean, clean_errs = validate_phase23_inline_report(report, expected_substeps=expected_substeps)
+    if ok_clean:
+        return "QUALIFIED", []
+    if allow_forced_exit:
+        ok_forced, forced_errs = validate_phase23_forced_exit_report(report, expected_substeps=expected_substeps)
+        if ok_forced:
+            return "PHYSICS_QUALIFIED_WITH_FORCED_EXIT", []
+        return "BLOCKED", forced_errs
+    return "BLOCKED", clean_errs
+
+
 def build_modal_worker_command(
     *,
     job_id: str,
@@ -370,6 +448,7 @@ def build_modal_worker_command(
     eula_version: str,
     eula_source: str,
     episode_steps: Optional[int] = None,
+    allow_forced_exit: bool = False,
 ) -> Tuple[list[str], str, Dict[str, str]]:
     """Build the remote subprocess command, report filename, and env overrides for a Modal job_kind."""
     env_overrides: Dict[str, str] = {}
@@ -496,6 +575,8 @@ def build_modal_worker_command(
         ]
         if output_dir:
             cmd.extend(["--output-dir", output_dir])
+        if allow_forced_exit:
+            cmd.append("--allow-forced-exit")
         env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
         return cmd, "phase23_live_qualification_inline.json", env_overrides
     if job_kind == "smoke_test":
@@ -759,6 +840,7 @@ def _execute_remote_worker(
     approve_existing_image_use: bool = False,
     collection_subprocess_timeout_seconds: Optional[int] = None,
     episode_steps: Optional[int] = None,
+    allow_forced_exit: bool = False,
 ) -> Dict[str, Any]:
         """Execute Phase 0.3B/0.3F/0.3G qualification on Modal L40S only after explicit approval."""
         import subprocess
@@ -824,6 +906,7 @@ def _execute_remote_worker(
             eula_version=eula_version,
             eula_source=eula_source,
             episode_steps=episode_steps,
+            allow_forced_exit=allow_forced_exit,
         )
         sub_env = os.environ.copy()
         sub_env.update(env_overrides)
@@ -976,12 +1059,16 @@ def _execute_remote_worker(
 
         report_payload: Dict[str, Any] = {}
         report_validation_errors: list[str] = []
+        qualification_classification: Optional[str] = None
         if job_kind == "phase23_live_qualification" and not approve_remote_artifact_write:
             parsed_inline = extract_inline_qualification_report(stdout_text)
             if parsed_inline is not None:
                 report_payload = parsed_inline
-            ok_inline, report_validation_errors = validate_phase23_inline_report(parsed_inline)
-            if not ok_inline:
+            qualification_classification, report_validation_errors = classify_phase23_result(
+                parsed_inline,
+                allow_forced_exit=allow_forced_exit,
+            )
+            if qualification_classification == "BLOCKED":
                 returncode = 1 if returncode == 0 else returncode
         else:
             try:
@@ -991,8 +1078,11 @@ def _execute_remote_worker(
             except Exception:
                 pass
             if job_kind == "phase23_live_qualification":
-                ok_inline, report_validation_errors = validate_phase23_inline_report(report_payload)
-                if not ok_inline:
+                qualification_classification, report_validation_errors = classify_phase23_result(
+                    report_payload,
+                    allow_forced_exit=allow_forced_exit,
+                )
+                if qualification_classification == "BLOCKED":
                     returncode = 1 if returncode == 0 else returncode
         if (
             job_kind == "phase03g_qualification"
@@ -1035,6 +1125,9 @@ def _execute_remote_worker(
                 "artifact_persistence": persistence,
                 "inline_qualification_report": (
                     report_payload if job_kind == "phase23_live_qualification" else None
+                ),
+                "qualification_classification": (
+                    qualification_classification if job_kind == "phase23_live_qualification" else None
                 ),
                 "inline_report_validation_errors": (
                     report_validation_errors if job_kind == "phase23_live_qualification" else None
@@ -1096,6 +1189,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--eula-accepted-at", default="")
     parser.add_argument("--eula-version", default="NVIDIA-Isaac-Sim-5.1.0-EULA")
     parser.add_argument("--eula-source", default="cli_explicit_flag")
+    parser.add_argument(
+        "--allow-forced-exit",
+        action="store_true",
+        help="Opt-in subprocess-only forced exit for phase23_live_qualification when gVisor close() hangs.",
+    )
     args = parser.parse_args(argv)
 
     infra_cfg = ModalSimInfraConfig(dry_run=not args.execute, timeout_seconds=args.max_duration_seconds)
@@ -1255,6 +1353,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         run_probe1_smoke_test_remote_fn
     ).parameters:
         spawn_kwargs["episode_steps"] = int(args.episode_steps)
+    if args.allow_forced_exit and job_cfg.job_kind == "phase23_live_qualification":
+        spawn_kwargs["allow_forced_exit"] = True
     result = execute_modal_function_call(
         live_app=live_app,
         live_worker=live_worker,
@@ -1262,10 +1362,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         max_duration_seconds=job_cfg.max_duration_seconds,
     )
     if job_cfg.job_kind == "phase23_live_qualification":
-        ok_rep, rep_errs = validate_phase23_inline_report(result.get("inline_qualification_report"))
-        if not ok_rep:
+        cls, rep_errs = classify_phase23_result(
+            result.get("inline_qualification_report"),
+            allow_forced_exit=bool(args.allow_forced_exit),
+        )
+        result["qualification_classification"] = cls
+        result["inline_report_validation_errors"] = rep_errs
+        if cls == "BLOCKED":
             result["returncode"] = 1 if result.get("returncode") in (0, None) else result.get("returncode")
-            result["inline_report_validation_errors"] = rep_errs
     print(json.dumps(redact_secrets(result), indent=2))
     return 0 if result.get("returncode") == 0 else 1
 

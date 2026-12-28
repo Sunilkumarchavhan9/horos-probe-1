@@ -23,6 +23,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
@@ -31,6 +32,8 @@ import numpy as np
 
 from probe1_3d.franka_peginhole_controller import (
     FRANKA_HOME_Q_RAD,
+    FRANKA_JOINT_LOWER_RAD,
+    FRANKA_JOINT_UPPER_RAD,
     FrankaPegInHoleController,
 )
 from probe1_3d.isaac_live_scene import (
@@ -53,9 +56,66 @@ from probe1_world_model.phase20_sim_runner import (
 )
 
 EXPECTED_FRANKA_ARM_JOINT_COUNT = 7
+FRANKA_ARM_JOINT_NAMES = (
+    "panda_joint1",
+    "panda_joint2",
+    "panda_joint3",
+    "panda_joint4",
+    "panda_joint5",
+    "panda_joint6",
+    "panda_joint7",
+)
 PINNED_PHYSICS_ONLY_EXPERIENCE = "isaaclab.python.headless.kit"
 DEFAULT_ISAACLAB_REPO = "/opt/IsaacLab"
 DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 15.0
+
+
+def resolve_franka_arm_joint_ids(joint_names: List[str]) -> List[int]:
+    """Resolve the exact 7 Franka arm joint indices by name (excluding finger joints)."""
+    ids: List[int] = []
+    for name in FRANKA_ARM_JOINT_NAMES:
+        matches = [i for i, jn in enumerate(joint_names) if str(jn) == name]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Expected exactly 1 joint named {name!r} in {joint_names!r}, found {len(matches)}."
+            )
+        ids.append(matches[0])
+    return ids
+
+
+def build_arm_hold_target_tensor(hold_target: List[float], joint_pos_ref: Any) -> Any:
+    """Build a (1, 7) arm hold-target tensor matching ``joint_pos_ref`` device and dtype."""
+    arr = np.asarray(hold_target, dtype=np.float64).reshape(-1)
+    if arr.size != EXPECTED_FRANKA_ARM_JOINT_COUNT or not bool(np.all(np.isfinite(arr))):
+        raise ValueError(
+            f"hold_target must contain exactly {EXPECTED_FRANKA_ARM_JOINT_COUNT} finite values, got shape {arr.shape}."
+        )
+    if isinstance(joint_pos_ref, np.ndarray):
+        return arr.reshape(1, EXPECTED_FRANKA_ARM_JOINT_COUNT)
+    if joint_pos_ref is not None and hasattr(joint_pos_ref, "device") and hasattr(joint_pos_ref, "dtype"):
+        import torch  # type: ignore
+
+        return torch.as_tensor(
+            arr.tolist(),
+            device=joint_pos_ref.device,
+            dtype=joint_pos_ref.dtype,
+        ).reshape(1, EXPECTED_FRANKA_ARM_JOINT_COUNT)
+    return arr.reshape(1, EXPECTED_FRANKA_ARM_JOINT_COUNT)
+
+
+def _apply_arm_joint_position_target(franka: Any, target_tensor: Any, arm_joint_ids: List[int]) -> None:
+    """Apply arm-only position target with explicit ``joint_ids`` when supported."""
+    setter = franka.set_joint_position_target
+    try:
+        sig = inspect.signature(setter)
+        if "joint_ids" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            setter(target_tensor, joint_ids=arm_joint_ids)
+            return
+    except (TypeError, ValueError):
+        pass
+    setter(target_tensor)
 
 
 def emit_stage_marker(stage: str, *, t0: Optional[float] = None) -> Dict[str, Any]:
@@ -184,6 +244,7 @@ class IsaacLabFrankaBackend:
         device: str = "cuda:0",
         enable_cameras: bool = False,
         shutdown_timeout_seconds: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
+        call_sim_ctx_stop: bool = False,
         runtime_hooks: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.headless = headless
@@ -191,6 +252,7 @@ class IsaacLabFrankaBackend:
         self.device = device
         self.enable_cameras = enable_cameras
         self.shutdown_timeout_seconds = max(0.01, float(shutdown_timeout_seconds))
+        self.call_sim_ctx_stop = bool(call_sim_ctx_stop)
         self._runtime_hooks = runtime_hooks
         self._t0 = time.monotonic()
         self._last_stage: Optional[str] = None
@@ -201,6 +263,10 @@ class IsaacLabFrankaBackend:
         self._peg: Any = None
         self._contact_sensor: Any = None
         self._controller: Optional[FrankaPegInHoleController] = None
+        self._controller_invocation_count = 0
+        self._episode_num_steps = EXPECTED_CONTROL_STEPS
+        self._episode_hole_offset_xy: tuple[float, float] = (0.0, 0.0)
+        self._episode_action_scale = 0.015
         self._scene_spec: Optional[LivePegInHoleSceneSpec] = None
         self._actuator_snapshot: Optional[Dict[str, Any]] = None
         self._joint_names: List[str] = []
@@ -326,6 +392,14 @@ class IsaacLabFrankaBackend:
         if self._sim_ctx is not None and hasattr(self._sim_ctx, "reset"):
             self._sim_ctx.reset()
         self._controller.reset(seed=int(episode_spec.get("seed", 0)))
+        self._controller_invocation_count = 0
+        self._episode_num_steps = int(episode_spec.get("horizon_steps", EXPECTED_CONTROL_STEPS))
+        raw_offset = episode_spec.get("hole_offset_xy_m")
+        if isinstance(raw_offset, (list, tuple)) and len(raw_offset) == 2:
+            self._episode_hole_offset_xy = (float(raw_offset[0]), float(raw_offset[1]))
+        else:
+            self._episode_hole_offset_xy = (0.0, 0.0)
+        self._episode_action_scale = float(episode_spec.get("action_scale_m_rad", 0.015))
         self._sim_step_count = 0
         self._last_q_target = FRANKA_HOME_Q_RAD.copy()
         data = getattr(self._franka, "data", None)
@@ -343,47 +417,91 @@ class IsaacLabFrankaBackend:
         if substeps <= 0:
             raise ValueError(f"substeps must be > 0, got {substeps}.")
 
+        self._mark("controller_observation_start")
         data = getattr(self._franka, "data", None)
-        q_cur = _to_float_list(getattr(data, "joint_pos", None), 7)
+        raw_joint_pos = getattr(data, "joint_pos", None)
+        q_cur = _to_float_list(raw_joint_pos, 7)
         dq_cur = _to_float_list(getattr(data, "joint_vel", None), 7)
         if q_cur is None or dq_cur is None:
             raise RuntimeError("Franka joint_pos / joint_vel unavailable from articulation.")
 
-        hole_offset = (0.0, 0.0)
-        hole_xy = (0.50 + hole_offset[0], 0.0 + hole_offset[1])
+        hole_xy = (0.50 + self._episode_hole_offset_xy[0], 0.0 + self._episode_hole_offset_xy[1])
         hole_mouth = (hole_xy[0], hole_xy[1], self._scene_spec.hole.hole_depth_m if self._scene_spec else 0.035)
 
         # Filtered wall contact force (never falls back to unfiltered net_forces_w).
-        wall_res = extract_filtered_peg_wall_contact_force(self._contact_sensor) if self._contact_sensor is not None else {"passed": False, "net_wall_force_n": None}
+        wall_res = (
+            extract_filtered_peg_wall_contact_force(self._contact_sensor)
+            if self._contact_sensor is not None
+            else {"passed": False, "net_wall_force_n": None}
+        )
         c_force = (
             [float(x) for x in wall_res["net_wall_force_n"]]
             if wall_res.get("passed") and wall_res.get("net_wall_force_n") is not None
             else None
         )
 
-        # Compute next target using the accepted untouched Smoke-25 controller.
-        if hasattr(self._controller, "compute_step"):
-            ctrl_res = self._controller.compute_step(
-                q_current=np.asarray(q_cur, dtype=np.float32),
-                dq_current=np.asarray(dq_cur, dtype=np.float32),
-                hole_center_xy=hole_xy,
-                contact_force_n=np.asarray(c_force, dtype=np.float32) if c_force is not None else None,
-            )
-            q_tgt = [float(x) for x in np.asarray(ctrl_res.q_target, dtype=np.float64).reshape(7)]
-            self._last_q_target = np.asarray(q_tgt, dtype=np.float32)
-        else:
-            q_tgt = [float(x) for x in self._last_q_target]
+        # Compute pre-step peg-tip kinematics from peg rigid body (None if unavailable — never fabricated).
+        pre_peg_tip_pos: Optional[np.ndarray] = None
+        pre_peg_tip_vel: Optional[np.ndarray] = None
+        if self._peg is not None and getattr(self._peg, "data", None) is not None:
+            pdata0 = self._peg.data
+            p0_pos = _to_float_list(getattr(pdata0, "root_pos_w", None), 3)
+            p0_quat = _to_float_list(getattr(pdata0, "root_quat_w", None), 4)
+            p0_lin = _to_float_list(getattr(pdata0, "root_lin_vel_w", None), 3)
+            p0_ang = _to_float_list(getattr(pdata0, "root_ang_vel_w", None), 3)
+            if p0_pos is not None and p0_quat is not None:
+                pre_peg_tip_pos = compute_peg_tip_pos_w(np.asarray(p0_pos), np.asarray(p0_quat))
+                if p0_lin is not None and p0_ang is not None:
+                    pre_peg_tip_vel = compute_peg_tip_velocity_w(
+                        np.asarray(p0_lin), np.asarray(p0_ang), np.asarray(p0_quat)
+                    )
+        self._mark("controller_observation_done")
 
-        # Apply target and advance physics substeps at 500 Hz.
+        # Invoke the canonical Smoke-25 controller (NO compute_step check, NO _last_q_target fallback!).
+        self._mark("controller_compute_action_start")
+        q_target_arr, task_stage, operational_mode = self._controller.compute_action(
+            step_idx=int(step_idx),
+            num_steps=int(self._episode_num_steps),
+            q_curr=np.asarray(q_cur, dtype=np.float32),
+            hole_center_xyz=hole_mouth,
+            contact_force_n=np.asarray(c_force, dtype=np.float32) if c_force is not None else None,
+            action_scale=float(self._episode_action_scale),
+            dt_s=float(substeps) * self.physics_dt_s,
+            peg_tip_pos_m=pre_peg_tip_pos,
+            peg_tip_velocity_m_s=pre_peg_tip_vel,
+            contact_sensor_valid=(c_force is not None),
+        )
+        self._controller_invocation_count += 1
+        self._mark("controller_compute_action_done")
+
+        # Strictly validate controller output (reject non-7, NaN/Inf, or out-of-limit targets).
+        q_tgt_np = np.asarray(q_target_arr, dtype=np.float64).reshape(-1)
+        if q_tgt_np.size != EXPECTED_FRANKA_ARM_JOINT_COUNT or not bool(np.all(np.isfinite(q_tgt_np))):
+            raise ValueError(
+                f"Controller returned invalid action target (expected 7 finite values): {q_tgt_np!r}"
+            )
+        if not bool(
+            np.all(q_tgt_np >= FRANKA_JOINT_LOWER_RAD - 1e-4)
+            and np.all(q_tgt_np <= FRANKA_JOINT_UPPER_RAD + 1e-4)
+        ):
+            raise ValueError(f"Controller returned out-of-limit joint target: {q_tgt_np.tolist()!r}")
+        q_tgt = [float(x) for x in q_tgt_np]
+        self._last_q_target = q_tgt_np.astype(np.float32)
+        arm_joint_ids = resolve_franka_arm_joint_ids(self._joint_names)
+        action_tensor = build_arm_hold_target_tensor(q_tgt, raw_joint_pos)
+        self._mark("controller_action_validation_done")
+
+        # Apply arm-only tensor target and advance physics substeps at 500 Hz.
         for _ in range(substeps):
             if hasattr(self._franka, "set_joint_position_target"):
-                self._franka.set_joint_position_target(q_tgt)
+                _apply_arm_joint_position_target(self._franka, action_tensor, arm_joint_ids)
             if self._scene is not None and hasattr(self._scene, "write_data_to_sim"):
                 self._scene.write_data_to_sim()
             _step_sim_context(self._sim_ctx, render=bool(self.enable_cameras))
             if self._scene is not None and hasattr(self._scene, "update"):
                 self._scene.update(self.physics_dt_s)
             self._sim_step_count += 1
+        self._mark("controller_action_apply_done")
 
         # Read post-step raw articulation measurements.
         post_data = getattr(self._franka, "data", None)
@@ -421,6 +539,10 @@ class IsaacLabFrankaBackend:
             "timestamp_ns": int(round(self._sim_step_count * self.physics_dt_s * 1e9)),
             "simulation_step": int(self._sim_step_count),
             "control_step_idx": int(step_idx),
+            "controller_invocation_count": int(self._controller_invocation_count),
+            "task_stage": str(task_stage),
+            "operational_mode": int(operational_mode),
+            "arm_joint_ids": arm_joint_ids,
             "q_rad": q_post,
             "dq_rad_s": dq_post,
             "q_target_rad": q_tgt,
@@ -468,19 +590,28 @@ class IsaacLabFrankaBackend:
             self._sim_step_count = 0
 
             data = getattr(self._franka, "data", None)
-            initial_q = _to_float_list(getattr(data, "joint_pos", None), 7)
+            raw_joint_pos = getattr(data, "joint_pos", None)
+            initial_q = _to_float_list(raw_joint_pos, 7)
             initial_dq = _to_float_list(getattr(data, "joint_vel", None), 7)
             if initial_q is None or initial_dq is None:
                 raise RuntimeError("Initial Franka joint_pos / joint_vel unavailable or non-finite.")
 
+            arm_joint_ids = resolve_franka_arm_joint_ids(self._joint_names)
+
             # Hold stationary initial joint positions for exact physics-only stepping.
             hold_target = list(initial_q)
+            self._mark("hold_target_tensor_create_start")
+            hold_target_tensor = build_arm_hold_target_tensor(hold_target, raw_joint_pos)
+            self._mark("hold_target_tensor_create_done")
+
             for interval_idx in range(control_intervals):
                 for _ in range(substeps_per_interval):
                     next_step = self._sim_step_count + 1
                     self._mark(f"physics_step_{next_step}_start")
                     if hasattr(self._franka, "set_joint_position_target"):
-                        self._franka.set_joint_position_target(hold_target)
+                        self._mark("set_joint_position_target_start")
+                        _apply_arm_joint_position_target(self._franka, hold_target_tensor, arm_joint_ids)
+                        self._mark("set_joint_position_target_done")
                     if self._scene is not None and hasattr(self._scene, "write_data_to_sim"):
                         self._scene.write_data_to_sim()
                     _step_sim_context(self._sim_ctx, render=False)
@@ -513,12 +644,21 @@ class IsaacLabFrankaBackend:
                         },
                     }
                 )
+        except Exception:
+            now_utc = datetime.now(timezone.utc).isoformat()
+            print(
+                f"[HOROS_ERROR] ts_utc={now_utc} stage={self._last_stage!r}\n{traceback.format_exc()}",
+                file=sys.stderr,
+                flush=True,
+            )
+            raise
         finally:
             shutdown_info = self.shutdown()
 
         return {
             "kind": "NEUTRAL_PHYSICS_ONLY_QUALIFICATION",
             "task_controller_invoked": False,
+            "arm_joint_ids": arm_joint_ids,
             "control_intervals": int(control_intervals),
             "substeps_per_interval": int(substeps_per_interval),
             "physics_substeps_executed": int(control_intervals * substeps_per_interval),
@@ -530,54 +670,78 @@ class IsaacLabFrankaBackend:
         }
 
     def shutdown(self) -> Dict[str, Any]:
-        """Bounded shutdown modeled on run_phase03g_qualification.bounded_simulation_app_shutdown."""
+        """Complete bounded shutdown: BOTH stop() and close() run inside one daemon thread."""
         t0 = time.monotonic()
         errors: List[str] = []
         shutdown_timed_out = False
+        stop_duration_s: Optional[float] = None
+        close_duration_s: Optional[float] = None
         self._mark("shutdown_start")
 
-        if self._sim_ctx is not None:
-            sim_ctx_ref = self._sim_ctx
-            self._sim_ctx = None
-            try:
-                if hasattr(sim_ctx_ref, "stop"):
-                    sim_ctx_ref.stop()
-            except Exception as exc:
-                errors.append(f"sim_ctx.stop failed: {exc}")
-
+        sim_ctx_ref = self._sim_ctx
+        sim_app_ref = self._sim_app
+        self._sim_ctx = None
+        self._sim_app = None
         self._scene = None
         self._franka = None
         self._peg = None
         self._contact_sensor = None
         self._controller = None
 
-        if self._sim_app is not None:
-            sim_app_ref = self._sim_app
-            self._sim_app = None
-            close_errors: List[str] = []
+        if sim_ctx_ref is not None or sim_app_ref is not None:
+            worker_state: Dict[str, Any] = {
+                "errors": [],
+                "stop_duration_s": None,
+                "close_duration_s": None,
+            }
 
-            def _do_close() -> None:
-                try:
-                    sim_app_ref.close()
-                except (Exception, SystemExit) as exc:
-                    close_errors.append(f"sim_app.close failed: {type(exc).__name__}: {exc}")
+            def _do_shutdown() -> None:
+                if self.call_sim_ctx_stop and sim_ctx_ref is not None and hasattr(sim_ctx_ref, "stop"):
+                    self._mark("shutdown_stop_start")
+                    ts0 = time.monotonic()
+                    try:
+                        sim_ctx_ref.stop()
+                    except (Exception, SystemExit) as exc:
+                        worker_state["errors"].append(
+                            f"sim_ctx.stop failed: {type(exc).__name__}: {exc}"
+                        )
+                    finally:
+                        worker_state["stop_duration_s"] = round(time.monotonic() - ts0, 3)
+                        self._mark("shutdown_stop_done")
 
-            closer = threading.Thread(target=_do_close, name="isaac-sim-close", daemon=True)
+                if sim_app_ref is not None:
+                    self._mark("shutdown_close_start")
+                    tc0 = time.monotonic()
+                    try:
+                        sim_app_ref.close()
+                    except (Exception, SystemExit) as exc:
+                        worker_state["errors"].append(
+                            f"sim_app.close failed: {type(exc).__name__}: {exc}"
+                        )
+                    finally:
+                        worker_state["close_duration_s"] = round(time.monotonic() - tc0, 3)
+                        self._mark("shutdown_close_done")
+
+            closer = threading.Thread(target=_do_shutdown, name="isaac-sim-shutdown", daemon=True)
             closer.start()
             closer.join(timeout=self.shutdown_timeout_seconds)
+            stop_duration_s = worker_state["stop_duration_s"]
+            close_duration_s = worker_state["close_duration_s"]
             if closer.is_alive():
                 shutdown_timed_out = True
                 errors.append(
-                    f"sim_app.close timed out after {self.shutdown_timeout_seconds:.1f}s."
+                    f"simulator shutdown timed out after {self.shutdown_timeout_seconds:.1f}s."
                 )
-            elif close_errors:
-                errors.extend(close_errors)
+            elif worker_state["errors"]:
+                errors.extend(worker_state["errors"])
 
         duration_s = round(time.monotonic() - t0, 3)
         self._mark("shutdown_done")
         return {
             "shutdown_ok": (not shutdown_timed_out) and (len(errors) == 0),
             "shutdown_timed_out": shutdown_timed_out,
+            "stop_duration_seconds": stop_duration_s,
+            "close_duration_seconds": close_duration_s,
             "shutdown_duration_seconds": duration_s,
             "last_stage": self._last_stage,
             "errors": errors,

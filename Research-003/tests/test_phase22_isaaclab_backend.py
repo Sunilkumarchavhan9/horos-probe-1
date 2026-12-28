@@ -15,7 +15,10 @@ import pytest
 
 from probe1_3d.franka_peginhole_controller import FRANKA_HOME_Q_RAD
 from probe1_world_model.phase20_sim_runner import EXPECTED_SUBSTEPS_PER_CONTROL
-from probe1_world_model.phase21_episode_collector import IsaacLabFrankaBackend
+from probe1_world_model.phase21_episode_collector import (
+    IsaacLabFrankaBackend,
+    build_arm_hold_target_tensor,
+)
 
 
 class _FakeSimApp:
@@ -86,13 +89,21 @@ def _make_runtime_factory(*, joint_count: int = 7, expose_torques: bool = True) 
         scene = _FakeScene()
         franka = _FakeFranka(joint_count=joint_count, expose_torques=expose_torques)
         cs = _FakeContactSensor()
-        state.update({"app": app, "ctx": ctx, "scene": scene, "franka": franka, "cs": cs})
+        peg = SimpleNamespace(
+            data=SimpleNamespace(
+                root_pos_w=np.array([0.50, 0.0, 0.120], dtype=np.float32),
+                root_quat_w=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+                root_lin_vel_w=np.zeros(3, dtype=np.float32),
+                root_ang_vel_w=np.zeros(3, dtype=np.float32),
+            )
+        )
+        state.update({"app": app, "ctx": ctx, "scene": scene, "franka": franka, "cs": cs, "peg": peg})
         return {
             "sim_app": app,
             "sim_ctx": ctx,
             "scene": scene,
             "franka": franka,
-            "peg": None,
+            "peg": peg,
             "contact_sensor": cs,
         }
 
@@ -101,7 +112,7 @@ def _make_runtime_factory(*, joint_count: int = 7, expose_torques: bool = True) 
 
 def test_backend_full_lifecycle_and_telemetry_honesty() -> None:
     factory = _make_runtime_factory(joint_count=7, expose_torques=False)
-    backend = IsaacLabFrankaBackend(headless=True, runtime_hooks=factory)
+    backend = IsaacLabFrankaBackend(headless=True, call_sim_ctx_stop=True, runtime_hooks=factory)
 
     startup = backend.start()
     assert startup["scene_spec_present"] is True
@@ -139,11 +150,24 @@ def test_backend_full_lifecycle_and_telemetry_honesty() -> None:
 
 def test_backend_rejects_insufficient_joints_and_cleans_up() -> None:
     factory = _make_runtime_factory(joint_count=5)
-    backend = IsaacLabFrankaBackend(headless=True, runtime_hooks=factory)
+    backend = IsaacLabFrankaBackend(headless=True, call_sim_ctx_stop=True, runtime_hooks=factory)
     with pytest.raises(RuntimeError, match="requires >= 7 joints"):
         backend.start()
     assert factory["state"]["app"].closed is True
     assert factory["state"]["ctx"].stopped is True
+
+
+def test_numpy_joint_reference_does_not_require_torch() -> None:
+    class _NumpyArrayWithDevice(np.ndarray):
+        @property
+        def device(self) -> str:
+            return "cpu"
+
+    joint_pos_ref = np.zeros(7, dtype=np.float32).view(_NumpyArrayWithDevice)
+    target = build_arm_hold_target_tensor([0.0] * 7, joint_pos_ref)
+
+    assert isinstance(target, np.ndarray)
+    assert target.shape == (1, 7)
 
 
 def test_live_isaac_sim_phase22_qualification() -> None:

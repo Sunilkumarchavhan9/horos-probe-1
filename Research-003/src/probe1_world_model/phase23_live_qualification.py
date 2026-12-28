@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from probe1_world_model.phase20_sim_runner import (
     EXPECTED_SUBSTEPS_PER_CONTROL,
@@ -38,6 +40,8 @@ def run_live_qualification(
     runtime_report: Optional[Dict[str, Any]] = None,
     backend: Optional[Any] = None,
     output_dir: Optional[Path] = None,
+    allow_forced_exit: bool = False,
+    exit_fn: Callable[[int], Any] = os._exit,
 ) -> Dict[str, Any]:
     """Execute the neutral, physics-only Phase 2.3A live simulator qualification.
 
@@ -124,14 +128,24 @@ def run_live_qualification(
     scene_ok = bool(startup_info.get("scene_spec_present") and len(startup_info.get("joint_names", [])) >= 7)
     physics_ok = len(smoke_frames) == smoke_control_steps
     shutdown_ok = bool(shutdown_info.get("shutdown_ok"))
+    shutdown_timed_out = bool(shutdown_info.get("shutdown_timed_out"))
     telemetry_ok = physics_ok and all(
         isinstance(f.get("q_rad"), list) and len(f["q_rad"]) == 7
         and isinstance(f.get("dq_rad_s"), list) and len(f["dq_rad_s"]) == 7
         for f in smoke_frames
     )
+    core_ok = scene_ok and physics_ok and telemetry_ok and (not task_controller_invoked)
+    should_force_exit = bool(allow_forced_exit and core_ok and shutdown_timed_out and not shutdown_ok)
+
+    if core_ok and shutdown_ok:
+        status = "QUALIFIED"
+    elif should_force_exit:
+        status = "PHYSICS_QUALIFIED_WITH_FORCED_EXIT"
+    else:
+        status = "BLOCKED"
 
     result: Dict[str, Any] = {
-        "status": "QUALIFIED" if (scene_ok and physics_ok and telemetry_ok and shutdown_ok and not task_controller_invoked) else "BLOCKED",
+        "status": status,
         "kind": "NEUTRAL_PHYSICS_ONLY_QUALIFICATION",
         "task_controller_invoked": task_controller_invoked,
         "smoke_control_steps": smoke_control_steps,
@@ -144,6 +158,7 @@ def run_live_qualification(
         "live_episode_collected": False,
         "training_occurred": False,
         "persistent_volume_written": output_dir is not None,
+        "forced_exit_requested": should_force_exit,
         "verdicts": {
             "ISAAC_SIM_RUNTIME_READY": True,
             "FRANKA_SCENE_READY": scene_ok,
@@ -151,6 +166,7 @@ def run_live_qualification(
             "PHYSICS_SMOKE_TEST_READY": physics_ok,
             "TELEMETRY_LIVE_VERIFIED": telemetry_ok,
             "CLEAN_SHUTDOWN_VERIFIED": shutdown_ok,
+            "BOUNDED_SHUTDOWN_FORCED_EXIT": should_force_exit,
         },
     }
 
@@ -182,6 +198,12 @@ def run_live_qualification(
             ),
             encoding="utf-8",
         )
+    if should_force_exit:
+        # Flush complete report BEFORE subprocess forced termination (never call in Modal parent!).
+        print(json.dumps(result, indent=2), flush=True)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        exit_fn(0)
     return result
 
 
@@ -191,6 +213,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--eula-accepted", action="store_true", help="Explicit NVIDIA Isaac Sim EULA acceptance.")
     parser.add_argument("--smoke-steps", type=int, default=DEFAULT_SMOKE_CONTROL_STEPS)
     parser.add_argument("--output-dir", type=Path, default=None)
+    parser.add_argument(
+        "--allow-forced-exit",
+        action="store_true",
+        help="Opt-in subprocess-only os._exit(0) after flushing complete report if bounded close() hangs on gVisor.",
+    )
     args = parser.parse_args(argv)
 
     res = run_live_qualification(
@@ -198,8 +225,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         eula_accepted=args.eula_accepted,
         smoke_control_steps=args.smoke_steps,
         output_dir=args.output_dir,
+        allow_forced_exit=args.allow_forced_exit,
     )
-    print(json.dumps(res, indent=2))
+    print(json.dumps(res, indent=2), flush=True)
     return 0 if res["status"] == "QUALIFIED" else 2
 
 

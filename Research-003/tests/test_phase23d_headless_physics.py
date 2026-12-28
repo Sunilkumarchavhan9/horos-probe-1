@@ -113,6 +113,7 @@ def test_neutral_physics_qualification_passes_render_false_on_all_25_substeps(
     backend = IsaacLabFrankaBackend(
         headless=True,
         enable_cameras=False,
+        call_sim_ctx_stop=True,
         runtime_hooks={"create_runtime": _create},
     )
     res = run_live_qualification(
@@ -144,7 +145,7 @@ def test_cleanup_on_init_failure_and_step_failure() -> None:
         holder.update({"app": app, "ctx": ctx})
         return {"sim_app": app, "sim_ctx": ctx, "scene": _FakeScene(), "franka": _FakeFranka(joint_count=4)}
 
-    backend_bad = IsaacLabFrankaBackend(headless=True, runtime_hooks={"create_runtime": _create_bad_joints})
+    backend_bad = IsaacLabFrankaBackend(headless=True, call_sim_ctx_stop=True, runtime_hooks={"create_runtime": _create_bad_joints})
     with pytest.raises(RuntimeError, match="requires >= 7 joints"):
         backend_bad.run_neutral_physics_qualification(control_intervals=5, substeps_per_interval=5)
     assert holder["ctx"].stopped is True
@@ -158,7 +159,7 @@ def test_cleanup_on_init_failure_and_step_failure() -> None:
         holder2.update({"app": app, "ctx": ctx})
         return {"sim_app": app, "sim_ctx": ctx, "scene": _FakeScene(), "franka": _FakeFranka()}
 
-    backend_fail = IsaacLabFrankaBackend(headless=True, runtime_hooks={"create_runtime": _create_step_fail})
+    backend_fail = IsaacLabFrankaBackend(headless=True, call_sim_ctx_stop=True, runtime_hooks={"create_runtime": _create_step_fail})
     with pytest.raises(RuntimeError, match="injected physics step failure"):
         backend_fail.run_neutral_physics_qualification(control_intervals=5, substeps_per_interval=5)
     assert holder2["ctx"].stopped is True

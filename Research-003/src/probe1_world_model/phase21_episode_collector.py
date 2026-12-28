@@ -23,6 +23,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
@@ -53,9 +54,64 @@ from probe1_world_model.phase20_sim_runner import (
 )
 
 EXPECTED_FRANKA_ARM_JOINT_COUNT = 7
+FRANKA_ARM_JOINT_NAMES = (
+    "panda_joint1",
+    "panda_joint2",
+    "panda_joint3",
+    "panda_joint4",
+    "panda_joint5",
+    "panda_joint6",
+    "panda_joint7",
+)
 PINNED_PHYSICS_ONLY_EXPERIENCE = "isaaclab.python.headless.kit"
 DEFAULT_ISAACLAB_REPO = "/opt/IsaacLab"
 DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 15.0
+
+
+def resolve_franka_arm_joint_ids(joint_names: List[str]) -> List[int]:
+    """Resolve the exact 7 Franka arm joint indices by name (excluding finger joints)."""
+    ids: List[int] = []
+    for name in FRANKA_ARM_JOINT_NAMES:
+        matches = [i for i, jn in enumerate(joint_names) if str(jn) == name]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Expected exactly 1 joint named {name!r} in {joint_names!r}, found {len(matches)}."
+            )
+        ids.append(matches[0])
+    return ids
+
+
+def build_arm_hold_target_tensor(hold_target: List[float], joint_pos_ref: Any) -> Any:
+    """Build a (1, 7) arm hold-target tensor matching ``joint_pos_ref`` device and dtype."""
+    arr = np.asarray(hold_target, dtype=np.float64).reshape(-1)
+    if arr.size != EXPECTED_FRANKA_ARM_JOINT_COUNT or not bool(np.all(np.isfinite(arr))):
+        raise ValueError(
+            f"hold_target must contain exactly {EXPECTED_FRANKA_ARM_JOINT_COUNT} finite values, got shape {arr.shape}."
+        )
+    if joint_pos_ref is not None and hasattr(joint_pos_ref, "device") and hasattr(joint_pos_ref, "dtype"):
+        import torch  # type: ignore
+
+        return torch.as_tensor(
+            arr.tolist(),
+            device=joint_pos_ref.device,
+            dtype=joint_pos_ref.dtype,
+        ).reshape(1, EXPECTED_FRANKA_ARM_JOINT_COUNT)
+    return arr.reshape(1, EXPECTED_FRANKA_ARM_JOINT_COUNT)
+
+
+def _apply_arm_joint_position_target(franka: Any, target_tensor: Any, arm_joint_ids: List[int]) -> None:
+    """Apply arm-only position target with explicit ``joint_ids`` when supported."""
+    setter = franka.set_joint_position_target
+    try:
+        sig = inspect.signature(setter)
+        if "joint_ids" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            setter(target_tensor, joint_ids=arm_joint_ids)
+            return
+    except (TypeError, ValueError):
+        pass
+    setter(target_tensor)
 
 
 def emit_stage_marker(stage: str, *, t0: Optional[float] = None) -> Dict[str, Any]:
@@ -468,19 +524,28 @@ class IsaacLabFrankaBackend:
             self._sim_step_count = 0
 
             data = getattr(self._franka, "data", None)
-            initial_q = _to_float_list(getattr(data, "joint_pos", None), 7)
+            raw_joint_pos = getattr(data, "joint_pos", None)
+            initial_q = _to_float_list(raw_joint_pos, 7)
             initial_dq = _to_float_list(getattr(data, "joint_vel", None), 7)
             if initial_q is None or initial_dq is None:
                 raise RuntimeError("Initial Franka joint_pos / joint_vel unavailable or non-finite.")
 
+            arm_joint_ids = resolve_franka_arm_joint_ids(self._joint_names)
+
             # Hold stationary initial joint positions for exact physics-only stepping.
             hold_target = list(initial_q)
+            self._mark("hold_target_tensor_create_start")
+            hold_target_tensor = build_arm_hold_target_tensor(hold_target, raw_joint_pos)
+            self._mark("hold_target_tensor_create_done")
+
             for interval_idx in range(control_intervals):
                 for _ in range(substeps_per_interval):
                     next_step = self._sim_step_count + 1
                     self._mark(f"physics_step_{next_step}_start")
                     if hasattr(self._franka, "set_joint_position_target"):
-                        self._franka.set_joint_position_target(hold_target)
+                        self._mark("set_joint_position_target_start")
+                        _apply_arm_joint_position_target(self._franka, hold_target_tensor, arm_joint_ids)
+                        self._mark("set_joint_position_target_done")
                     if self._scene is not None and hasattr(self._scene, "write_data_to_sim"):
                         self._scene.write_data_to_sim()
                     _step_sim_context(self._sim_ctx, render=False)
@@ -513,12 +578,21 @@ class IsaacLabFrankaBackend:
                         },
                     }
                 )
+        except Exception:
+            now_utc = datetime.now(timezone.utc).isoformat()
+            print(
+                f"[HOROS_ERROR] ts_utc={now_utc} stage={self._last_stage!r}\n{traceback.format_exc()}",
+                file=sys.stderr,
+                flush=True,
+            )
+            raise
         finally:
             shutdown_info = self.shutdown()
 
         return {
             "kind": "NEUTRAL_PHYSICS_ONLY_QUALIFICATION",
             "task_controller_invoked": False,
+            "arm_joint_ids": arm_joint_ids,
             "control_intervals": int(control_intervals),
             "substeps_per_interval": int(substeps_per_interval),
             "physics_substeps_executed": int(control_intervals * substeps_per_interval),
@@ -530,54 +604,78 @@ class IsaacLabFrankaBackend:
         }
 
     def shutdown(self) -> Dict[str, Any]:
-        """Bounded shutdown modeled on run_phase03g_qualification.bounded_simulation_app_shutdown."""
+        """Complete bounded shutdown: BOTH stop() and close() run inside one daemon thread."""
         t0 = time.monotonic()
         errors: List[str] = []
         shutdown_timed_out = False
+        stop_duration_s: Optional[float] = None
+        close_duration_s: Optional[float] = None
         self._mark("shutdown_start")
 
-        if self._sim_ctx is not None:
-            sim_ctx_ref = self._sim_ctx
-            self._sim_ctx = None
-            try:
-                if hasattr(sim_ctx_ref, "stop"):
-                    sim_ctx_ref.stop()
-            except Exception as exc:
-                errors.append(f"sim_ctx.stop failed: {exc}")
-
+        sim_ctx_ref = self._sim_ctx
+        sim_app_ref = self._sim_app
+        self._sim_ctx = None
+        self._sim_app = None
         self._scene = None
         self._franka = None
         self._peg = None
         self._contact_sensor = None
         self._controller = None
 
-        if self._sim_app is not None:
-            sim_app_ref = self._sim_app
-            self._sim_app = None
-            close_errors: List[str] = []
+        if sim_ctx_ref is not None or sim_app_ref is not None:
+            worker_state: Dict[str, Any] = {
+                "errors": [],
+                "stop_duration_s": None,
+                "close_duration_s": None,
+            }
 
-            def _do_close() -> None:
-                try:
-                    sim_app_ref.close()
-                except (Exception, SystemExit) as exc:
-                    close_errors.append(f"sim_app.close failed: {type(exc).__name__}: {exc}")
+            def _do_shutdown() -> None:
+                if sim_ctx_ref is not None and hasattr(sim_ctx_ref, "stop"):
+                    self._mark("shutdown_stop_start")
+                    ts0 = time.monotonic()
+                    try:
+                        sim_ctx_ref.stop()
+                    except (Exception, SystemExit) as exc:
+                        worker_state["errors"].append(
+                            f"sim_ctx.stop failed: {type(exc).__name__}: {exc}"
+                        )
+                    finally:
+                        worker_state["stop_duration_s"] = round(time.monotonic() - ts0, 3)
+                        self._mark("shutdown_stop_done")
 
-            closer = threading.Thread(target=_do_close, name="isaac-sim-close", daemon=True)
+                if sim_app_ref is not None:
+                    self._mark("shutdown_close_start")
+                    tc0 = time.monotonic()
+                    try:
+                        sim_app_ref.close()
+                    except (Exception, SystemExit) as exc:
+                        worker_state["errors"].append(
+                            f"sim_app.close failed: {type(exc).__name__}: {exc}"
+                        )
+                    finally:
+                        worker_state["close_duration_s"] = round(time.monotonic() - tc0, 3)
+                        self._mark("shutdown_close_done")
+
+            closer = threading.Thread(target=_do_shutdown, name="isaac-sim-shutdown", daemon=True)
             closer.start()
             closer.join(timeout=self.shutdown_timeout_seconds)
+            stop_duration_s = worker_state["stop_duration_s"]
+            close_duration_s = worker_state["close_duration_s"]
             if closer.is_alive():
                 shutdown_timed_out = True
                 errors.append(
-                    f"sim_app.close timed out after {self.shutdown_timeout_seconds:.1f}s."
+                    f"simulator shutdown timed out after {self.shutdown_timeout_seconds:.1f}s."
                 )
-            elif close_errors:
-                errors.extend(close_errors)
+            elif worker_state["errors"]:
+                errors.extend(worker_state["errors"])
 
         duration_s = round(time.monotonic() - t0, 3)
         self._mark("shutdown_done")
         return {
             "shutdown_ok": (not shutdown_timed_out) and (len(errors) == 0),
             "shutdown_timed_out": shutdown_timed_out,
+            "stop_duration_seconds": stop_duration_s,
+            "close_duration_seconds": close_duration_s,
             "shutdown_duration_seconds": duration_s,
             "last_stage": self._last_stage,
             "errors": errors,

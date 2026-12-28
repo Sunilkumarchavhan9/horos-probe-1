@@ -124,7 +124,7 @@ def test_actuator_limit_telemetry_matches_phase23o_live_j4_saturation() -> None:
 
 def test_gates_block_execution_wrong_episode_and_training() -> None:
     with pytest.raises(ValueError):
-        run_single_diagnostic_episode(episode_id="p16_nominal_approach_01")
+        run_single_diagnostic_episode(episode_id="p16_unknown_episode_99")
     with pytest.raises(PermissionError):
         run_single_diagnostic_episode(training_permitted=1)
 

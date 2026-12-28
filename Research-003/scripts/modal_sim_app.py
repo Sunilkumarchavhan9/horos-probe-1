@@ -85,6 +85,7 @@ def run_probe1_smoke_test_remote_fn(
     allow_forced_exit: bool = False,
     owner_authorized: bool = False,
     execution_authorized: int = 0,
+    episode_id: str = "p16_nominal_approach_00",
 ) -> Dict[str, Any]:  # pragma: no cover - executes inside Modal container
     """Module-scope Modal worker entrypoint (registered with serialized=False)."""
     sim_outputs_vol = modal.Volume.from_name(MODAL_SIM_OUTPUTS_VOLUME_NAME) if modal is not None else None
@@ -112,6 +113,7 @@ def run_probe1_smoke_test_remote_fn(
         allow_forced_exit=allow_forced_exit,
         owner_authorized=owner_authorized,
         execution_authorized=execution_authorized,
+        episode_id=episode_id,
     )
 
 
@@ -457,13 +459,16 @@ def classify_phase23p_single_episode_result(
     *,
     allow_forced_exit: bool = False,
     require_persisted: bool = False,
+    expected_episode_id: str = "p16_nominal_approach_00",
 ) -> Tuple[str, list[str]]:
     """Fail-closed parent classification for Phase 2.3P single-episode reports."""
     errors: list[str] = []
     if not isinstance(report, dict) or not report:
         return "BLOCKED", ["Phase 2.3P report is missing, empty, or not a JSON object."]
-    if report.get("episode_id") != "p16_nominal_approach_00":
-        errors.append(f"Unexpected episode_id: {report.get('episode_id')!r}.")
+    if report.get("episode_id") != expected_episode_id:
+        errors.append(
+            f"Unexpected episode_id: {report.get('episode_id')!r} (expected {expected_episode_id!r})."
+        )
     if report.get("training_occurred") is not False:
         errors.append("training_occurred must be strictly False.")
     if report.get("completed_control_steps") != 400:
@@ -712,6 +717,7 @@ def build_modal_worker_command(
     allow_forced_exit: bool = False,
     owner_authorized: bool = False,
     execution_authorized: int = 0,
+    episode_id: str = "p16_nominal_approach_00",
 ) -> Tuple[list[str], str, Dict[str, str]]:
     """Build the remote subprocess command, report filename, and env overrides for a Modal job_kind."""
     env_overrides: Dict[str, str] = {}
@@ -887,12 +893,16 @@ def build_modal_worker_command(
         env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
         return cmd, "phase23x_one_action_repaired_smoke_test_inline.json", env_overrides
     if job_kind == "phase23p_single_episode":
+        clean_ep_id = str(episode_id).strip()
+        if not clean_ep_id:
+            raise ValueError("episode_id must be non-empty for phase23p_single_episode.")
         cmd = [
             sys.executable,
             "Research-003/src/probe1_world_model/phase23p_single_episode_collector.py",
             "--episode-id",
-            "p16_nominal_approach_00",
+            clean_ep_id,
             "--enforce-velocity-limit-abort",
+            "--require-scene-integrity-validation",
         ]
         if owner_authorized:
             cmd.append("--owner-authorized")
@@ -902,13 +912,13 @@ def build_modal_worker_command(
                 [
                     "--approve-remote-artifact-write",
                     "--output-path",
-                    f"{output_dir.rstrip('/')}/p16_nominal_approach_00.json",
+                    f"{output_dir.rstrip('/')}/{clean_ep_id}.json",
                 ]
             )
         if allow_forced_exit:
             cmd.append("--allow-forced-exit")
         env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
-        return cmd, "p16_nominal_approach_00.json", env_overrides
+        return cmd, f"{clean_ep_id}.json", env_overrides
     if job_kind == "smoke_test":
         cmd = [
             sys.executable,
@@ -1173,6 +1183,7 @@ def _execute_remote_worker(
     allow_forced_exit: bool = False,
     owner_authorized: bool = False,
     execution_authorized: int = 0,
+    episode_id: str = "p16_nominal_approach_00",
 ) -> Dict[str, Any]:
         """Execute Phase 0.3B/0.3F/0.3G qualification on Modal L40S only after explicit approval."""
         import subprocess
@@ -1260,6 +1271,7 @@ def _execute_remote_worker(
             allow_forced_exit=allow_forced_exit,
             owner_authorized=owner_authorized,
             execution_authorized=execution_authorized,
+            episode_id=episode_id,
         )
         sub_env = os.environ.copy()
         sub_env.update(env_overrides)
@@ -1446,6 +1458,7 @@ def _execute_remote_worker(
                     parsed_inline,
                     allow_forced_exit=allow_forced_exit,
                     require_persisted=bool(approve_remote_artifact_write),
+                    expected_episode_id=episode_id,
                 )
             else:
                 qualification_classification, report_validation_errors = classify_phase23_result(
@@ -1487,6 +1500,7 @@ def _execute_remote_worker(
                         report_payload,
                         allow_forced_exit=allow_forced_exit,
                         require_persisted=bool(approve_remote_artifact_write),
+                        expected_episode_id=episode_id,
                     )
                 else:
                     qualification_classification, report_validation_errors = classify_phase23_result(
@@ -1611,6 +1625,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Opt-in subprocess-only forced exit for phase23_live_qualification when gVisor close() hangs.",
     )
     parser.add_argument(
+        "--episode-id",
+        default="p16_nominal_approach_00",
+        help="Explicit canonical manifest episode ID for phase23p_single_episode.",
+    )
+    parser.add_argument(
         "--owner-authorized",
         action="store_true",
         help="Explicit independent episode-execution authorization flag for phase23p_single_episode.",
@@ -1647,7 +1666,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     try:
         if args.job_kind == "phase23p_single_episode":
-            default_output_dir = f"{MODAL_DATASET_OUTPUT_DIR}/p16_nominal_approach_00"
+            clean_ep_id = str(args.episode_id).strip()
+            if not clean_ep_id:
+                raise ValueError("--episode-id must be non-empty for phase23p_single_episode.")
+            default_output_dir = f"{MODAL_DATASET_OUTPUT_DIR}/{clean_ep_id}"
         elif args.job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
             default_output_dir = f"{MODAL_DATASET_OUTPUT_DIR}/{args.job_id}"
         else:
@@ -1804,6 +1826,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 1
         spawn_kwargs["owner_authorized"] = True
         spawn_kwargs["execution_authorized"] = 1
+        spawn_kwargs["episode_id"] = str(args.episode_id).strip()
     result = execute_modal_function_call(
         live_app=live_app,
         live_worker=live_worker,
@@ -1843,6 +1866,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 result.get("inline_qualification_report"),
                 allow_forced_exit=bool(args.allow_forced_exit),
                 require_persisted=bool(gate.approve_remote_artifact_write),
+                expected_episode_id=str(args.episode_id).strip(),
             )
         else:
             cls, rep_errs = classify_phase23_result(

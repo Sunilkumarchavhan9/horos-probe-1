@@ -468,15 +468,21 @@ def load_verified_target_episode(
     }
 
 
-def validate_first_episode_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Validate one collected Phase 2.0 episode against mandatory invariants.
+def validate_first_episode_payload(
+    payload: Dict[str, Any],
+    *,
+    expected_episode_id: str = TARGET_EPISODE_ID,
+) -> Dict[str, Any]:
+    """Validate one collected episode against mandatory invariants.
 
     Rejects episodes with wrong counts, non-monotonic timestamps, wrong dimensions,
     non-finite required observations, fabricated unavailable fields, or limit/collision violations.
     """
     errors: List[str] = []
-    if payload.get("episode_id") != TARGET_EPISODE_ID:
-        errors.append(f"Unexpected episode_id: {payload.get('episode_id')!r}")
+    if payload.get("episode_id") != expected_episode_id:
+        errors.append(
+            f"Unexpected episode_id: {payload.get('episode_id')!r} (expected {expected_episode_id!r})"
+        )
 
     frames = payload.get("telemetry_frames")
     obs_count = payload.get("observation_frame_count")

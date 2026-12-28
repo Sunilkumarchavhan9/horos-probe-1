@@ -148,6 +148,24 @@ def validate_initial_state_snapshot(
     }
 
 
+def _array_to_flat_floats(val: Any) -> Optional[np.ndarray]:
+    """Convert a NumPy array or PyTorch tensor (including CUDA) to a flat float64 ndarray."""
+    if val is None:
+        return None
+    if hasattr(val, "detach"):
+        val = val.detach().cpu().numpy()
+    return np.asarray(val, dtype=np.float64).reshape(-1)
+
+
+def _match_articulation_tensor(arr: np.ndarray, ref: Any) -> Any:
+    """Convert ndarray to a PyTorch tensor matching ref.device/ref.dtype when ref is a tensor."""
+    if ref is not None and hasattr(ref, "device") and hasattr(ref, "dtype") and hasattr(ref, "detach"):
+        import torch  # type: ignore  # lazy import for CPU-only CI without torch
+
+        return torch.as_tensor(arr, device=ref.device, dtype=ref.dtype)
+    return arr
+
+
 def apply_deterministic_initial_state(
     *,
     franka: Any,
@@ -155,16 +173,22 @@ def apply_deterministic_initial_state(
     contract: InitialStateContract,
 ) -> Dict[str, Any]:
     """Apply Strategy A/B/C deterministically to a Franka articulation and verify readback."""
+    data = getattr(franka, "data", None)
+    q_raw_ref = getattr(data, "joint_pos", None)
+    dq_raw_ref = getattr(data, "joint_vel", None)
     if contract.strategy == InitialStateStrategy.PRESERVE_SPAWN:
-        data = getattr(franka, "data", None)
-        q_raw = getattr(data, "joint_pos", None)
-        dq_raw = getattr(data, "joint_vel", None)
-        arm_ids, _ = resolve_arm_and_finger_joint_ids(joint_names)
-        q_list = [float(np.asarray(q_raw).reshape(-1)[i]) for i in arm_ids] if q_raw is not None else None
-        dq_list = [float(np.asarray(dq_raw).reshape(-1)[i]) for i in arm_ids] if dq_raw is not None else None
+        arm_ids, finger_ids = resolve_arm_and_finger_joint_ids(joint_names)
+        q_flat = _array_to_flat_floats(q_raw_ref)
+        dq_flat = _array_to_flat_floats(dq_raw_ref)
+        q_list = [float(q_flat[i]) for i in arm_ids] if q_flat is not None else None
+        dq_list = [float(dq_flat[i]) for i in arm_ids] if dq_flat is not None else None
+        finger_list = [float(q_flat[i]) for i in finger_ids] if q_flat is not None else None
         return {
             "applied": False,
             "strategy": contract.strategy.value,
+            "arm_joint_ids": arm_ids,
+            "finger_joint_ids": finger_ids,
+            "finger_positions_m": finger_list,
             "validation": validate_initial_state_snapshot(q_rad=q_list, dq_rad_s=dq_list, contract=contract),
         }
 
@@ -182,14 +206,24 @@ def apply_deterministic_initial_state(
     writer = getattr(franka, "write_joint_state_to_sim", None)
     if not callable(writer):
         raise RuntimeError("Articulation does not expose callable write_joint_state_to_sim().")
-    writer(q_full, dq_full)
+    q_to_write = _match_articulation_tensor(q_full, q_raw_ref)
+    dq_to_write = _match_articulation_tensor(dq_full, dq_raw_ref)
+    writer(q_to_write, dq_to_write)
 
-    data = getattr(franka, "data", None)
-    q_rb_raw = getattr(data, "joint_pos", None)
-    dq_rb_raw = getattr(data, "joint_vel", None)
-    q_rb = [float(np.asarray(q_rb_raw).reshape(-1)[i]) for i in arm_ids] if q_rb_raw is not None else None
-    dq_rb = [float(np.asarray(dq_rb_raw).reshape(-1)[i]) for i in arm_ids] if dq_rb_raw is not None else None
+    post_data = getattr(franka, "data", None)
+    q_rb_flat = _array_to_flat_floats(getattr(post_data, "joint_pos", None))
+    dq_rb_flat = _array_to_flat_floats(getattr(post_data, "joint_vel", None))
+    q_rb = [float(q_rb_flat[i]) for i in arm_ids] if q_rb_flat is not None else None
+    dq_rb = [float(dq_rb_flat[i]) for i in arm_ids] if dq_rb_flat is not None else None
+    finger_rb = [float(q_rb_flat[i]) for i in finger_ids] if q_rb_flat is not None else None
+    dq_all_rb = [float(dq_rb_flat[i]) for i in range(len(joint_names))] if dq_rb_flat is not None else None
     validation = validate_initial_state_snapshot(q_rad=q_rb, dq_rad_s=dq_rb, contract=contract)
+    if finger_rb is not None and len(finger_rb) == len(contract.finger_q_m):
+        finger_rb_arr = np.asarray(finger_rb, dtype=np.float64)
+        finger_exp_arr = np.asarray(contract.finger_q_m, dtype=np.float32).astype(np.float64)
+        if not bool(np.allclose(finger_rb_arr, finger_exp_arr, atol=contract.readback_atol, rtol=0.0)):
+            validation["valid"] = False
+            validation["errors"].append("initial finger positions do not match contract finger_q_m.")
     if not validation["valid"]:
         raise RuntimeError(f"Deterministic initial-state readback failed: {validation['errors']}")
 
@@ -198,7 +232,11 @@ def apply_deterministic_initial_state(
         "strategy": contract.strategy.value,
         "arm_joint_ids": arm_ids,
         "finger_joint_ids": finger_ids,
+        "finger_positions_m": finger_rb,
+        "dq_all_rad_s": dq_all_rb,
         "state_shape": list(q_full.shape),
-        "state_dtype": str(q_full.dtype),
+        "state_dtype": str(getattr(q_to_write, "dtype", q_full.dtype)),
+        "vel_dtype": str(getattr(dq_to_write, "dtype", dq_full.dtype)),
+        "device": str(getattr(q_to_write, "device", "cpu")),
         "validation": validation,
     }

@@ -386,11 +386,33 @@ class IsaacLabFrankaBackend:
             self.shutdown()
             raise
 
-    def reset_episode(self, episode_spec: Dict[str, Any]) -> Dict[str, Any]:
+    def reset_episode(
+        self,
+        episode_spec: Dict[str, Any],
+        *,
+        apply_initial_state_contract: bool = True,
+    ) -> Dict[str, Any]:
         if self._sim_app is None or self._franka is None or self._controller is None:
             raise RuntimeError("Simulator backend not started.")
         if self._sim_ctx is not None and hasattr(self._sim_ctx, "reset"):
             self._sim_ctx.reset()
+        init_state_result: Optional[Dict[str, Any]] = None
+        if apply_initial_state_contract and callable(getattr(self._franka, "write_joint_state_to_sim", None)):
+            from probe1_world_model.phase23r_initial_state import (
+                InitialStateContract,
+                InitialStateStrategy,
+                apply_deterministic_initial_state,
+            )
+
+            contract = InitialStateContract(
+                strategy=InitialStateStrategy.EXPLICIT_HOME_ZERO_VEL,
+                readback_atol=1e-6,
+            )
+            init_state_result = apply_deterministic_initial_state(
+                franka=self._franka,
+                joint_names=list(self._joint_names),
+                contract=contract,
+            )
         self._controller.reset(seed=int(episode_spec.get("seed", 0)))
         self._controller_invocation_count = 0
         self._episode_num_steps = int(episode_spec.get("horizon_steps", EXPECTED_CONTROL_STEPS))
@@ -409,6 +431,7 @@ class IsaacLabFrankaBackend:
             "initial_q_rad": _to_float_list(getattr(data, "joint_pos", None), 7),
             "initial_dq_rad_s": _to_float_list(getattr(data, "joint_vel", None), 7),
             "joint_names": list(self._joint_names),
+            "initial_state_result": init_state_result,
         }
 
     def step_control(self, step_idx: int, substeps: int) -> Dict[str, Any]:

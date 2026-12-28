@@ -192,7 +192,7 @@ def run_single_diagnostic_episode(
     output_path: Optional[Path] = None,
     backend: Optional[Any] = None,
     allow_forced_exit: bool = False,
-    enforce_velocity_limit_abort: bool = False,
+    enforce_velocity_limit_abort: bool = True,
     require_zero_initial_velocity: bool = False,
     exit_fn: Callable[[int], Any] = os._exit,
 ) -> Dict[str, Any]:
@@ -363,6 +363,7 @@ def run_single_diagnostic_episode(
         "shutdown_info": shutdown_info,
         "shutdown_mode": payload["shutdown_mode"],
         "forced_exit_requested": should_force_exit,
+        "enforce_velocity_limit_abort": bool(enforce_velocity_limit_abort),
         "initial_state_audit": initial_state_audit,
         "training_occurred": False,
     }
@@ -385,6 +386,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--approve-remote-artifact-write", action="store_true")
     parser.add_argument("--output-path", type=Path, default=None)
     parser.add_argument("--allow-forced-exit", action="store_true")
+    parser.add_argument("--enforce-velocity-limit-abort", action="store_true", default=True)
     args = parser.parse_args(argv)
 
     res = run_single_diagnostic_episode(
@@ -394,6 +396,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         approve_remote_artifact_write=args.approve_remote_artifact_write,
         output_path=args.output_path,
         allow_forced_exit=args.allow_forced_exit,
+        enforce_velocity_limit_abort=bool(args.enforce_velocity_limit_abort),
     )
     print(json.dumps(res, indent=2), flush=True)
     return 0 if str(res["status"]).startswith("EPISODE_COLLECTED_") else 2

@@ -299,34 +299,45 @@ def _create_modal_app_and_worker(
     return local_app, registered_worker
 
 
+def _is_qualification_report_candidate(obj: Any) -> bool:
+    """Strict schema check distinguishing the Phase 2.3 report from arbitrary log JSON fragments."""
+    if not isinstance(obj, dict):
+        return False
+    if "status" not in obj or "verdicts" not in obj:
+        return False
+    if not isinstance(obj.get("verdicts"), dict):
+        return False
+    return ("kind" in obj) or ("physics_substeps_executed" in obj)
+
+
 def extract_inline_qualification_report(stdout_text: str) -> Optional[Dict[str, Any]]:
-    """Extract the structured Phase 2.3 JSON report even when Kit startup logs precede stdout."""
+    """Extract the structured Phase 2.3 JSON report even with Kit banners before AND warnings after."""
     if not isinstance(stdout_text, str) or not stdout_text.strip():
         return None
     stripped = stdout_text.strip()
     try:
         parsed = json.loads(stripped)
-        return parsed if isinstance(parsed, dict) else None
+        return parsed if _is_qualification_report_candidate(parsed) else None
     except Exception:
         pass
+
     decoder = json.JSONDecoder()
-    idx = len(stripped) - 1
-    while idx >= 0:
-        pos = stripped.rfind("{", 0, idx + 1)
-        if pos < 0:
+    best: Optional[Dict[str, Any]] = None
+    pos = 0
+    while True:
+        idx = stripped.find("{", pos)
+        if idx < 0:
             break
         try:
-            candidate, end_offset = decoder.raw_decode(stripped[pos:])
-            if (
-                isinstance(candidate, dict)
-                and "status" in candidate
-                and not stripped[pos + end_offset :].strip()
-            ):
-                return candidate
+            candidate, end_offset = decoder.raw_decode(stripped[idx:])
+            if _is_qualification_report_candidate(candidate):
+                best = candidate
+                pos = idx + end_offset
+                continue
         except Exception:
             pass
-        idx = pos - 1
-    return None
+        pos = idx + 1
+    return best
 
 
 def validate_phase23_inline_report(

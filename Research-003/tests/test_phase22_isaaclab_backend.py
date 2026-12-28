@@ -101,7 +101,7 @@ def _make_runtime_factory(*, joint_count: int = 7, expose_torques: bool = True) 
 
 def test_backend_full_lifecycle_and_telemetry_honesty() -> None:
     factory = _make_runtime_factory(joint_count=7, expose_torques=False)
-    backend = IsaacLabFrankaBackend(headless=True, runtime_hooks=factory)
+    backend = IsaacLabFrankaBackend(headless=True, call_sim_ctx_stop=True, runtime_hooks=factory)
 
     startup = backend.start()
     assert startup["scene_spec_present"] is True
@@ -139,7 +139,7 @@ def test_backend_full_lifecycle_and_telemetry_honesty() -> None:
 
 def test_backend_rejects_insufficient_joints_and_cleans_up() -> None:
     factory = _make_runtime_factory(joint_count=5)
-    backend = IsaacLabFrankaBackend(headless=True, runtime_hooks=factory)
+    backend = IsaacLabFrankaBackend(headless=True, call_sim_ctx_stop=True, runtime_hooks=factory)
     with pytest.raises(RuntimeError, match="requires >= 7 joints"):
         backend.start()
     assert factory["state"]["app"].closed is True

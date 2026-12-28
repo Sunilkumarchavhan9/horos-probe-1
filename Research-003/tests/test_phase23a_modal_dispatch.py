@@ -124,7 +124,7 @@ def test_neutral_physics_qualification_skips_controller_and_runs_25_substeps(mon
         holder.update({"app": app, "ctx": ctx})
         return {"sim_app": app, "sim_ctx": ctx, "scene": scene, "franka": franka}
 
-    backend = IsaacLabFrankaBackend(headless=True, runtime_hooks={"create_runtime": _create})
+    backend = IsaacLabFrankaBackend(headless=True, call_sim_ctx_stop=True, runtime_hooks={"create_runtime": _create})
     res = run_live_qualification(
         owner_approved=True,
         eula_accepted=True,
@@ -156,7 +156,7 @@ def test_neutral_physics_qualification_shuts_down_on_failure() -> None:
         holder.update({"app": app, "ctx": ctx})
         return {"sim_app": app, "sim_ctx": ctx, "scene": _DummyScene(), "franka": _DummyFranka()}
 
-    backend = IsaacLabFrankaBackend(headless=True, runtime_hooks={"create_runtime": _create})
+    backend = IsaacLabFrankaBackend(headless=True, call_sim_ctx_stop=True, runtime_hooks={"create_runtime": _create})
     with pytest.raises(RuntimeError, match="boom"):
         backend.run_neutral_physics_qualification(control_intervals=5, substeps_per_interval=5)
     assert holder["ctx"].stopped is True

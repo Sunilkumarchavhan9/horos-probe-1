@@ -240,6 +240,7 @@ class IsaacLabFrankaBackend:
         device: str = "cuda:0",
         enable_cameras: bool = False,
         shutdown_timeout_seconds: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
+        call_sim_ctx_stop: bool = False,
         runtime_hooks: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.headless = headless
@@ -247,6 +248,7 @@ class IsaacLabFrankaBackend:
         self.device = device
         self.enable_cameras = enable_cameras
         self.shutdown_timeout_seconds = max(0.01, float(shutdown_timeout_seconds))
+        self.call_sim_ctx_stop = bool(call_sim_ctx_stop)
         self._runtime_hooks = runtime_hooks
         self._t0 = time.monotonic()
         self._last_stage: Optional[str] = None
@@ -630,7 +632,7 @@ class IsaacLabFrankaBackend:
             }
 
             def _do_shutdown() -> None:
-                if sim_ctx_ref is not None and hasattr(sim_ctx_ref, "stop"):
+                if self.call_sim_ctx_stop and sim_ctx_ref is not None and hasattr(sim_ctx_ref, "stop"):
                     self._mark("shutdown_stop_start")
                     ts0 = time.monotonic()
                     try:

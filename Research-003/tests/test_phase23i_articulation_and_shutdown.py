@@ -108,6 +108,7 @@ def test_complete_bounded_shutdown_runs_stop_and_close_off_main_thread() -> None
     app = SimpleNamespace(close=lambda: threads.append(f"close:{threading.current_thread().name}"))
     b = IsaacLabFrankaBackend(
         headless=True,
+        call_sim_ctx_stop=True,
         runtime_hooks={
             "create_runtime": lambda _s: {
                 "sim_app": app,
@@ -139,6 +140,7 @@ def test_stop_timeout_is_bounded_and_original_exception_is_preserved(
     b = IsaacLabFrankaBackend(
         headless=True,
         shutdown_timeout_seconds=0.1,
+        call_sim_ctx_stop=True,
         runtime_hooks={
             "create_runtime": lambda _s: {
                 "sim_app": SimpleNamespace(close=lambda: None),

@@ -196,17 +196,59 @@ def compute_peg_pose_relative_to_hand(
     return rel_pos.astype(np.float32), rel_quat.astype(np.float32)
 
 
+def compute_peg_endpoints_w(
+    peg_pos_w: np.ndarray,
+    peg_quat_wxyz: np.ndarray,
+    peg_length_m: float = 0.060,
+    *,
+    hand_quat_wxyz: Optional[np.ndarray] = None,
+) -> Dict[str, Any]:
+    """Compute both physical endpoints of the peg cylinder in world coordinates.
+
+    When attached to ``panda_hand`` with identity local rotation ``(1, 0, 0, 0)``,
+    ``panda_hand`` local ``+Z`` points downward toward the table (``-Z_world`` at
+    ``FRANKA_HOME_Q_RAD``), so ``local_pos_z_endpoint_w`` (``+0.5 * L``) is the
+    physical insertion tip. Passing ``hand_quat_wxyz`` verifies the peg local
+    ``+Z`` axis matches the hand local ``+Z`` axis.
+    """
+    pos = np.asarray(peg_pos_w, dtype=np.float64).reshape(3)
+    r_peg = _quat_wxyz_to_rotmat(peg_quat_wxyz)
+    half_len = 0.5 * float(peg_length_m)
+    peg_local_z_w = r_peg @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    pos_z_end = pos + r_peg @ np.array([0.0, 0.0, half_len], dtype=np.float64)
+    neg_z_end = pos + r_peg @ np.array([0.0, 0.0, -half_len], dtype=np.float64)
+    aligned_with_hand_z: Optional[bool] = None
+    if hand_quat_wxyz is not None:
+        r_hand = _quat_wxyz_to_rotmat(hand_quat_wxyz)
+        hand_local_z_w = r_hand @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        aligned_with_hand_z = bool(float(np.dot(peg_local_z_w, hand_local_z_w)) > 0.999)
+    return {
+        "peg_root_w": pos.astype(np.float32),
+        "peg_local_z_w": peg_local_z_w.astype(np.float32),
+        "local_pos_z_endpoint_w": pos_z_end.astype(np.float32),
+        "local_neg_z_endpoint_w": neg_z_end.astype(np.float32),
+        "insertion_tip_w": pos_z_end.astype(np.float32),
+        "insertion_tip_local_sign": "+0.5*L",
+        "pointing_down_in_world": bool(float(peg_local_z_w[2]) < -0.5),
+        "aligned_with_hand_z": aligned_with_hand_z,
+        "peg_length_m": float(peg_length_m),
+    }
+
+
 def compute_peg_tip_pos_w(
     peg_pos_w: np.ndarray,
     peg_quat_wxyz: np.ndarray,
     peg_length_m: float = 0.060,
 ) -> np.ndarray:
-    """Compute world-frame peg tip position (half peg_length_m along peg local +Z)."""
-    r_peg = _quat_wxyz_to_rotmat(peg_quat_wxyz)
-    tip = np.asarray(peg_pos_w, dtype=np.float64).reshape(3) + r_peg @ np.array(
-        [0.0, 0.0, 0.5 * float(peg_length_m)], dtype=np.float64
-    )
-    return tip.astype(np.float32)
+    """Compute world-frame peg insertion tip position (half peg_length_m along peg local +Z).
+
+    NOTE: When rigidly attached to ``panda_hand`` with ``offset_quat_wxyz=(1,0,0,0)``,
+    peg local ``+Z`` matches ``panda_hand`` local ``+Z`` (pointing down toward the table).
+    If the peg is unattached with world-identity orientation, local ``+Z`` points up.
+    """
+    return compute_peg_endpoints_w(
+        peg_pos_w, peg_quat_wxyz, peg_length_m=peg_length_m
+    )["insertion_tip_w"]
 
 
 def compute_peg_tip_velocity_w(
@@ -291,12 +333,16 @@ def attach_peg_to_hand_usd(
     attachment: PegHandAttachmentSpec,
     joint_prim_path: str = "/World/envs/env_0/PegHandFixedJoint",
 ) -> str:  # pragma: no cover - requires pxr / live Isaac Sim USD stage
-    """Create a UsdPhysics.FixedJoint rigidly mounting the peg to panda_hand."""
+    """Idempotently create or reuse a UsdPhysics.FixedJoint rigidly mounting the peg to panda_hand."""
     from pxr import Gf, UsdPhysics  # type: ignore
 
     hand_path = f"{robot_prim_path.replace('{ENV_REGEX_NS}', '/World/envs/env_0')}/{attachment.hand_body_name}"
     peg_path = peg_prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0")
-    joint = UsdPhysics.FixedJoint.Define(stage, joint_prim_path)
+    existing = stage.GetPrimAtPath(joint_prim_path) if hasattr(stage, "GetPrimAtPath") else None
+    if existing is not None and getattr(existing, "IsValid", lambda: False)():
+        joint = UsdPhysics.FixedJoint(existing)
+    else:
+        joint = UsdPhysics.FixedJoint.Define(stage, joint_prim_path)
     joint.CreateBody0Rel().SetTargets([hand_path])
     joint.CreateBody1Rel().SetTargets([peg_path])
     joint.CreateLocalPos0Attr().Set(Gf.Vec3f(*[float(x) for x in attachment.offset_pos_m]))
@@ -305,6 +351,22 @@ def attach_peg_to_hand_usd(
     joint.CreateLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, 0.0))
     joint.CreateLocalRot1Attr().Set(Gf.Quatf(1.0, Gf.Vec3f(0.0, 0.0, 0.0)))
     return joint_prim_path
+
+
+def resolve_hole_geometry(spec: "LivePegInHoleSceneSpec") -> Dict[str, Any]:
+    """Single source of truth for physical USD HoleFixture, controller target, and telemetry."""
+    hx, hy = float(spec.hole.center_xy[0]), float(spec.hole.center_xy[1])
+    hz = float(spec.hole.hole_depth_m)
+    return {
+        "hole_center_xy_m": (hx, hy),
+        "hole_mouth_xyz_m": (hx, hy, hz),
+        "hole_depth_m": hz,
+        "hole_radius_m": float(spec.hole.hole_radius_m),
+        "peg_radius_m": float(spec.peg.radius_m),
+        "radial_clearance_m": float(spec.hole.hole_radius_m - spec.peg.radius_m),
+        "prim_prefix": spec.hole.prim_prefix,
+        "wall_prim_paths": build_contact_sensor_filter_paths(spec),
+    }
 
 
 @dataclass(frozen=True)

@@ -38,9 +38,13 @@ from probe1_3d.franka_peginhole_controller import (
 )
 from probe1_3d.isaac_live_scene import (
     LivePegInHoleSceneSpec,
+    attach_peg_to_hand_usd,
+    compute_expected_peg_pose_from_hand,
     compute_peg_tip_pos_w,
     compute_peg_tip_velocity_w,
     extract_filtered_peg_wall_contact_force,
+    resolve_hole_geometry,
+    verify_peg_hand_attachment,
 )
 from probe1_3d.live_actuator_telemetry import (
     extract_actuator_config_snapshot,
@@ -272,6 +276,8 @@ class IsaacLabFrankaBackend:
         self._joint_names: List[str] = []
         self._sim_step_count = 0
         self._last_q_target: np.ndarray = FRANKA_HOME_Q_RAD.copy()
+        self._peg_hand_joint_prim_path: Optional[str] = None
+        self._resolved_hole_geometry: Optional[Dict[str, Any]] = None
 
     def _mark(self, stage: str) -> None:
         self._last_stage = stage
@@ -314,6 +320,20 @@ class IsaacLabFrankaBackend:
         scene = InteractiveScene(scene_cfg)
         self._mark("interactive_scene_done")
 
+        self._mark("peg_hand_attach_start")
+        import omni.usd  # type: ignore
+
+        stage = omni.usd.get_context().get_stage()
+        if stage is None:
+            raise RuntimeError("USD stage unavailable; cannot attach peg to panda_hand.")
+        joint_prim_path = attach_peg_to_hand_usd(
+            stage,
+            robot_prim_path=spec.robot_prim_path,
+            peg_prim_path=spec.peg.prim_path,
+            attachment=spec.peg_attachment,
+        )
+        self._mark("peg_hand_attach_done")
+
         self._mark("sim_ctx_reset_start")
         sim_ctx.reset()
         self._mark("sim_ctx_reset_done")
@@ -324,6 +344,7 @@ class IsaacLabFrankaBackend:
             "franka": scene["robot"],
             "peg": scene["peg"],
             "contact_sensor": scene["peg_contact_sensor"],
+            "peg_hand_joint_prim_path": joint_prim_path,
             "launcher_config": launcher_cfg,
         }
 
@@ -346,6 +367,8 @@ class IsaacLabFrankaBackend:
             self._franka = objs["franka"]
             self._peg = objs.get("peg")
             self._contact_sensor = objs.get("contact_sensor")
+            self._peg_hand_joint_prim_path = objs.get("peg_hand_joint_prim_path")
+            self._resolved_hole_geometry = resolve_hole_geometry(spec)
 
             self._mark("franka_articulation_start")
             raw_names = list(getattr(self._franka, "joint_names", ()) or ())
@@ -381,10 +404,58 @@ class IsaacLabFrankaBackend:
                 "joint_names": self._joint_names,
                 "actuator_config_snapshot": self._actuator_snapshot,
                 "contact_sensor_bound": self._contact_sensor is not None,
+                "peg_hand_joint_prim_path": self._peg_hand_joint_prim_path,
+                "resolved_hole_geometry": self._resolved_hole_geometry,
             }
         except Exception:
             self.shutdown()
             raise
+
+    def _sync_peg_pose_to_hand(self) -> Optional[Dict[str, Any]]:
+        """Align the peg root pose to panda_hand + attachment offset after reset (if live poses available)."""
+        if self._franka is None or self._peg is None or self._scene_spec is None:
+            return None
+        fdata = getattr(self._franka, "data", None)
+        pdata = getattr(self._peg, "data", None)
+        bnames = list(getattr(self._franka, "body_names", ()) or ())
+        bs = getattr(fdata, "body_state_w", None)
+        hand_name = self._scene_spec.peg_attachment.hand_body_name
+        if bs is None or hand_name not in bnames:
+            return None
+        hand_idx = bnames.index(hand_name)
+        row = bs[0, hand_idx]
+        if hasattr(row, "detach"):
+            row = row.detach().cpu().numpy()
+        hand_state = np.asarray(row, dtype=np.float32).reshape(-1)
+        if hand_state.size < 7 or not bool(np.all(np.isfinite(hand_state[:7]))):
+            return None
+        exp_pos, exp_quat = compute_expected_peg_pose_from_hand(
+            hand_state[0:3], hand_state[3:7], self._scene_spec.peg_attachment
+        )
+        if hasattr(self._peg, "write_root_pose_to_sim") and pdata is not None:
+            root_state = getattr(pdata, "root_state_w", None)
+            if root_state is not None:
+                if hasattr(root_state, "clone"):
+                    import torch  # type: ignore
+
+                    pose_t = root_state[:, :7].clone()
+                    pose_t[0, 0:3] = torch.tensor(exp_pos, device=pose_t.device, dtype=pose_t.dtype)
+                    pose_t[0, 3:7] = torch.tensor(exp_quat, device=pose_t.device, dtype=pose_t.dtype)
+                    self._peg.write_root_pose_to_sim(pose_t)
+                    if hasattr(self._peg, "write_root_velocity_to_sim"):
+                        self._peg.write_root_velocity_to_sim(torch.zeros_like(root_state[:, 7:13]))
+        p_pos = _to_float_list(getattr(pdata, "root_pos_w", None), 3)
+        p_quat = _to_float_list(getattr(pdata, "root_quat_w", None), 4)
+        if p_pos is None or p_quat is None:
+            return None
+        att_res = verify_peg_hand_attachment(
+            hand_state[0:3],
+            hand_state[3:7],
+            np.asarray(p_pos, dtype=np.float32),
+            np.asarray(p_quat, dtype=np.float32),
+            self._scene_spec.peg_attachment,
+        )
+        return att_res
 
     def reset_episode(
         self,
@@ -413,6 +484,9 @@ class IsaacLabFrankaBackend:
                 joint_names=list(self._joint_names),
                 contract=contract,
             )
+        attachment_check = self._sync_peg_pose_to_hand()
+        if attachment_check is not None and not attachment_check.get("attached"):
+            raise RuntimeError(f"Peg-to-hand attachment failed verification after reset: {attachment_check}")
         self._controller.reset(seed=int(episode_spec.get("seed", 0)))
         self._controller_invocation_count = 0
         self._episode_num_steps = int(episode_spec.get("horizon_steps", EXPECTED_CONTROL_STEPS))
@@ -432,6 +506,8 @@ class IsaacLabFrankaBackend:
             "initial_dq_rad_s": _to_float_list(getattr(data, "joint_vel", None), 7),
             "joint_names": list(self._joint_names),
             "initial_state_result": init_state_result,
+            "attachment_check": attachment_check,
+            "resolved_hole_geometry": self._resolved_hole_geometry,
         }
 
     def step_control(self, step_idx: int, substeps: int) -> Dict[str, Any]:
@@ -448,8 +524,12 @@ class IsaacLabFrankaBackend:
         if q_cur is None or dq_cur is None:
             raise RuntimeError("Franka joint_pos / joint_vel unavailable from articulation.")
 
-        hole_xy = (0.50 + self._episode_hole_offset_xy[0], 0.0 + self._episode_hole_offset_xy[1])
-        hole_mouth = (hole_xy[0], hole_xy[1], self._scene_spec.hole.hole_depth_m if self._scene_spec else 0.035)
+        if self._resolved_hole_geometry is None and self._scene_spec is not None:
+            self._resolved_hole_geometry = resolve_hole_geometry(self._scene_spec)
+        if self._resolved_hole_geometry is not None:
+            hole_mouth = tuple(self._resolved_hole_geometry["hole_mouth_xyz_m"])
+        else:
+            hole_mouth = (0.50, 0.0, self._scene_spec.hole.hole_depth_m if self._scene_spec else 0.035)
 
         # Filtered wall contact force (never falls back to unfiltered net_forces_w).
         wall_res = (

@@ -79,7 +79,15 @@ def test_build_default_runtime_objects_orders_prim_before_scene_and_propagates_e
     monkeypatch.setitem(sys.modules, "isaaclab.sim", fake_sim_mod)
     monkeypatch.setitem(sys.modules, "isaaclab.scene", fake_scene_mod)
 
+    fake_omni = types.ModuleType("omni")
+    fake_omni_usd = types.ModuleType("omni.usd")
+    fake_omni_usd.get_context = lambda: types.SimpleNamespace(get_stage=lambda: object())  # type: ignore[attr-defined]
+    fake_omni.usd = fake_omni_usd  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "omni", fake_omni)
+    monkeypatch.setitem(sys.modules, "omni.usd", fake_omni_usd)
+
     import probe1_3d.isaac_live_scene as live_scene_mod
+    import probe1_world_model.phase21_episode_collector as p21_mod
 
     monkeypatch.setattr(
         live_scene_mod,
@@ -87,6 +95,11 @@ def test_build_default_runtime_objects_orders_prim_before_scene_and_propagates_e
         lambda spec, *, num_envs=1: {"spec": spec, "num_envs": num_envs},
     )
     monkeypatch.setattr(live_scene_mod, "ensure_hole_fixture_parent_prim", _fake_ensure)
+    monkeypatch.setattr(
+        p21_mod,
+        "attach_peg_to_hand_usd",
+        lambda stage, **kw: (events.append("attach_peg"), "/World/envs/env_0/PegHandFixedJoint")[1],
+    )
 
     backend = IsaacLabFrankaBackend(headless=True, enable_cameras=False)
     spec = LivePegInHoleSceneSpec(enable_cameras=False)
@@ -94,8 +107,10 @@ def test_build_default_runtime_objects_orders_prim_before_scene_and_propagates_e
 
     prim_idx = next(i for i, e in enumerate(events) if isinstance(e, tuple) and e[0] == "ensure_prim")
     scene_idx = events.index("interactive_scene")
+    attach_idx = events.index("attach_peg")
+    reset_idx = events.index("sim_reset")
     assert events[prim_idx] == ("ensure_prim", False, 0)
-    assert prim_idx < scene_idx
+    assert prim_idx < scene_idx < attach_idx < reset_idx
 
     # Error propagation: InteractiveScene must NOT run if parent prim creation fails
     events.clear()

@@ -1,0 +1,188 @@
+{
+  "FRANKA_SCENE_READY": true,
+  "HOLE_GEOMETRY_CONSISTENT": true,
+  "INITIAL_STATE_CONTRACT_VERIFIED": true,
+  "PEG_HAND_ATTACHMENT_VERIFIED": true,
+  "PEG_TIP_GEOMETRY_VERIFIED": true,
+  "SCENE_INTEGRITY_VERIFIED": true,
+  "controller_invocation_count": 0,
+  "failure_error": null,
+  "initial_state_contract_version": "probe1_initial_state_contract_v1.0",
+  "initial_state_strategy": "EXPLICIT_HOME_ZERO_VEL",
+  "kind": "SCENE_INTEGRITY_SMOKE_TEST",
+  "live_episode_collected": false,
+  "persistent_volume_written": false,
+  "physics_substeps_executed": 5,
+  "post_step_validation": {
+    "FRANKA_SCENE_READY": true,
+    "HOLE_GEOMETRY_CONSISTENT": true,
+    "INITIAL_STATE_CONTRACT_VERIFIED": true,
+    "PEG_HAND_ATTACHMENT_VERIFIED": true,
+    "PEG_TIP_GEOMETRY_VERIFIED": true,
+    "SCENE_INTEGRITY_VERIFIED": true,
+    "errors": [],
+    "measurements": {
+      "attachment": {
+        "attached": true,
+        "attachment_type": "rigid_tool_mount",
+        "peg_rel_hand_pos_m": [
+          1.1884898398761834e-08,
+          -7.627261600084978e-10,
+          0.13339990377426147
+        ],
+        "peg_rel_hand_quat_wxyz": [
+          1.0,
+          2.3279136951437351e-10,
+          3.63971353056769e-12,
+          -2.1541479537645625e-12
+        ],
+        "pos_err_m": 9.019666435960971e-08,
+        "rot_err_rad": 0.0
+      },
+      "attachment_joint_prim_path": "/World/envs/env_0/PegHandFixedJoint",
+      "controller_hole_center_xy_m": [
+        0.5,
+        0.0
+      ],
+      "hand_world_pos_m": [
+        0.340125,
+        -6.2e-05,
+        0.363771
+      ],
+      "hand_world_quat_wxyz": [
+        0.002711,
+        0.999831,
+        0.015632,
+        -0.009252
+      ],
+      "hole_center_discrepancy_m": 0.0,
+      "insertion_tip_local_sign": "+0.5*L",
+      "peg_aligned_with_hand_z": true,
+      "peg_length_m": 0.06,
+      "peg_local_neg_z_endpoint_w_m": [
+        0.338221,
+        -0.000653,
+        0.26039
+      ],
+      "peg_local_pos_z_endpoint_w_m": [
+        0.337116,
+        -0.000995,
+        0.200401
+      ],
+      "peg_pointing_down_in_world": true,
+      "peg_root_world_pos_m": [
+        0.337669,
+        -0.000824,
+        0.230396
+      ],
+      "peg_root_world_quat_wxyz": [
+        0.002711,
+        0.999831,
+        0.015632,
+        -0.009252
+      ],
+      "peg_tip_world_pos_m": [
+        0.337116,
+        -0.000995,
+        0.200401
+      ],
+      "physical_hole_center_xy_m": [
+        0.5,
+        0.0
+      ]
+    }
+  },
+  "pre_step_validation": {
+    "FRANKA_SCENE_READY": true,
+    "HOLE_GEOMETRY_CONSISTENT": true,
+    "INITIAL_STATE_CONTRACT_VERIFIED": true,
+    "PEG_HAND_ATTACHMENT_VERIFIED": true,
+    "PEG_TIP_GEOMETRY_VERIFIED": true,
+    "SCENE_INTEGRITY_VERIFIED": true,
+    "errors": [],
+    "measurements": {
+      "attachment": {
+        "attached": true,
+        "attachment_type": "rigid_tool_mount",
+        "peg_rel_hand_pos_m": [
+          -8.879078583490241e-10,
+          -3.5224115833322467e-13,
+          0.13339999318122864
+        ],
+        "peg_rel_hand_quat_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          7.477229676926336e-21
+        ],
+        "pos_err_m": 8.879079138601753e-10,
+        "rot_err_rad": 0.0
+      },
+      "attachment_joint_prim_path": "/World/envs/env_0/PegHandFixedJoint",
+      "controller_hole_center_xy_m": [
+        0.5,
+        0.0
+      ],
+      "hand_world_pos_m": [
+        0.339427,
+        -0.0,
+        0.362796
+      ],
+      "hand_world_quat_wxyz": [
+        0.0,
+        1.0,
+        0.000199,
+        -0.0
+      ],
+      "hole_center_discrepancy_m": 0.0,
+      "insertion_tip_local_sign": "+0.5*L",
+      "peg_aligned_with_hand_z": true,
+      "peg_length_m": 0.06,
+      "peg_local_neg_z_endpoint_w_m": [
+        0.339427,
+        -0.0,
+        0.259396
+      ],
+      "peg_local_pos_z_endpoint_w_m": [
+        0.339427,
+        -0.0,
+        0.199396
+      ],
+      "peg_pointing_down_in_world": true,
+      "peg_root_world_pos_m": [
+        0.339427,
+        -0.0,
+        0.229396
+      ],
+      "peg_root_world_quat_wxyz": [
+        0.0,
+        1.0,
+        0.000199,
+        -0.0
+      ],
+      "peg_tip_world_pos_m": [
+        0.339427,
+        -0.0,
+        0.199396
+      ],
+      "physical_hole_center_xy_m": [
+        0.5,
+        0.0
+      ]
+    }
+  },
+  "shutdown_info": {
+    "close_duration_seconds": null,
+    "errors": [
+      "simulator shutdown timed out after 15.0s."
+    ],
+    "last_stage": "shutdown_done",
+    "shutdown_duration_seconds": 15.008,
+    "shutdown_ok": false,
+    "shutdown_timed_out": true,
+    "stop_duration_seconds": null
+  },
+  "shutdown_mode": "FORCED_EXIT",
+  "status": "SCENE_INTEGRITY_QUALIFIED_WITH_FORCED_EXIT",
+  "training_occurred": false
+}

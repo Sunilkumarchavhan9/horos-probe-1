@@ -344,6 +344,18 @@ def classify_phase23w_scene_integrity_result(
     )
     if status not in allowed:
         errors.append(f"Disallowed or incomplete scene-integrity status: {status!r}.")
+    shutdown_mode = report.get("shutdown_mode")
+    shutdown_info = report.get("shutdown_info") if isinstance(report.get("shutdown_info"), dict) else {}
+    if status == "SCENE_INTEGRITY_QUALIFIED_WITH_FORCED_EXIT":
+        if shutdown_mode != "FORCED_EXIT":
+            errors.append(f"Forced-exit status requires shutdown_mode='FORCED_EXIT', got {shutdown_mode!r}.")
+        if shutdown_info.get("shutdown_ok") is True:
+            errors.append("Forced-exit report must not claim shutdown_info.shutdown_ok=True.")
+    elif status == "SCENE_INTEGRITY_QUALIFIED":
+        if shutdown_mode != "GRACEFUL":
+            errors.append(f"Graceful status requires shutdown_mode='GRACEFUL', got {shutdown_mode!r}.")
+        if shutdown_info.get("shutdown_ok") is not True:
+            errors.append("Graceful status requires shutdown_info.shutdown_ok=True.")
     return (str(status), []) if not errors else ("BLOCKED", errors)
 
 
@@ -418,11 +430,13 @@ def classify_phase23p_single_episode_result(
 
 
 def _is_qualification_report_candidate(obj: Any) -> bool:
-    """Strict schema check distinguishing Phase 2.3/2.3O/2.3S/2.3P summary reports from log JSON or raw datasets."""
+    """Strict schema check distinguishing Phase 2.3/2.3O/2.3S/2.3W/2.3P summary reports from log JSON or raw datasets."""
     if not isinstance(obj, dict):
         return False
     if "status" not in obj:
         return False
+    if obj.get("kind") == "SCENE_INTEGRITY_SMOKE_TEST":
+        return "SCENE_INTEGRITY_VERIFIED" in obj and "physics_substeps_executed" in obj
     if "verdicts" in obj and isinstance(obj.get("verdicts"), dict):
         return ("kind" in obj) or ("physics_substeps_executed" in obj)
     # Phase 2.3P collector stdout summary JSON (distinct from raw dataset payload which has telemetry_frames).
@@ -435,7 +449,7 @@ def _is_qualification_report_candidate(obj: Any) -> bool:
 
 
 def extract_inline_qualification_report(stdout_text: str) -> Optional[Dict[str, Any]]:
-    """Extract the structured Phase 2.3 JSON report even with Kit banners before AND warnings after."""
+    """Extract the unique structured Phase 2.3 JSON report from stdout (fails closed if missing or ambiguous)."""
     if not isinstance(stdout_text, str) or not stdout_text.strip():
         return None
     stripped = stdout_text.strip()
@@ -446,7 +460,7 @@ def extract_inline_qualification_report(stdout_text: str) -> Optional[Dict[str, 
         pass
 
     decoder = json.JSONDecoder()
-    best: Optional[Dict[str, Any]] = None
+    candidates: list[Dict[str, Any]] = []
     pos = 0
     while True:
         idx = stripped.find("{", pos)
@@ -455,13 +469,15 @@ def extract_inline_qualification_report(stdout_text: str) -> Optional[Dict[str, 
         try:
             candidate, end_offset = decoder.raw_decode(stripped[idx:])
             if _is_qualification_report_candidate(candidate):
-                best = candidate
+                candidates.append(candidate)
                 pos = idx + end_offset
                 continue
         except Exception:
             pass
         pos = idx + 1
-    return best
+    if len(candidates) != 1:
+        return None
+    return candidates[0]
 
 
 def validate_phase23_inline_report(

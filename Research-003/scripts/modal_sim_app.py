@@ -305,6 +305,63 @@ def _create_modal_app_and_worker(
     return local_app, registered_worker
 
 
+def classify_phase23x_one_action_result(
+    report: Any,
+    *,
+    allow_forced_exit: bool = False,
+) -> Tuple[str, list[str]]:
+    """Fail-closed parent classification for Phase 2.3X one-action repaired-scene reports."""
+    errors: list[str] = []
+    if not isinstance(report, dict) or not report:
+        return "BLOCKED", ["Inline one-action smoke report is missing, empty, or not a JSON object."]
+    if report.get("kind") != "ONE_ACTION_REPAIRED_SMOKE_TEST":
+        errors.append(f"Unexpected report kind: {report.get('kind')!r}.")
+    for key in (
+        "PRE_ACTION_SCENE_INTEGRITY_VERIFIED",
+        "CONTROLLER_ACTION_COMPUTED",
+        "CONTROLLER_ACTION_VALIDATED",
+        "PHYSICS_SUBSTEPS_COMPLETED",
+        "SAFETY_LIMITS_VERIFIED",
+        "POST_ACTION_SCENE_INTEGRITY_VERIFIED",
+        "ONE_ACTION_REPAIRED_VERIFIED",
+    ):
+        if report.get(key) is not True:
+            errors.append(f"{key} is not True.")
+    if report.get("controller_invocation_count") != 1:
+        errors.append(f"controller_invocation_count must be 1, got {report.get('controller_invocation_count')!r}.")
+    if report.get("physics_substeps_executed") != 5:
+        errors.append(f"physics_substeps_executed must be 5, got {report.get('physics_substeps_executed')!r}.")
+    if report.get("controller_rejected") is not False:
+        errors.append("controller_rejected must be strictly False.")
+    if report.get("live_episode_collected") is not False:
+        errors.append("live_episode_collected must be strictly False.")
+    if report.get("training_occurred") is not False:
+        errors.append("training_occurred must be strictly False.")
+    if report.get("persistent_volume_written") is not False:
+        errors.append("persistent_volume_written must be strictly False.")
+    status = report.get("status")
+    allowed = (
+        ("ONE_ACTION_QUALIFIED", "ONE_ACTION_QUALIFIED_WITH_FORCED_EXIT")
+        if allow_forced_exit
+        else ("ONE_ACTION_QUALIFIED",)
+    )
+    if status not in allowed:
+        errors.append(f"Disallowed or incomplete one-action status: {status!r}.")
+    shutdown_mode = report.get("shutdown_mode")
+    shutdown_info = report.get("shutdown_info") if isinstance(report.get("shutdown_info"), dict) else {}
+    if status == "ONE_ACTION_QUALIFIED_WITH_FORCED_EXIT":
+        if shutdown_mode != "FORCED_EXIT":
+            errors.append(f"Forced-exit status requires shutdown_mode='FORCED_EXIT', got {shutdown_mode!r}.")
+        if shutdown_info.get("shutdown_ok") is True:
+            errors.append("Forced-exit report must not claim shutdown_info.shutdown_ok=True.")
+    elif status == "ONE_ACTION_QUALIFIED":
+        if shutdown_mode != "GRACEFUL":
+            errors.append(f"Graceful status requires shutdown_mode='GRACEFUL', got {shutdown_mode!r}.")
+        if shutdown_info.get("shutdown_ok") is not True:
+            errors.append("Graceful status requires shutdown_info.shutdown_ok=True.")
+    return (str(status), []) if not errors else ("BLOCKED", errors)
+
+
 def classify_phase23w_scene_integrity_result(
     report: Any,
     *,
@@ -437,6 +494,8 @@ def _is_qualification_report_candidate(obj: Any) -> bool:
         return False
     if obj.get("kind") == "SCENE_INTEGRITY_SMOKE_TEST":
         return "SCENE_INTEGRITY_VERIFIED" in obj and "physics_substeps_executed" in obj
+    if obj.get("kind") == "ONE_ACTION_REPAIRED_SMOKE_TEST":
+        return "ONE_ACTION_REPAIRED_VERIFIED" in obj and "controller_invocation_count" in obj
     if "verdicts" in obj and isinstance(obj.get("verdicts"), dict):
         return ("kind" in obj) or ("physics_substeps_executed" in obj)
     # Phase 2.3P collector stdout summary JSON (distinct from raw dataset payload which has telemetry_frames).
@@ -816,6 +875,17 @@ def build_modal_worker_command(
             cmd.append("--allow-forced-exit")
         env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
         return cmd, "phase23w_scene_integrity_smoke_test_inline.json", env_overrides
+    if job_kind == "phase23x_one_action_repaired_smoke_test":
+        cmd = [
+            sys.executable,
+            "Research-003/src/probe1_world_model/phase23x_one_action_smoke_test.py",
+            "--owner-approved",
+            "--eula-accepted",
+        ]
+        if allow_forced_exit:
+            cmd.append("--allow-forced-exit")
+        env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
+        return cmd, "phase23x_one_action_repaired_smoke_test_inline.json", env_overrides
     if job_kind == "phase23p_single_episode":
         cmd = [
             sys.executable,
@@ -1133,6 +1203,7 @@ def _execute_remote_worker(
             "phase23_controller_smoke_test",
             "phase23_initial_state_smoke_test",
             "phase23w_scene_integrity_smoke_test",
+            "phase23x_one_action_repaired_smoke_test",
             "phase23p_single_episode",
         )
         if job_kind == "physics_pass" or (
@@ -1163,6 +1234,7 @@ def _execute_remote_worker(
             "phase23_controller_smoke_test",
             "phase23_initial_state_smoke_test",
             "phase23w_scene_integrity_smoke_test",
+            "phase23x_one_action_repaired_smoke_test",
             "phase23p_single_episode",
         ):
             apply_nvidia_eula_env_after_validation(gate)
@@ -1201,7 +1273,7 @@ def _execute_remote_worker(
         default_sub_timeout = max(60, max_duration_seconds - reserved_startup_teardown)
         if collection_subprocess_timeout_seconds is not None:
             subprocess_timeout = int(collection_subprocess_timeout_seconds)
-        elif job_kind in ("phase043_smoke_collection", "phase23_live_qualification", "phase23_controller_smoke_test", "phase23_initial_state_smoke_test", "phase23w_scene_integrity_smoke_test"):
+        elif job_kind in ("phase043_smoke_collection", "phase23_live_qualification", "phase23_controller_smoke_test", "phase23_initial_state_smoke_test", "phase23w_scene_integrity_smoke_test", "phase23x_one_action_repaired_smoke_test"):
             subprocess_timeout = min(180, default_sub_timeout)
         elif job_kind == "phase23p_single_episode":
             subprocess_timeout = min(300, default_sub_timeout)
@@ -1364,6 +1436,11 @@ def _execute_remote_worker(
                     parsed_inline,
                     allow_forced_exit=allow_forced_exit,
                 )
+            elif job_kind == "phase23x_one_action_repaired_smoke_test":
+                qualification_classification, report_validation_errors = classify_phase23x_one_action_result(
+                    parsed_inline,
+                    allow_forced_exit=allow_forced_exit,
+                )
             elif job_kind == "phase23p_single_episode":
                 qualification_classification, report_validation_errors = classify_phase23p_single_episode_result(
                     parsed_inline,
@@ -1397,6 +1474,11 @@ def _execute_remote_worker(
                     )
                 elif job_kind == "phase23w_scene_integrity_smoke_test":
                     qualification_classification, report_validation_errors = classify_phase23w_scene_integrity_result(
+                        report_payload,
+                        allow_forced_exit=allow_forced_exit,
+                    )
+                elif job_kind == "phase23x_one_action_repaired_smoke_test":
+                    qualification_classification, report_validation_errors = classify_phase23x_one_action_result(
                         report_payload,
                         allow_forced_exit=allow_forced_exit,
                     )
@@ -1486,6 +1568,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "phase23_controller_smoke_test",
             "phase23_initial_state_smoke_test",
             "phase23w_scene_integrity_smoke_test",
+            "phase23x_one_action_repaired_smoke_test",
             "phase23p_single_episode",
             "physics_pass",
             "rgbd_replay",
@@ -1625,7 +1708,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 )
             )
             return 1
-    elif job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test", "phase23_initial_state_smoke_test", "phase23w_scene_integrity_smoke_test", "phase23p_single_episode"):
+    elif job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test", "phase23_initial_state_smoke_test", "phase23w_scene_integrity_smoke_test", "phase23x_one_action_repaired_smoke_test", "phase23p_single_episode"):
         gate.require_valid_eula_record()
         if gate.approve_existing_image_use and not gate.approve_remote_image_build:
             gate.require_for_action("existing_image_use")
@@ -1703,6 +1786,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "phase23_controller_smoke_test",
         "phase23_initial_state_smoke_test",
         "phase23w_scene_integrity_smoke_test",
+        "phase23x_one_action_repaired_smoke_test",
         "phase23p_single_episode",
     ):
         spawn_kwargs["allow_forced_exit"] = True
@@ -1731,6 +1815,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "phase23_controller_smoke_test",
         "phase23_initial_state_smoke_test",
         "phase23w_scene_integrity_smoke_test",
+        "phase23x_one_action_repaired_smoke_test",
         "phase23p_single_episode",
     ):
         if job_cfg.job_kind == "phase23_controller_smoke_test":
@@ -1745,6 +1830,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
         elif job_cfg.job_kind == "phase23w_scene_integrity_smoke_test":
             cls, rep_errs = classify_phase23w_scene_integrity_result(
+                result.get("inline_qualification_report"),
+                allow_forced_exit=bool(args.allow_forced_exit),
+            )
+        elif job_cfg.job_kind == "phase23x_one_action_repaired_smoke_test":
+            cls, rep_errs = classify_phase23x_one_action_result(
                 result.get("inline_qualification_report"),
                 allow_forced_exit=bool(args.allow_forced_exit),
             )

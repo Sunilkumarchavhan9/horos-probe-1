@@ -376,14 +376,20 @@ def classify_phase23p_single_episode_result(
 
 
 def _is_qualification_report_candidate(obj: Any) -> bool:
-    """Strict schema check distinguishing the Phase 2.3 report from arbitrary log JSON fragments."""
+    """Strict schema check distinguishing Phase 2.3/2.3O/2.3S/2.3P summary reports from log JSON or raw datasets."""
     if not isinstance(obj, dict):
         return False
-    if "status" not in obj or "verdicts" not in obj:
+    if "status" not in obj:
         return False
-    if not isinstance(obj.get("verdicts"), dict):
-        return False
-    return ("kind" in obj) or ("physics_substeps_executed" in obj)
+    if "verdicts" in obj and isinstance(obj.get("verdicts"), dict):
+        return ("kind" in obj) or ("physics_substeps_executed" in obj)
+    # Phase 2.3P collector stdout summary JSON (distinct from raw dataset payload which has telemetry_frames).
+    return (
+        "episode_id" in obj
+        and "validation" in obj
+        and "persistence_info" in obj
+        and "telemetry_frames" not in obj
+    )
 
 
 def extract_inline_qualification_report(stdout_text: str) -> Optional[Dict[str, Any]]:
@@ -1266,7 +1272,9 @@ def _execute_remote_worker(
         report_payload: Dict[str, Any] = {}
         report_validation_errors: list[str] = []
         qualification_classification: Optional[str] = None
-        if is_phase23_inline_job and not approve_remote_artifact_write:
+        if is_phase23_inline_job and (
+            not approve_remote_artifact_write or job_kind == "phase23p_single_episode"
+        ):
             parsed_inline = extract_inline_qualification_report(stdout_text)
             if parsed_inline is not None:
                 report_payload = parsed_inline
@@ -1284,7 +1292,7 @@ def _execute_remote_worker(
                 qualification_classification, report_validation_errors = classify_phase23p_single_episode_result(
                     parsed_inline,
                     allow_forced_exit=allow_forced_exit,
-                    require_persisted=False,
+                    require_persisted=bool(approve_remote_artifact_write),
                 )
             else:
                 qualification_classification, report_validation_errors = classify_phase23_result(

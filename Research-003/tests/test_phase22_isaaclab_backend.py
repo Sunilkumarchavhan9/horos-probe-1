@@ -15,7 +15,10 @@ import pytest
 
 from probe1_3d.franka_peginhole_controller import FRANKA_HOME_Q_RAD
 from probe1_world_model.phase20_sim_runner import EXPECTED_SUBSTEPS_PER_CONTROL
-from probe1_world_model.phase21_episode_collector import IsaacLabFrankaBackend
+from probe1_world_model.phase21_episode_collector import (
+    IsaacLabFrankaBackend,
+    build_arm_hold_target_tensor,
+)
 
 
 class _FakeSimApp:
@@ -152,6 +155,19 @@ def test_backend_rejects_insufficient_joints_and_cleans_up() -> None:
         backend.start()
     assert factory["state"]["app"].closed is True
     assert factory["state"]["ctx"].stopped is True
+
+
+def test_numpy_joint_reference_does_not_require_torch() -> None:
+    class _NumpyArrayWithDevice(np.ndarray):
+        @property
+        def device(self) -> str:
+            return "cpu"
+
+    joint_pos_ref = np.zeros(7, dtype=np.float32).view(_NumpyArrayWithDevice)
+    target = build_arm_hold_target_tensor([0.0] * 7, joint_pos_ref)
+
+    assert isinstance(target, np.ndarray)
+    assert target.shape == (1, 7)
 
 
 def test_live_isaac_sim_phase22_qualification() -> None:

@@ -83,6 +83,8 @@ def run_probe1_smoke_test_remote_fn(
     collection_subprocess_timeout_seconds: Optional[int] = None,
     episode_steps: Optional[int] = None,
     allow_forced_exit: bool = False,
+    owner_authorized: bool = False,
+    execution_authorized: int = 0,
 ) -> Dict[str, Any]:  # pragma: no cover - executes inside Modal container
     """Module-scope Modal worker entrypoint (registered with serialized=False)."""
     sim_outputs_vol = modal.Volume.from_name(MODAL_SIM_OUTPUTS_VOLUME_NAME) if modal is not None else None
@@ -108,6 +110,8 @@ def run_probe1_smoke_test_remote_fn(
         collection_subprocess_timeout_seconds=collection_subprocess_timeout_seconds,
         episode_steps=episode_steps,
         allow_forced_exit=allow_forced_exit,
+        owner_authorized=owner_authorized,
+        execution_authorized=execution_authorized,
     )
 
 
@@ -583,6 +587,8 @@ def build_modal_worker_command(
     eula_source: str,
     episode_steps: Optional[int] = None,
     allow_forced_exit: bool = False,
+    owner_authorized: bool = False,
+    execution_authorized: int = 0,
 ) -> Tuple[list[str], str, Dict[str, str]]:
     """Build the remote subprocess command, report filename, and env overrides for a Modal job_kind."""
     env_overrides: Dict[str, str] = {}
@@ -741,10 +747,11 @@ def build_modal_worker_command(
             "Research-003/src/probe1_world_model/phase23p_single_episode_collector.py",
             "--episode-id",
             "p16_nominal_approach_00",
-            "--owner-authorized",
-            "--execution-authorized",
-            "1",
+            "--enforce-velocity-limit-abort",
         ]
+        if owner_authorized:
+            cmd.append("--owner-authorized")
+        cmd.extend(["--execution-authorized", str(int(execution_authorized))])
         if output_dir:
             cmd.extend(
                 [
@@ -1019,6 +1026,8 @@ def _execute_remote_worker(
     collection_subprocess_timeout_seconds: Optional[int] = None,
     episode_steps: Optional[int] = None,
     allow_forced_exit: bool = False,
+    owner_authorized: bool = False,
+    execution_authorized: int = 0,
 ) -> Dict[str, Any]:
         """Execute Phase 0.3B/0.3F/0.3G qualification on Modal L40S only after explicit approval."""
         import subprocess
@@ -1100,6 +1109,8 @@ def _execute_remote_worker(
             eula_source=eula_source,
             episode_steps=episode_steps,
             allow_forced_exit=allow_forced_exit,
+            owner_authorized=owner_authorized,
+            execution_authorized=execution_authorized,
         )
         sub_env = os.environ.copy()
         sub_env.update(env_overrides)
@@ -1426,6 +1437,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="Opt-in subprocess-only forced exit for phase23_live_qualification when gVisor close() hangs.",
     )
+    parser.add_argument(
+        "--owner-authorized",
+        action="store_true",
+        help="Explicit independent episode-execution authorization flag for phase23p_single_episode.",
+    )
+    parser.add_argument(
+        "--execution-authorized",
+        type=int,
+        default=0,
+        help="Explicit independent episode-execution authorization integer (must be 1 for phase23p_single_episode).",
+    )
     args = parser.parse_args(argv)
 
     infra_cfg = ModalSimInfraConfig(dry_run=not args.execute, timeout_seconds=args.max_duration_seconds)
@@ -1451,11 +1473,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         eula_record=eula_record,
     )
     try:
-        default_output_dir = (
-            f"{MODAL_DATASET_OUTPUT_DIR}/{args.job_id}"
-            if args.job_kind in ("phase043_smoke_collection", "phase043_pilot_collection")
-            else MODAL_SMOKE_TEST_REPORT_DIR
-        )
+        if args.job_kind == "phase23p_single_episode":
+            default_output_dir = f"{MODAL_DATASET_OUTPUT_DIR}/p16_nominal_approach_00"
+        elif args.job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
+            default_output_dir = f"{MODAL_DATASET_OUTPUT_DIR}/{args.job_id}"
+        else:
+            default_output_dir = MODAL_SMOKE_TEST_REPORT_DIR
         job_cfg = ModalJobConfig(
             job_id=args.job_id,
             job_kind=args.job_kind,
@@ -1592,6 +1615,20 @@ def main(argv: Optional[list[str]] = None) -> int:
         "phase23p_single_episode",
     ):
         spawn_kwargs["allow_forced_exit"] = True
+    if job_cfg.job_kind == "phase23p_single_episode":
+        if not args.owner_authorized or int(args.execution_authorized) != 1:
+            print(
+                json.dumps(
+                    {
+                        "status": "EXECUTION_NOT_AUTHORIZED",
+                        "reason": "phase23p_single_episode requires explicit --owner-authorized and --execution-authorized 1 independently of paid execution.",
+                    },
+                    indent=2,
+                )
+            )
+            return 1
+        spawn_kwargs["owner_authorized"] = True
+        spawn_kwargs["execution_authorized"] = 1
     result = execute_modal_function_call(
         live_app=live_app,
         live_worker=live_worker,

@@ -216,6 +216,7 @@ def apply_deterministic_initial_state(
     q_rb = [float(q_rb_flat[i]) for i in arm_ids] if q_rb_flat is not None else None
     dq_rb = [float(dq_rb_flat[i]) for i in arm_ids] if dq_rb_flat is not None else None
     finger_rb = [float(q_rb_flat[i]) for i in finger_ids] if q_rb_flat is not None else None
+    finger_dq_rb = [float(dq_rb_flat[i]) for i in finger_ids] if dq_rb_flat is not None else None
     dq_all_rb = [float(dq_rb_flat[i]) for i in range(len(joint_names))] if dq_rb_flat is not None else None
     validation = validate_initial_state_snapshot(q_rad=q_rb, dq_rad_s=dq_rb, contract=contract)
     if finger_rb is not None and len(finger_rb) == len(contract.finger_q_m):
@@ -224,6 +225,15 @@ def apply_deterministic_initial_state(
         if not bool(np.allclose(finger_rb_arr, finger_exp_arr, atol=contract.readback_atol, rtol=0.0)):
             validation["valid"] = False
             validation["errors"].append("initial finger positions do not match contract finger_q_m.")
+    if finger_dq_rb is not None and len(finger_dq_rb) == len(contract.finger_dq_m_s):
+        finger_dq_arr = np.asarray(finger_dq_rb, dtype=np.float64)
+        finger_dq_exp_arr = np.asarray(contract.finger_dq_m_s, dtype=np.float32).astype(np.float64)
+        if not bool(np.allclose(finger_dq_arr, finger_dq_exp_arr, atol=contract.readback_atol, rtol=0.0)):
+            validation["valid"] = False
+            validation["errors"].append("initial finger velocities do not match contract finger_dq_m_s.")
+    elif finger_ids:
+        validation["valid"] = False
+        validation["errors"].append("initial finger velocities missing from readback.")
     if not validation["valid"]:
         raise RuntimeError(f"Deterministic initial-state readback failed: {validation['errors']}")
 
@@ -233,6 +243,7 @@ def apply_deterministic_initial_state(
         "arm_joint_ids": arm_ids,
         "finger_joint_ids": finger_ids,
         "finger_positions_m": finger_rb,
+        "finger_velocities_m_s": finger_dq_rb,
         "dq_all_rad_s": dq_all_rb,
         "state_shape": list(q_full.shape),
         "state_dtype": str(getattr(q_to_write, "dtype", q_full.dtype)),

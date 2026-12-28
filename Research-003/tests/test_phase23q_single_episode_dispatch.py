@@ -93,6 +93,8 @@ def test_phase23p_single_episode_dispatch_never_uses_phase043() -> None:
         eula_version="NVIDIA-Isaac-Sim-5.1.0-EULA",
         eula_source="cli_explicit_flag",
         allow_forced_exit=True,
+        owner_authorized=True,
+        execution_authorized=1,
     )
     assert "phase23p_single_episode_collector.py" in " ".join(cmd)
     assert "run_phase043_collection.py" not in " ".join(cmd)

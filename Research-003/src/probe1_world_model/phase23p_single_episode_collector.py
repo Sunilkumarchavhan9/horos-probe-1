@@ -132,7 +132,12 @@ def compute_actuator_limit_telemetry(
     }
 
 
-def _enrich_and_validate_frame(frame: Dict[str, Any], step_idx: int) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+def _enrich_and_validate_frame(
+    frame: Dict[str, Any],
+    step_idx: int,
+    *,
+    enforce_velocity_limit_abort: bool = False,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Validate mandatory frame fields and attach real FRANKA_PANDA_CFG limit telemetry."""
     if not isinstance(frame, dict):
         return None, "ABORTED_INVALID_OBSERVATION"
@@ -167,8 +172,11 @@ def _enrich_and_validate_frame(frame: Dict[str, Any], step_idx: int) -> Tuple[Op
     enriched["actuator_limits_telemetry"] = limit_telem
     enriched["torque_limit_violation"] = bool(limit_telem["applied_torque_exceeds_limit"])
     enriched["torque_saturation"] = bool(limit_telem["torque_saturation"])
+    enriched["velocity_limit_violation"] = bool(any(limit_telem["velocity_at_or_above_limit"]))
     if enriched["torque_limit_violation"]:
         return enriched, "ABORTED_TORQUE_LIMIT_VIOLATION"
+    if enforce_velocity_limit_abort and enriched["velocity_limit_violation"]:
+        return enriched, "ABORTED_VELOCITY_LIMIT_VIOLATION"
     return enriched, None
 
 
@@ -184,6 +192,8 @@ def run_single_diagnostic_episode(
     output_path: Optional[Path] = None,
     backend: Optional[Any] = None,
     allow_forced_exit: bool = False,
+    enforce_velocity_limit_abort: bool = False,
+    require_zero_initial_velocity: bool = False,
     exit_fn: Callable[[int], Any] = os._exit,
 ) -> Dict[str, Any]:
     """Execute exactly one canonical Franka diagnostic episode with fail-closed gates."""
@@ -227,23 +237,43 @@ def run_single_diagnostic_episode(
     failure_error: Optional[str] = None
     shutdown_info: Dict[str, Any] = {"shutdown_ok": False, "shutdown_timed_out": False}
     startup_info: Dict[str, Any] = {}
+    initial_state_audit: Dict[str, Any] = {}
     total_substeps = 0
 
     try:
         startup_info = active_backend.start()
-        active_backend.reset_episode(ep_spec)
-        for step_idx in range(EXPECTED_CONTROL_STEPS):
-            raw_frame = active_backend.step_control(step_idx, EXPECTED_SUBSTEPS_PER_CONTROL)
-            enriched, abort_reason = _enrich_and_validate_frame(raw_frame, step_idx)
-            if enriched is not None:
-                frames.append(enriched)
-                total_substeps += EXPECTED_SUBSTEPS_PER_CONTROL
-                if step_idx in EXACT_OBS_STEP_INDICES:
-                    obs_indices.append(step_idx)
-            if abort_reason is not None:
-                termination_reason = abort_reason
-                failure_error = f"Control step {step_idx} aborted: {abort_reason}"
-                break
+        reset_info = active_backend.reset_episode(ep_spec)
+        init_q = reset_info.get("initial_q_rad") if isinstance(reset_info, dict) else None
+        init_dq = reset_info.get("initial_dq_rad_s") if isinstance(reset_info, dict) else None
+        init_dq_nonzero = bool(
+            isinstance(init_dq, list) and any(abs(float(v)) > 0.0 for v in init_dq)
+        )
+        initial_state_audit = {
+            "after_reset_q_rad": init_q,
+            "after_reset_dq_rad_s": init_dq,
+            "initial_velocity_nonzero": init_dq_nonzero,
+            "require_zero_initial_velocity": bool(require_zero_initial_velocity),
+        }
+        if require_zero_initial_velocity and init_dq_nonzero:
+            termination_reason = "BLOCKED_NONZERO_INITIAL_VELOCITY"
+            failure_error = f"Initial joint velocities are non-zero after reset: {init_dq!r}"
+        else:
+            for step_idx in range(EXPECTED_CONTROL_STEPS):
+                raw_frame = active_backend.step_control(step_idx, EXPECTED_SUBSTEPS_PER_CONTROL)
+                enriched, abort_reason = _enrich_and_validate_frame(
+                    raw_frame,
+                    step_idx,
+                    enforce_velocity_limit_abort=enforce_velocity_limit_abort,
+                )
+                if enriched is not None:
+                    frames.append(enriched)
+                    total_substeps += EXPECTED_SUBSTEPS_PER_CONTROL
+                    if step_idx in EXACT_OBS_STEP_INDICES:
+                        obs_indices.append(step_idx)
+                if abort_reason is not None:
+                    termination_reason = abort_reason
+                    failure_error = f"Control step {step_idx} aborted: {abort_reason}"
+                    break
     except ValueError as exc:
         termination_reason = "ABORTED_CONTROLLER_REJECTION"
         failure_error = f"{type(exc).__name__}: {exc}"
@@ -289,6 +319,7 @@ def run_single_diagnostic_episode(
             else ("FORCED_EXIT" if should_force_exit else "SHUTDOWN_INCOMPLETE")
         ),
         "training_occurred": False,
+        "initial_state_audit": initial_state_audit,
         "startup_info": startup_info,
         "telemetry_frames": frames,
     }
@@ -332,6 +363,7 @@ def run_single_diagnostic_episode(
         "shutdown_info": shutdown_info,
         "shutdown_mode": payload["shutdown_mode"],
         "forced_exit_requested": should_force_exit,
+        "initial_state_audit": initial_state_audit,
         "training_occurred": False,
     }
 

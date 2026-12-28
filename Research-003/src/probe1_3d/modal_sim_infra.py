@@ -291,6 +291,7 @@ class ModalJobConfig:
             "phase043_pilot_collection",
             "phase23_live_qualification",
             "phase23_controller_smoke_test",
+            "phase23p_single_episode",
             "physics_pass",
             "rgbd_replay",
         ):
@@ -484,7 +485,11 @@ def plan_or_validate_modal_job(
         effective_steps = (
             job_cfg.episode_steps
             if job_cfg.episode_steps is not None
-            else (50 if job_cfg.job_kind in ("phase043_smoke_collection", "phase043_pilot_collection") else None)
+            else (
+                400
+                if job_cfg.job_kind == "phase23p_single_episode"
+                else (50 if job_cfg.job_kind in ("phase043_smoke_collection", "phase043_pilot_collection") else None)
+            )
         )
         return redact_secrets(
             {
@@ -519,9 +524,9 @@ def plan_or_validate_modal_job(
         and not job_cfg.approval.approve_remote_image_build
     ):
         job_cfg.approval.require_for_existing_image_execution()
-    elif job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test"):
-        # Phase 2.3A: return JSON evidence inline via Modal function result unless
-        # approve_remote_artifact_write is explicitly granted. Do NOT weaken HumanApprovalGate.
+    elif job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test", "phase23p_single_episode"):
+        # Return JSON evidence inline unless approve_remote_artifact_write is explicitly granted.
+        # Keep paid execution, episode execution, and remote persistence independent.
         job_cfg.approval.require_valid_eula_record()
         if job_cfg.approval.approve_existing_image_use and not job_cfg.approval.approve_remote_image_build:
             job_cfg.approval.require_for_action("existing_image_use")

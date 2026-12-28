@@ -301,6 +301,40 @@ def _create_modal_app_and_worker(
     return local_app, registered_worker
 
 
+def classify_phase23p_single_episode_result(
+    report: Any,
+    *,
+    allow_forced_exit: bool = False,
+    require_persisted: bool = False,
+) -> Tuple[str, list[str]]:
+    """Fail-closed parent classification for Phase 2.3P single-episode reports."""
+    errors: list[str] = []
+    if not isinstance(report, dict) or not report:
+        return "BLOCKED", ["Phase 2.3P report is missing, empty, or not a JSON object."]
+    if report.get("episode_id") != "p16_nominal_approach_00":
+        errors.append(f"Unexpected episode_id: {report.get('episode_id')!r}.")
+    if report.get("training_occurred") is not False:
+        errors.append("training_occurred must be strictly False.")
+    if report.get("completed_control_steps") != 400:
+        errors.append(f"Expected 400 completed_control_steps, got {report.get('completed_control_steps')!r}.")
+    if report.get("physics_substeps_executed") != 2000:
+        errors.append(f"Expected 2000 physics_substeps_executed, got {report.get('physics_substeps_executed')!r}.")
+    if report.get("observation_frame_count") != 80:
+        errors.append(f"Expected 80 observation_frame_count, got {report.get('observation_frame_count')!r}.")
+    val = report.get("validation")
+    if not isinstance(val, dict) or val.get("qualified") is not True:
+        errors.append("validation.qualified is not True.")
+    if require_persisted:
+        p_info = report.get("persistence_info")
+        if report.get("persisted") is not True or not isinstance(p_info, dict) or p_info.get("episode_independently_readable") is not True:
+            errors.append("Artifact persistence or independent readback verification failed.")
+    status = report.get("status")
+    allowed = ("EPISODE_COLLECTED_GRACEFUL", "EPISODE_COLLECTED_WITH_FORCED_EXIT") if allow_forced_exit else ("EPISODE_COLLECTED_GRACEFUL",)
+    if status not in allowed:
+        errors.append(f"Disallowed or incomplete status: {status!r}.")
+    return (str(status), []) if not errors else ("BLOCKED", errors)
+
+
 def _is_qualification_report_candidate(obj: Any) -> bool:
     """Strict schema check distinguishing the Phase 2.3 report from arbitrary log JSON fragments."""
     if not isinstance(obj, dict):
@@ -654,6 +688,28 @@ def build_modal_worker_command(
             cmd.append("--allow-forced-exit")
         env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
         return cmd, "phase23_controller_smoke_test_inline.json", env_overrides
+    if job_kind == "phase23p_single_episode":
+        cmd = [
+            sys.executable,
+            "Research-003/src/probe1_world_model/phase23p_single_episode_collector.py",
+            "--episode-id",
+            "p16_nominal_approach_00",
+            "--owner-authorized",
+            "--execution-authorized",
+            "1",
+        ]
+        if output_dir:
+            cmd.extend(
+                [
+                    "--approve-remote-artifact-write",
+                    "--output-path",
+                    f"{output_dir.rstrip('/')}/p16_nominal_approach_00.json",
+                ]
+            )
+        if allow_forced_exit:
+            cmd.append("--allow-forced-exit")
+        env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
+        return cmd, "p16_nominal_approach_00.json", env_overrides
     if job_kind == "smoke_test":
         cmd = [
             sys.executable,
@@ -941,7 +997,11 @@ def _execute_remote_worker(
             approver_identity=approver_identity,
             eula_record=eula_record,
         )
-        is_phase23_inline_job = job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test")
+        is_phase23_inline_job = job_kind in (
+            "phase23_live_qualification",
+            "phase23_controller_smoke_test",
+            "phase23p_single_episode",
+        )
         if job_kind == "physics_pass" or (
             job_kind in ("phase043_smoke_collection", "phase043_pilot_collection")
             and approve_existing_image_use
@@ -968,6 +1028,7 @@ def _execute_remote_worker(
             "phase043_pilot_collection",
             "phase23_live_qualification",
             "phase23_controller_smoke_test",
+            "phase23p_single_episode",
         ):
             apply_nvidia_eula_env_after_validation(gate)
         else:
@@ -1005,6 +1066,8 @@ def _execute_remote_worker(
             subprocess_timeout = int(collection_subprocess_timeout_seconds)
         elif job_kind in ("phase043_smoke_collection", "phase23_live_qualification", "phase23_controller_smoke_test"):
             subprocess_timeout = min(180, default_sub_timeout)
+        elif job_kind == "phase23p_single_episode":
+            subprocess_timeout = min(300, default_sub_timeout)
         else:
             subprocess_timeout = default_sub_timeout
         timed_out = False
@@ -1152,6 +1215,12 @@ def _execute_remote_worker(
                     parsed_inline,
                     allow_forced_exit=allow_forced_exit,
                 )
+            elif job_kind == "phase23p_single_episode":
+                qualification_classification, report_validation_errors = classify_phase23p_single_episode_result(
+                    parsed_inline,
+                    allow_forced_exit=allow_forced_exit,
+                    require_persisted=False,
+                )
             else:
                 qualification_classification, report_validation_errors = classify_phase23_result(
                     parsed_inline,
@@ -1171,6 +1240,12 @@ def _execute_remote_worker(
                     qualification_classification, report_validation_errors = classify_phase23o_controller_smoke_result(
                         report_payload,
                         allow_forced_exit=allow_forced_exit,
+                    )
+                elif job_kind == "phase23p_single_episode":
+                    qualification_classification, report_validation_errors = classify_phase23p_single_episode_result(
+                        report_payload,
+                        allow_forced_exit=allow_forced_exit,
+                        require_persisted=bool(approve_remote_artifact_write),
                     )
                 else:
                     qualification_classification, report_validation_errors = classify_phase23_result(
@@ -1250,6 +1325,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "phase043_pilot_collection",
             "phase23_live_qualification",
             "phase23_controller_smoke_test",
+            "phase23p_single_episode",
             "physics_pass",
             "rgbd_replay",
         ),
@@ -1376,7 +1452,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 )
             )
             return 1
-    elif job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test"):
+    elif job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test", "phase23p_single_episode"):
         gate.require_valid_eula_record()
         if gate.approve_existing_image_use and not gate.approve_remote_image_build:
             gate.require_for_action("existing_image_use")
@@ -1449,7 +1525,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         run_probe1_smoke_test_remote_fn
     ).parameters:
         spawn_kwargs["episode_steps"] = int(args.episode_steps)
-    if args.allow_forced_exit and job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test"):
+    if args.allow_forced_exit and job_cfg.job_kind in (
+        "phase23_live_qualification",
+        "phase23_controller_smoke_test",
+        "phase23p_single_episode",
+    ):
         spawn_kwargs["allow_forced_exit"] = True
     result = execute_modal_function_call(
         live_app=live_app,
@@ -1457,11 +1537,21 @@ def main(argv: Optional[list[str]] = None) -> int:
         spawn_kwargs=spawn_kwargs,
         max_duration_seconds=job_cfg.max_duration_seconds,
     )
-    if job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test"):
+    if job_cfg.job_kind in (
+        "phase23_live_qualification",
+        "phase23_controller_smoke_test",
+        "phase23p_single_episode",
+    ):
         if job_cfg.job_kind == "phase23_controller_smoke_test":
             cls, rep_errs = classify_phase23o_controller_smoke_result(
                 result.get("inline_qualification_report"),
                 allow_forced_exit=bool(args.allow_forced_exit),
+            )
+        elif job_cfg.job_kind == "phase23p_single_episode":
+            cls, rep_errs = classify_phase23p_single_episode_result(
+                result.get("inline_qualification_report"),
+                allow_forced_exit=bool(args.allow_forced_exit),
+                require_persisted=bool(gate.approve_remote_artifact_write),
             )
         else:
             cls, rep_errs = classify_phase23_result(

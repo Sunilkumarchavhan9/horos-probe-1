@@ -548,6 +548,72 @@ def _terminate_process_tree(proc: Any, *, grace_seconds: float = 5.0) -> None:
             pass
 
 
+def _extract_last_stage_marker(stderr_text: str) -> Optional[str]:
+    """Extract the last [HOROS_STAGE] stage name from stderr diagnostics."""
+    last: Optional[str] = None
+    for line in (stderr_text or "").splitlines():
+        if "[HOROS_STAGE]" in line:
+            idx = line.find("{")
+            if idx >= 0:
+                try:
+                    rec = json.loads(line[idx:])
+                    if isinstance(rec, dict) and rec.get("stage"):
+                        last = str(rec["stage"])
+                except Exception:
+                    continue
+    return last
+
+
+def _run_phase23_subprocess_streaming(
+    *,
+    cmd: list[str],
+    run_cwd: Optional[str],
+    sub_env: Dict[str, str],
+    subprocess_timeout: float,
+) -> Dict[str, Any]:
+    """Run Phase 2.3 qualification using temp file-backed stdout/stderr so timeout preserves partial logs."""
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out_fh, tempfile.TemporaryFile(
+        mode="w+", encoding="utf-8"
+    ) as err_fh:
+        popen_kwargs: Dict[str, Any] = {}
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(
+            cmd,
+            cwd=run_cwd,
+            env=sub_env,
+            stdout=out_fh,
+            stderr=err_fh,
+            text=True,
+            **popen_kwargs,
+        )
+        timed_out = False
+        try:
+            returncode = proc.wait(timeout=subprocess_timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            returncode = 124
+            _terminate_process_tree(proc, grace_seconds=5.0)
+            err_fh.write(f"\n[HOROS][SUPERVISOR] Subprocess timed out after {subprocess_timeout}s.\n")
+        out_fh.flush()
+        err_fh.flush()
+        out_fh.seek(0)
+        err_fh.seek(0)
+        stdout_text = out_fh.read()
+        stderr_text = err_fh.read()
+
+    return {
+        "returncode": returncode,
+        "timed_out": timed_out,
+        "stdout": stdout_text[-20000:],
+        "stderr": stderr_text[-20000:],
+        "last_stage": _extract_last_stage_marker(stderr_text),
+    }
+
+
 def _run_collection_subprocess_with_streaming_logs(
     *,
     cmd: list[str],
@@ -771,13 +837,26 @@ def _execute_remote_worker(
         default_sub_timeout = max(60, max_duration_seconds - reserved_startup_teardown)
         if collection_subprocess_timeout_seconds is not None:
             subprocess_timeout = int(collection_subprocess_timeout_seconds)
-        elif job_kind == "phase043_smoke_collection":
+        elif job_kind in ("phase043_smoke_collection", "phase23_live_qualification"):
             subprocess_timeout = min(180, default_sub_timeout)
         else:
             subprocess_timeout = default_sub_timeout
         timed_out = False
+        last_stage: Optional[str] = None
         supervisor_report: Optional[Dict[str, Any]] = None
-        if job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
+        if job_kind == "phase23_live_qualification":
+            stream_res = _run_phase23_subprocess_streaming(
+                cmd=cmd,
+                run_cwd=run_cwd,
+                sub_env=sub_env,
+                subprocess_timeout=subprocess_timeout,
+            )
+            returncode = stream_res["returncode"]
+            timed_out = stream_res["timed_out"]
+            stdout_text = stream_res["stdout"]
+            stderr_text = stream_res["stderr"]
+            last_stage = stream_res["last_stage"]
+        elif job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
             stream_res = _run_collection_subprocess_with_streaming_logs(
                 cmd=cmd,
                 run_cwd=run_cwd,
@@ -960,6 +1039,7 @@ def _execute_remote_worker(
                 "inline_report_validation_errors": (
                     report_validation_errors if job_kind == "phase23_live_qualification" else None
                 ),
+                "last_stage": last_stage if job_kind == "phase23_live_qualification" else None,
                 "attestation": attestation,
             }
         )

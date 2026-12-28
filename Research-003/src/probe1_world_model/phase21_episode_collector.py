@@ -20,6 +20,10 @@ import hashlib
 import inspect
 import json
 import os
+import sys
+import threading
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
 
@@ -51,6 +55,22 @@ from probe1_world_model.phase20_sim_runner import (
 EXPECTED_FRANKA_ARM_JOINT_COUNT = 7
 PINNED_PHYSICS_ONLY_EXPERIENCE = "isaaclab.python.headless.kit"
 DEFAULT_ISAACLAB_REPO = "/opt/IsaacLab"
+DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 15.0
+
+
+def emit_stage_marker(stage: str, *, t0: Optional[float] = None) -> Dict[str, Any]:
+    """Emit a timestamped, immediately flushed stage marker to stderr (no secrets)."""
+    now_utc = datetime.now(timezone.utc).isoformat()
+    elapsed_s = round(time.monotonic() - t0, 3) if t0 is not None else None
+    pid = os.getpid()
+    record = {
+        "ts_utc": now_utc,
+        "pid": pid,
+        "stage": stage,
+        "elapsed_s": elapsed_s,
+    }
+    print(f"[HOROS_STAGE] {json.dumps(record, separators=(',', ':'))}", file=sys.stderr, flush=True)
+    return record
 
 
 def build_physics_only_launcher_config(
@@ -163,13 +183,17 @@ class IsaacLabFrankaBackend:
         physics_dt_s: float = 0.002,
         device: str = "cuda:0",
         enable_cameras: bool = False,
+        shutdown_timeout_seconds: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
         runtime_hooks: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.headless = headless
         self.physics_dt_s = float(physics_dt_s)
         self.device = device
         self.enable_cameras = enable_cameras
+        self.shutdown_timeout_seconds = max(0.01, float(shutdown_timeout_seconds))
         self._runtime_hooks = runtime_hooks
+        self._t0 = time.monotonic()
+        self._last_stage: Optional[str] = None
         self._sim_app: Any = None
         self._sim_ctx: Any = None
         self._scene: Any = None
@@ -183,6 +207,10 @@ class IsaacLabFrankaBackend:
         self._sim_step_count = 0
         self._last_q_target: np.ndarray = FRANKA_HOME_Q_RAD.copy()
 
+    def _mark(self, stage: str) -> None:
+        self._last_stage = stage
+        emit_stage_marker(stage, t0=self._t0)
+
     def _build_default_runtime_objects(self, spec: LivePegInHoleSceneSpec) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim
         launcher_cfg = build_physics_only_launcher_config(
             headless=self.headless,
@@ -191,10 +219,12 @@ class IsaacLabFrankaBackend:
         for k, v in launcher_cfg["env_overrides"].items():
             os.environ[str(k)] = str(v)
 
+        self._mark("launcher_start")
         from isaaclab.app import AppLauncher  # type: ignore
 
         app_launcher = AppLauncher(**launcher_cfg["kwargs"])
         sim_app = app_launcher.app
+        self._mark("launcher_ready")
 
         import isaaclab.sim as sim_utils  # type: ignore
         from isaaclab.scene import InteractiveScene  # type: ignore
@@ -203,12 +233,24 @@ class IsaacLabFrankaBackend:
             ensure_hole_fixture_parent_prim,
         )
 
+        self._mark("simulation_context_create_start")
         sim_cfg = sim_utils.SimulationCfg(dt=self.physics_dt_s, device=self.device)
         sim_ctx = sim_utils.SimulationContext(sim_cfg)
+        self._mark("simulation_context_create_done")
+
         scene_cfg = build_isaac_lab_interactive_scene_cfg(spec, num_envs=1)
+
+        self._mark("ensure_prim_start")
         ensure_hole_fixture_parent_prim(spec, env_index=0)
+        self._mark("ensure_prim_done")
+
+        self._mark("interactive_scene_start")
         scene = InteractiveScene(scene_cfg)
+        self._mark("interactive_scene_done")
+
+        self._mark("sim_ctx_reset_start")
         sim_ctx.reset()
+        self._mark("sim_ctx_reset_done")
         return {
             "sim_app": sim_app,
             "sim_ctx": sim_ctx,
@@ -239,6 +281,7 @@ class IsaacLabFrankaBackend:
             self._peg = objs.get("peg")
             self._contact_sensor = objs.get("contact_sensor")
 
+            self._mark("franka_articulation_start")
             raw_names = list(getattr(self._franka, "joint_names", ()) or ())
             if len(raw_names) < EXPECTED_FRANKA_ARM_JOINT_COUNT:
                 raise RuntimeError(
@@ -250,6 +293,7 @@ class IsaacLabFrankaBackend:
                 physics_dt_s=self.physics_dt_s,
                 decimation=EXPECTED_SUBSTEPS_PER_CONTROL,
             )
+            self._mark("franka_articulation_ready")
             self._controller = FrankaPegInHoleController(
                 peg_radius_m=spec.peg.radius_m,
                 hole_radius_m=spec.hole.hole_radius_m,
@@ -433,6 +477,8 @@ class IsaacLabFrankaBackend:
             hold_target = list(initial_q)
             for interval_idx in range(control_intervals):
                 for _ in range(substeps_per_interval):
+                    next_step = self._sim_step_count + 1
+                    self._mark(f"physics_step_{next_step}_start")
                     if hasattr(self._franka, "set_joint_position_target"):
                         self._franka.set_joint_position_target(hold_target)
                     if self._scene is not None and hasattr(self._scene, "write_data_to_sim"):
@@ -440,7 +486,8 @@ class IsaacLabFrankaBackend:
                     _step_sim_context(self._sim_ctx, render=False)
                     if self._scene is not None and hasattr(self._scene, "update"):
                         self._scene.update(self.physics_dt_s)
-                    self._sim_step_count += 1
+                    self._sim_step_count = next_step
+                    self._mark(f"physics_step_{next_step}_done")
 
                 post_data = getattr(self._franka, "data", None)
                 q_post = _to_float_list(getattr(post_data, "joint_pos", None), 7)
@@ -483,28 +530,58 @@ class IsaacLabFrankaBackend:
         }
 
     def shutdown(self) -> Dict[str, Any]:
+        """Bounded shutdown modeled on run_phase03g_qualification.bounded_simulation_app_shutdown."""
+        t0 = time.monotonic()
         errors: List[str] = []
+        shutdown_timed_out = False
+        self._mark("shutdown_start")
+
         if self._sim_ctx is not None:
+            sim_ctx_ref = self._sim_ctx
+            self._sim_ctx = None
             try:
-                if hasattr(self._sim_ctx, "stop"):
-                    self._sim_ctx.stop()
+                if hasattr(sim_ctx_ref, "stop"):
+                    sim_ctx_ref.stop()
             except Exception as exc:
                 errors.append(f"sim_ctx.stop failed: {exc}")
-            finally:
-                self._sim_ctx = None
+
         self._scene = None
         self._franka = None
         self._peg = None
         self._contact_sensor = None
         self._controller = None
+
         if self._sim_app is not None:
-            try:
-                self._sim_app.close()
-            except Exception as exc:
-                errors.append(f"sim_app.close failed: {exc}")
-            finally:
-                self._sim_app = None
-        return {"shutdown_ok": len(errors) == 0, "errors": errors}
+            sim_app_ref = self._sim_app
+            self._sim_app = None
+            close_errors: List[str] = []
+
+            def _do_close() -> None:
+                try:
+                    sim_app_ref.close()
+                except (Exception, SystemExit) as exc:
+                    close_errors.append(f"sim_app.close failed: {type(exc).__name__}: {exc}")
+
+            closer = threading.Thread(target=_do_close, name="isaac-sim-close", daemon=True)
+            closer.start()
+            closer.join(timeout=self.shutdown_timeout_seconds)
+            if closer.is_alive():
+                shutdown_timed_out = True
+                errors.append(
+                    f"sim_app.close timed out after {self.shutdown_timeout_seconds:.1f}s."
+                )
+            elif close_errors:
+                errors.extend(close_errors)
+
+        duration_s = round(time.monotonic() - t0, 3)
+        self._mark("shutdown_done")
+        return {
+            "shutdown_ok": (not shutdown_timed_out) and (len(errors) == 0),
+            "shutdown_timed_out": shutdown_timed_out,
+            "shutdown_duration_seconds": duration_s,
+            "last_stage": self._last_stage,
+            "errors": errors,
+        }
 
 
 def collect_first_episode(

@@ -32,6 +32,8 @@ import numpy as np
 
 from probe1_3d.franka_peginhole_controller import (
     FRANKA_HOME_Q_RAD,
+    FRANKA_JOINT_LOWER_RAD,
+    FRANKA_JOINT_UPPER_RAD,
     FrankaPegInHoleController,
 )
 from probe1_3d.isaac_live_scene import (
@@ -259,6 +261,10 @@ class IsaacLabFrankaBackend:
         self._peg: Any = None
         self._contact_sensor: Any = None
         self._controller: Optional[FrankaPegInHoleController] = None
+        self._controller_invocation_count = 0
+        self._episode_num_steps = EXPECTED_CONTROL_STEPS
+        self._episode_hole_offset_xy: tuple[float, float] = (0.0, 0.0)
+        self._episode_action_scale = 0.015
         self._scene_spec: Optional[LivePegInHoleSceneSpec] = None
         self._actuator_snapshot: Optional[Dict[str, Any]] = None
         self._joint_names: List[str] = []
@@ -384,6 +390,14 @@ class IsaacLabFrankaBackend:
         if self._sim_ctx is not None and hasattr(self._sim_ctx, "reset"):
             self._sim_ctx.reset()
         self._controller.reset(seed=int(episode_spec.get("seed", 0)))
+        self._controller_invocation_count = 0
+        self._episode_num_steps = int(episode_spec.get("horizon_steps", EXPECTED_CONTROL_STEPS))
+        raw_offset = episode_spec.get("hole_offset_xy_m")
+        if isinstance(raw_offset, (list, tuple)) and len(raw_offset) == 2:
+            self._episode_hole_offset_xy = (float(raw_offset[0]), float(raw_offset[1]))
+        else:
+            self._episode_hole_offset_xy = (0.0, 0.0)
+        self._episode_action_scale = float(episode_spec.get("action_scale_m_rad", 0.015))
         self._sim_step_count = 0
         self._last_q_target = FRANKA_HOME_Q_RAD.copy()
         data = getattr(self._franka, "data", None)
@@ -401,47 +415,91 @@ class IsaacLabFrankaBackend:
         if substeps <= 0:
             raise ValueError(f"substeps must be > 0, got {substeps}.")
 
+        self._mark("controller_observation_start")
         data = getattr(self._franka, "data", None)
-        q_cur = _to_float_list(getattr(data, "joint_pos", None), 7)
+        raw_joint_pos = getattr(data, "joint_pos", None)
+        q_cur = _to_float_list(raw_joint_pos, 7)
         dq_cur = _to_float_list(getattr(data, "joint_vel", None), 7)
         if q_cur is None or dq_cur is None:
             raise RuntimeError("Franka joint_pos / joint_vel unavailable from articulation.")
 
-        hole_offset = (0.0, 0.0)
-        hole_xy = (0.50 + hole_offset[0], 0.0 + hole_offset[1])
+        hole_xy = (0.50 + self._episode_hole_offset_xy[0], 0.0 + self._episode_hole_offset_xy[1])
         hole_mouth = (hole_xy[0], hole_xy[1], self._scene_spec.hole.hole_depth_m if self._scene_spec else 0.035)
 
         # Filtered wall contact force (never falls back to unfiltered net_forces_w).
-        wall_res = extract_filtered_peg_wall_contact_force(self._contact_sensor) if self._contact_sensor is not None else {"passed": False, "net_wall_force_n": None}
+        wall_res = (
+            extract_filtered_peg_wall_contact_force(self._contact_sensor)
+            if self._contact_sensor is not None
+            else {"passed": False, "net_wall_force_n": None}
+        )
         c_force = (
             [float(x) for x in wall_res["net_wall_force_n"]]
             if wall_res.get("passed") and wall_res.get("net_wall_force_n") is not None
             else None
         )
 
-        # Compute next target using the accepted untouched Smoke-25 controller.
-        if hasattr(self._controller, "compute_step"):
-            ctrl_res = self._controller.compute_step(
-                q_current=np.asarray(q_cur, dtype=np.float32),
-                dq_current=np.asarray(dq_cur, dtype=np.float32),
-                hole_center_xy=hole_xy,
-                contact_force_n=np.asarray(c_force, dtype=np.float32) if c_force is not None else None,
-            )
-            q_tgt = [float(x) for x in np.asarray(ctrl_res.q_target, dtype=np.float64).reshape(7)]
-            self._last_q_target = np.asarray(q_tgt, dtype=np.float32)
-        else:
-            q_tgt = [float(x) for x in self._last_q_target]
+        # Compute pre-step peg-tip kinematics from peg rigid body (None if unavailable — never fabricated).
+        pre_peg_tip_pos: Optional[np.ndarray] = None
+        pre_peg_tip_vel: Optional[np.ndarray] = None
+        if self._peg is not None and getattr(self._peg, "data", None) is not None:
+            pdata0 = self._peg.data
+            p0_pos = _to_float_list(getattr(pdata0, "root_pos_w", None), 3)
+            p0_quat = _to_float_list(getattr(pdata0, "root_quat_w", None), 4)
+            p0_lin = _to_float_list(getattr(pdata0, "root_lin_vel_w", None), 3)
+            p0_ang = _to_float_list(getattr(pdata0, "root_ang_vel_w", None), 3)
+            if p0_pos is not None and p0_quat is not None:
+                pre_peg_tip_pos = compute_peg_tip_pos_w(np.asarray(p0_pos), np.asarray(p0_quat))
+                if p0_lin is not None and p0_ang is not None:
+                    pre_peg_tip_vel = compute_peg_tip_velocity_w(
+                        np.asarray(p0_lin), np.asarray(p0_ang), np.asarray(p0_quat)
+                    )
+        self._mark("controller_observation_done")
 
-        # Apply target and advance physics substeps at 500 Hz.
+        # Invoke the canonical Smoke-25 controller (NO compute_step check, NO _last_q_target fallback!).
+        self._mark("controller_compute_action_start")
+        q_target_arr, task_stage, operational_mode = self._controller.compute_action(
+            step_idx=int(step_idx),
+            num_steps=int(self._episode_num_steps),
+            q_curr=np.asarray(q_cur, dtype=np.float32),
+            hole_center_xyz=hole_mouth,
+            contact_force_n=np.asarray(c_force, dtype=np.float32) if c_force is not None else None,
+            action_scale=float(self._episode_action_scale),
+            dt_s=float(substeps) * self.physics_dt_s,
+            peg_tip_pos_m=pre_peg_tip_pos,
+            peg_tip_velocity_m_s=pre_peg_tip_vel,
+            contact_sensor_valid=(c_force is not None),
+        )
+        self._controller_invocation_count += 1
+        self._mark("controller_compute_action_done")
+
+        # Strictly validate controller output (reject non-7, NaN/Inf, or out-of-limit targets).
+        q_tgt_np = np.asarray(q_target_arr, dtype=np.float64).reshape(-1)
+        if q_tgt_np.size != EXPECTED_FRANKA_ARM_JOINT_COUNT or not bool(np.all(np.isfinite(q_tgt_np))):
+            raise ValueError(
+                f"Controller returned invalid action target (expected 7 finite values): {q_tgt_np!r}"
+            )
+        if not bool(
+            np.all(q_tgt_np >= FRANKA_JOINT_LOWER_RAD - 1e-4)
+            and np.all(q_tgt_np <= FRANKA_JOINT_UPPER_RAD + 1e-4)
+        ):
+            raise ValueError(f"Controller returned out-of-limit joint target: {q_tgt_np.tolist()!r}")
+        q_tgt = [float(x) for x in q_tgt_np]
+        self._last_q_target = q_tgt_np.astype(np.float32)
+        arm_joint_ids = resolve_franka_arm_joint_ids(self._joint_names)
+        action_tensor = build_arm_hold_target_tensor(q_tgt, raw_joint_pos)
+        self._mark("controller_action_validation_done")
+
+        # Apply arm-only tensor target and advance physics substeps at 500 Hz.
         for _ in range(substeps):
             if hasattr(self._franka, "set_joint_position_target"):
-                self._franka.set_joint_position_target(q_tgt)
+                _apply_arm_joint_position_target(self._franka, action_tensor, arm_joint_ids)
             if self._scene is not None and hasattr(self._scene, "write_data_to_sim"):
                 self._scene.write_data_to_sim()
             _step_sim_context(self._sim_ctx, render=bool(self.enable_cameras))
             if self._scene is not None and hasattr(self._scene, "update"):
                 self._scene.update(self.physics_dt_s)
             self._sim_step_count += 1
+        self._mark("controller_action_apply_done")
 
         # Read post-step raw articulation measurements.
         post_data = getattr(self._franka, "data", None)
@@ -479,6 +537,10 @@ class IsaacLabFrankaBackend:
             "timestamp_ns": int(round(self._sim_step_count * self.physics_dt_s * 1e9)),
             "simulation_step": int(self._sim_step_count),
             "control_step_idx": int(step_idx),
+            "controller_invocation_count": int(self._controller_invocation_count),
+            "task_stage": str(task_stage),
+            "operational_mode": int(operational_mode),
+            "arm_joint_ids": arm_joint_ids,
             "q_rad": q_post,
             "dq_rad_s": dq_post,
             "q_target_rad": q_tgt,

@@ -86,13 +86,21 @@ def _make_runtime_factory(*, joint_count: int = 7, expose_torques: bool = True) 
         scene = _FakeScene()
         franka = _FakeFranka(joint_count=joint_count, expose_torques=expose_torques)
         cs = _FakeContactSensor()
-        state.update({"app": app, "ctx": ctx, "scene": scene, "franka": franka, "cs": cs})
+        peg = SimpleNamespace(
+            data=SimpleNamespace(
+                root_pos_w=np.array([0.50, 0.0, 0.120], dtype=np.float32),
+                root_quat_w=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+                root_lin_vel_w=np.zeros(3, dtype=np.float32),
+                root_ang_vel_w=np.zeros(3, dtype=np.float32),
+            )
+        )
+        state.update({"app": app, "ctx": ctx, "scene": scene, "franka": franka, "cs": cs, "peg": peg})
         return {
             "sim_app": app,
             "sim_ctx": ctx,
             "scene": scene,
             "franka": franka,
-            "peg": None,
+            "peg": peg,
             "contact_sensor": cs,
         }
 

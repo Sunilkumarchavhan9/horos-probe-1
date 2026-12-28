@@ -299,6 +299,66 @@ def _create_modal_app_and_worker(
     return local_app, registered_worker
 
 
+def extract_inline_qualification_report(stdout_text: str) -> Optional[Dict[str, Any]]:
+    """Extract the structured Phase 2.3 JSON report even when Kit startup logs precede stdout."""
+    if not isinstance(stdout_text, str) or not stdout_text.strip():
+        return None
+    stripped = stdout_text.strip()
+    try:
+        parsed = json.loads(stripped)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        pass
+    decoder = json.JSONDecoder()
+    idx = len(stripped) - 1
+    while idx >= 0:
+        pos = stripped.rfind("{", 0, idx + 1)
+        if pos < 0:
+            break
+        try:
+            candidate, end_offset = decoder.raw_decode(stripped[pos:])
+            if (
+                isinstance(candidate, dict)
+                and "status" in candidate
+                and not stripped[pos + end_offset :].strip()
+            ):
+                return candidate
+        except Exception:
+            pass
+        idx = pos - 1
+    return None
+
+
+def validate_phase23_inline_report(
+    report: Any,
+    *,
+    expected_substeps: int = 25,
+) -> Tuple[bool, list[str]]:
+    """Fail-closed validator for Phase 2.3 neutral physics qualification inline reports."""
+    errors: list[str] = []
+    if not isinstance(report, dict) or not report:
+        return False, ["Inline qualification report is missing, empty, or not a JSON object."]
+    if report.get("status") != "QUALIFIED":
+        errors.append(f"Report status must be 'QUALIFIED', got {report.get('status')!r}.")
+    substeps = report.get("physics_substeps_executed")
+    if isinstance(substeps, bool) or substeps != expected_substeps:
+        errors.append(f"Expected {expected_substeps} physics_substeps_executed, got {substeps!r}.")
+    if report.get("task_controller_invoked") is not False:
+        errors.append(f"task_controller_invoked must be strictly False, got {report.get('task_controller_invoked')!r}.")
+    verdicts = report.get("verdicts")
+    if not isinstance(verdicts, dict):
+        errors.append("verdicts dict is missing.")
+    else:
+        if verdicts.get("ISAAC_SIM_RUNTIME_READY") is not True:
+            errors.append("verdicts.ISAAC_SIM_RUNTIME_READY is not True.")
+        if verdicts.get("CLEAN_SHUTDOWN_VERIFIED") is not True:
+            errors.append("verdicts.CLEAN_SHUTDOWN_VERIFIED is not True.")
+    shutdown_info = report.get("shutdown_info")
+    if not isinstance(shutdown_info, dict) or shutdown_info.get("shutdown_ok") is not True:
+        errors.append("shutdown_info.shutdown_ok is not True.")
+    return len(errors) == 0, errors
+
+
 def build_modal_worker_command(
     *,
     job_id: str,
@@ -486,6 +546,72 @@ def _terminate_process_tree(proc: Any, *, grace_seconds: float = 5.0) -> None:
             proc.wait(timeout=5.0)
         except Exception:
             pass
+
+
+def _extract_last_stage_marker(stderr_text: str) -> Optional[str]:
+    """Extract the last [HOROS_STAGE] stage name from stderr diagnostics."""
+    last: Optional[str] = None
+    for line in (stderr_text or "").splitlines():
+        if "[HOROS_STAGE]" in line:
+            idx = line.find("{")
+            if idx >= 0:
+                try:
+                    rec = json.loads(line[idx:])
+                    if isinstance(rec, dict) and rec.get("stage"):
+                        last = str(rec["stage"])
+                except Exception:
+                    continue
+    return last
+
+
+def _run_phase23_subprocess_streaming(
+    *,
+    cmd: list[str],
+    run_cwd: Optional[str],
+    sub_env: Dict[str, str],
+    subprocess_timeout: float,
+) -> Dict[str, Any]:
+    """Run Phase 2.3 qualification using temp file-backed stdout/stderr so timeout preserves partial logs."""
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out_fh, tempfile.TemporaryFile(
+        mode="w+", encoding="utf-8"
+    ) as err_fh:
+        popen_kwargs: Dict[str, Any] = {}
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(
+            cmd,
+            cwd=run_cwd,
+            env=sub_env,
+            stdout=out_fh,
+            stderr=err_fh,
+            text=True,
+            **popen_kwargs,
+        )
+        timed_out = False
+        try:
+            returncode = proc.wait(timeout=subprocess_timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            returncode = 124
+            _terminate_process_tree(proc, grace_seconds=5.0)
+            err_fh.write(f"\n[HOROS][SUPERVISOR] Subprocess timed out after {subprocess_timeout}s.\n")
+        out_fh.flush()
+        err_fh.flush()
+        out_fh.seek(0)
+        err_fh.seek(0)
+        stdout_text = out_fh.read()
+        stderr_text = err_fh.read()
+
+    return {
+        "returncode": returncode,
+        "timed_out": timed_out,
+        "stdout": stdout_text[-20000:],
+        "stderr": stderr_text[-20000:],
+        "last_stage": _extract_last_stage_marker(stderr_text),
+    }
 
 
 def _run_collection_subprocess_with_streaming_logs(
@@ -711,13 +837,26 @@ def _execute_remote_worker(
         default_sub_timeout = max(60, max_duration_seconds - reserved_startup_teardown)
         if collection_subprocess_timeout_seconds is not None:
             subprocess_timeout = int(collection_subprocess_timeout_seconds)
-        elif job_kind == "phase043_smoke_collection":
+        elif job_kind in ("phase043_smoke_collection", "phase23_live_qualification"):
             subprocess_timeout = min(180, default_sub_timeout)
         else:
             subprocess_timeout = default_sub_timeout
         timed_out = False
+        last_stage: Optional[str] = None
         supervisor_report: Optional[Dict[str, Any]] = None
-        if job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
+        if job_kind == "phase23_live_qualification":
+            stream_res = _run_phase23_subprocess_streaming(
+                cmd=cmd,
+                run_cwd=run_cwd,
+                sub_env=sub_env,
+                subprocess_timeout=subprocess_timeout,
+            )
+            returncode = stream_res["returncode"]
+            timed_out = stream_res["timed_out"]
+            stdout_text = stream_res["stdout"]
+            stderr_text = stream_res["stderr"]
+            last_stage = stream_res["last_stage"]
+        elif job_kind in ("phase043_smoke_collection", "phase043_pilot_collection"):
             stream_res = _run_collection_subprocess_with_streaming_logs(
                 cmd=cmd,
                 run_cwd=run_cwd,
@@ -836,11 +975,14 @@ def _execute_remote_worker(
             pass
 
         report_payload: Dict[str, Any] = {}
+        report_validation_errors: list[str] = []
         if job_kind == "phase23_live_qualification" and not approve_remote_artifact_write:
-            try:
-                report_payload = json.loads(stdout_text)
-            except Exception:
-                report_payload = {}
+            parsed_inline = extract_inline_qualification_report(stdout_text)
+            if parsed_inline is not None:
+                report_payload = parsed_inline
+            ok_inline, report_validation_errors = validate_phase23_inline_report(parsed_inline)
+            if not ok_inline:
+                returncode = 1 if returncode == 0 else returncode
         else:
             try:
                 report_payload = json.loads(
@@ -848,6 +990,10 @@ def _execute_remote_worker(
                 )
             except Exception:
                 pass
+            if job_kind == "phase23_live_qualification":
+                ok_inline, report_validation_errors = validate_phase23_inline_report(report_payload)
+                if not ok_inline:
+                    returncode = 1 if returncode == 0 else returncode
         if (
             job_kind == "phase03g_qualification"
             and persistence is not None
@@ -890,6 +1036,10 @@ def _execute_remote_worker(
                 "inline_qualification_report": (
                     report_payload if job_kind == "phase23_live_qualification" else None
                 ),
+                "inline_report_validation_errors": (
+                    report_validation_errors if job_kind == "phase23_live_qualification" else None
+                ),
+                "last_stage": last_stage if job_kind == "phase23_live_qualification" else None,
                 "attestation": attestation,
             }
         )
@@ -1111,6 +1261,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         spawn_kwargs=spawn_kwargs,
         max_duration_seconds=job_cfg.max_duration_seconds,
     )
+    if job_cfg.job_kind == "phase23_live_qualification":
+        ok_rep, rep_errs = validate_phase23_inline_report(result.get("inline_qualification_report"))
+        if not ok_rep:
+            result["returncode"] = 1 if result.get("returncode") in (0, None) else result.get("returncode")
+            result["inline_report_validation_errors"] = rep_errs
     print(json.dumps(redact_secrets(result), indent=2))
     return 0 if result.get("returncode") == 0 else 1
 

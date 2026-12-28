@@ -9,7 +9,7 @@ from typing import Any, List, Optional
 
 import numpy as np
 import pytest
-import torch
+torch = pytest.importorskip("torch")
 
 from probe1_3d.franka_peginhole_controller import (
     FRANKA_HOME_Q_RAD,

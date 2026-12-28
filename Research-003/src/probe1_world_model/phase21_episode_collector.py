@@ -198,11 +198,11 @@ class IsaacLabFrankaBackend:
 
         import isaaclab.sim as sim_utils  # type: ignore
         from isaaclab.scene import InteractiveScene  # type: ignore
-        from probe1_3d.isaac_live_scene import build_peg_in_hole_interactive_scene_cfg  # type: ignore
+        from probe1_3d.isaac_live_scene import build_isaac_lab_interactive_scene_cfg  # type: ignore
 
         sim_cfg = sim_utils.SimulationCfg(dt=self.physics_dt_s, device=self.device)
         sim_ctx = sim_utils.SimulationContext(sim_cfg)
-        scene_cfg = build_peg_in_hole_interactive_scene_cfg(spec, num_envs=1)
+        scene_cfg = build_isaac_lab_interactive_scene_cfg(spec, num_envs=1)
         scene = InteractiveScene(scene_cfg)
         sim_ctx.reset()
         return {

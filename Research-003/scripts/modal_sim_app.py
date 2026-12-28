@@ -299,6 +299,66 @@ def _create_modal_app_and_worker(
     return local_app, registered_worker
 
 
+def extract_inline_qualification_report(stdout_text: str) -> Optional[Dict[str, Any]]:
+    """Extract the structured Phase 2.3 JSON report even when Kit startup logs precede stdout."""
+    if not isinstance(stdout_text, str) or not stdout_text.strip():
+        return None
+    stripped = stdout_text.strip()
+    try:
+        parsed = json.loads(stripped)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        pass
+    decoder = json.JSONDecoder()
+    idx = len(stripped) - 1
+    while idx >= 0:
+        pos = stripped.rfind("{", 0, idx + 1)
+        if pos < 0:
+            break
+        try:
+            candidate, end_offset = decoder.raw_decode(stripped[pos:])
+            if (
+                isinstance(candidate, dict)
+                and "status" in candidate
+                and not stripped[pos + end_offset :].strip()
+            ):
+                return candidate
+        except Exception:
+            pass
+        idx = pos - 1
+    return None
+
+
+def validate_phase23_inline_report(
+    report: Any,
+    *,
+    expected_substeps: int = 25,
+) -> Tuple[bool, list[str]]:
+    """Fail-closed validator for Phase 2.3 neutral physics qualification inline reports."""
+    errors: list[str] = []
+    if not isinstance(report, dict) or not report:
+        return False, ["Inline qualification report is missing, empty, or not a JSON object."]
+    if report.get("status") != "QUALIFIED":
+        errors.append(f"Report status must be 'QUALIFIED', got {report.get('status')!r}.")
+    substeps = report.get("physics_substeps_executed")
+    if isinstance(substeps, bool) or substeps != expected_substeps:
+        errors.append(f"Expected {expected_substeps} physics_substeps_executed, got {substeps!r}.")
+    if report.get("task_controller_invoked") is not False:
+        errors.append(f"task_controller_invoked must be strictly False, got {report.get('task_controller_invoked')!r}.")
+    verdicts = report.get("verdicts")
+    if not isinstance(verdicts, dict):
+        errors.append("verdicts dict is missing.")
+    else:
+        if verdicts.get("ISAAC_SIM_RUNTIME_READY") is not True:
+            errors.append("verdicts.ISAAC_SIM_RUNTIME_READY is not True.")
+        if verdicts.get("CLEAN_SHUTDOWN_VERIFIED") is not True:
+            errors.append("verdicts.CLEAN_SHUTDOWN_VERIFIED is not True.")
+    shutdown_info = report.get("shutdown_info")
+    if not isinstance(shutdown_info, dict) or shutdown_info.get("shutdown_ok") is not True:
+        errors.append("shutdown_info.shutdown_ok is not True.")
+    return len(errors) == 0, errors
+
+
 def build_modal_worker_command(
     *,
     job_id: str,
@@ -836,11 +896,14 @@ def _execute_remote_worker(
             pass
 
         report_payload: Dict[str, Any] = {}
+        report_validation_errors: list[str] = []
         if job_kind == "phase23_live_qualification" and not approve_remote_artifact_write:
-            try:
-                report_payload = json.loads(stdout_text)
-            except Exception:
-                report_payload = {}
+            parsed_inline = extract_inline_qualification_report(stdout_text)
+            if parsed_inline is not None:
+                report_payload = parsed_inline
+            ok_inline, report_validation_errors = validate_phase23_inline_report(parsed_inline)
+            if not ok_inline:
+                returncode = 1 if returncode == 0 else returncode
         else:
             try:
                 report_payload = json.loads(
@@ -848,6 +911,10 @@ def _execute_remote_worker(
                 )
             except Exception:
                 pass
+            if job_kind == "phase23_live_qualification":
+                ok_inline, report_validation_errors = validate_phase23_inline_report(report_payload)
+                if not ok_inline:
+                    returncode = 1 if returncode == 0 else returncode
         if (
             job_kind == "phase03g_qualification"
             and persistence is not None
@@ -889,6 +956,9 @@ def _execute_remote_worker(
                 "artifact_persistence": persistence,
                 "inline_qualification_report": (
                     report_payload if job_kind == "phase23_live_qualification" else None
+                ),
+                "inline_report_validation_errors": (
+                    report_validation_errors if job_kind == "phase23_live_qualification" else None
                 ),
                 "attestation": attestation,
             }
@@ -1111,6 +1181,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         spawn_kwargs=spawn_kwargs,
         max_duration_seconds=job_cfg.max_duration_seconds,
     )
+    if job_cfg.job_kind == "phase23_live_qualification":
+        ok_rep, rep_errs = validate_phase23_inline_report(result.get("inline_qualification_report"))
+        if not ok_rep:
+            result["returncode"] = 1 if result.get("returncode") in (0, None) else result.get("returncode")
+            result["inline_report_validation_errors"] = rep_errs
     print(json.dumps(redact_secrets(result), indent=2))
     return 0 if result.get("returncode") == 0 else 1
 

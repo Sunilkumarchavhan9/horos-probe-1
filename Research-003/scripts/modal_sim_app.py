@@ -437,6 +437,70 @@ def classify_phase23_result(
     return "BLOCKED", clean_errs
 
 
+def classify_phase23o_controller_smoke_result(
+    report: Any,
+    *,
+    allow_forced_exit: bool = False,
+    expected_substeps: int = 5,
+) -> Tuple[str, list[str]]:
+    """Fail-closed parent classification for Phase 2.3O single-action controller smoke reports."""
+    errors: list[str] = []
+    if not isinstance(report, dict) or not report:
+        return "BLOCKED", ["Inline controller smoke report is missing, empty, or not a JSON object."]
+    if report.get("kind") != "SINGLE_ACTION_CONTROLLER_SMOKE_TEST":
+        errors.append(f"Unexpected report kind: {report.get('kind')!r}.")
+    if report.get("controller_invocation_count") != 1:
+        errors.append(
+            f"Expected controller_invocation_count == 1, got {report.get('controller_invocation_count')!r}."
+        )
+    substeps = report.get("physics_substeps_executed")
+    if isinstance(substeps, bool) or substeps != expected_substeps:
+        errors.append(f"Expected {expected_substeps} physics_substeps_executed, got {substeps!r}.")
+    if report.get("live_episode_collected") is not False:
+        errors.append("live_episode_collected must be strictly False.")
+    if report.get("training_occurred") is not False:
+        errors.append("training_occurred must be strictly False.")
+    if report.get("persistent_volume_written") is not False:
+        errors.append("persistent_volume_written must be strictly False.")
+    verdicts = report.get("verdicts")
+    if not isinstance(verdicts, dict):
+        errors.append("verdicts dict is missing.")
+    else:
+        for key in (
+            "ISAAC_SIM_RUNTIME_READY",
+            "FRANKA_SCENE_READY",
+            "FRANKA_BACKEND_READY",
+            "CONTROLLER_INITIALIZED",
+            "CONTROLLER_ACTION_COMPUTED",
+            "CONTROLLER_ACTION_VALIDATED",
+            "CONTROLLER_ACTION_APPLIED",
+            "PHYSICS_SUBSTEPS_COMPLETED",
+            "POST_ACTION_TELEMETRY_VERIFIED",
+        ):
+            if verdicts.get(key) is not True:
+                errors.append(f"verdicts.{key} is not True.")
+    status = report.get("status")
+    shutdown_info = report.get("shutdown_info") if isinstance(report.get("shutdown_info"), dict) else {}
+    if status == "QUALIFIED":
+        if not isinstance(verdicts, dict) or verdicts.get("CLEAN_SHUTDOWN_VERIFIED") is not True:
+            errors.append("verdicts.CLEAN_SHUTDOWN_VERIFIED is not True.")
+        if shutdown_info.get("shutdown_ok") is not True:
+            errors.append("shutdown_info.shutdown_ok is not True.")
+        return ("QUALIFIED", []) if not errors else ("BLOCKED", errors)
+    if allow_forced_exit and status == "CONTROLLER_SMOKE_QUALIFIED_WITH_FORCED_EXIT":
+        if report.get("forced_exit_requested") is not True:
+            errors.append("forced_exit_requested must be strictly True.")
+        if not isinstance(verdicts, dict) or verdicts.get("BOUNDED_SHUTDOWN_FORCED_EXIT") is not True:
+            errors.append("verdicts.BOUNDED_SHUTDOWN_FORCED_EXIT is not True.")
+        if not isinstance(verdicts, dict) or verdicts.get("CLEAN_SHUTDOWN_VERIFIED") is not False:
+            errors.append("verdicts.CLEAN_SHUTDOWN_VERIFIED must be strictly False for forced exit.")
+        if shutdown_info.get("shutdown_ok") is not False or shutdown_info.get("shutdown_timed_out") is not True:
+            errors.append("shutdown_info must indicate shutdown_ok=False and shutdown_timed_out=True for forced exit.")
+        return ("CONTROLLER_SMOKE_QUALIFIED_WITH_FORCED_EXIT", []) if not errors else ("BLOCKED", errors)
+    errors.append(f"Unexpected or disallowed controller smoke status: {status!r}.")
+    return "BLOCKED", errors
+
+
 def build_modal_worker_command(
     *,
     job_id: str,
@@ -579,6 +643,17 @@ def build_modal_worker_command(
             cmd.append("--allow-forced-exit")
         env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
         return cmd, "phase23_live_qualification_inline.json", env_overrides
+    if job_kind == "phase23_controller_smoke_test":
+        cmd = [
+            sys.executable,
+            "Research-003/src/probe1_world_model/phase23o_controller_smoke_test.py",
+            "--owner-approved",
+            "--eula-accepted",
+        ]
+        if allow_forced_exit:
+            cmd.append("--allow-forced-exit")
+        env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
+        return cmd, "phase23_controller_smoke_test_inline.json", env_overrides
     if job_kind == "smoke_test":
         cmd = [
             sys.executable,
@@ -866,13 +941,14 @@ def _execute_remote_worker(
             approver_identity=approver_identity,
             eula_record=eula_record,
         )
+        is_phase23_inline_job = job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test")
         if job_kind == "physics_pass" or (
             job_kind in ("phase043_smoke_collection", "phase043_pilot_collection")
             and approve_existing_image_use
             and not approve_remote_image_build
         ):
             gate.require_for_existing_image_execution()
-        elif job_kind == "phase23_live_qualification":
+        elif is_phase23_inline_job:
             gate.require_valid_eula_record()
             if approve_existing_image_use and not approve_remote_image_build:
                 gate.require_for_action("existing_image_use")
@@ -885,7 +961,14 @@ def _execute_remote_worker(
                 )
         else:
             gate.require_all_live_approvals()
-        if job_kind in ("phase03g_qualification", "physics_pass", "phase043_smoke_collection", "phase043_pilot_collection", "phase23_live_qualification"):
+        if job_kind in (
+            "phase03g_qualification",
+            "physics_pass",
+            "phase043_smoke_collection",
+            "phase043_pilot_collection",
+            "phase23_live_qualification",
+            "phase23_controller_smoke_test",
+        ):
             apply_nvidia_eula_env_after_validation(gate)
         else:
             os.environ["ACCEPT_EULA"] = "Y"
@@ -893,7 +976,7 @@ def _execute_remote_worker(
 
         effective_output_dir = (
             output_dir
-            if (job_kind != "phase23_live_qualification" or approve_remote_artifact_write)
+            if (not is_phase23_inline_job or approve_remote_artifact_write)
             else ""
         )
         cmd, report_filename, env_overrides = build_modal_worker_command(
@@ -920,14 +1003,14 @@ def _execute_remote_worker(
         default_sub_timeout = max(60, max_duration_seconds - reserved_startup_teardown)
         if collection_subprocess_timeout_seconds is not None:
             subprocess_timeout = int(collection_subprocess_timeout_seconds)
-        elif job_kind in ("phase043_smoke_collection", "phase23_live_qualification"):
+        elif job_kind in ("phase043_smoke_collection", "phase23_live_qualification", "phase23_controller_smoke_test"):
             subprocess_timeout = min(180, default_sub_timeout)
         else:
             subprocess_timeout = default_sub_timeout
         timed_out = False
         last_stage: Optional[str] = None
         supervisor_report: Optional[Dict[str, Any]] = None
-        if job_kind == "phase23_live_qualification":
+        if is_phase23_inline_job:
             stream_res = _run_phase23_subprocess_streaming(
                 cmd=cmd,
                 run_cwd=run_cwd,
@@ -1005,7 +1088,7 @@ def _execute_remote_worker(
                     "reason": "Collection manifest missing; diagnostic logs and supervisor report committed.",
                 }
                 returncode = 124 if timed_out else 1
-        elif job_kind == "phase23_live_qualification":
+        elif is_phase23_inline_job:
             if approve_remote_artifact_write:
                 sim_outputs_volume.commit()
                 kit_cache_volume.commit()
@@ -1060,14 +1143,20 @@ def _execute_remote_worker(
         report_payload: Dict[str, Any] = {}
         report_validation_errors: list[str] = []
         qualification_classification: Optional[str] = None
-        if job_kind == "phase23_live_qualification" and not approve_remote_artifact_write:
+        if is_phase23_inline_job and not approve_remote_artifact_write:
             parsed_inline = extract_inline_qualification_report(stdout_text)
             if parsed_inline is not None:
                 report_payload = parsed_inline
-            qualification_classification, report_validation_errors = classify_phase23_result(
-                parsed_inline,
-                allow_forced_exit=allow_forced_exit,
-            )
+            if job_kind == "phase23_controller_smoke_test":
+                qualification_classification, report_validation_errors = classify_phase23o_controller_smoke_result(
+                    parsed_inline,
+                    allow_forced_exit=allow_forced_exit,
+                )
+            else:
+                qualification_classification, report_validation_errors = classify_phase23_result(
+                    parsed_inline,
+                    allow_forced_exit=allow_forced_exit,
+                )
             if qualification_classification == "BLOCKED":
                 returncode = 1 if returncode == 0 else returncode
         else:
@@ -1077,11 +1166,17 @@ def _execute_remote_worker(
                 )
             except Exception:
                 pass
-            if job_kind == "phase23_live_qualification":
-                qualification_classification, report_validation_errors = classify_phase23_result(
-                    report_payload,
-                    allow_forced_exit=allow_forced_exit,
-                )
+            if is_phase23_inline_job:
+                if job_kind == "phase23_controller_smoke_test":
+                    qualification_classification, report_validation_errors = classify_phase23o_controller_smoke_result(
+                        report_payload,
+                        allow_forced_exit=allow_forced_exit,
+                    )
+                else:
+                    qualification_classification, report_validation_errors = classify_phase23_result(
+                        report_payload,
+                        allow_forced_exit=allow_forced_exit,
+                    )
                 if qualification_classification == "BLOCKED":
                     returncode = 1 if returncode == 0 else returncode
         if (
@@ -1124,15 +1219,15 @@ def _execute_remote_worker(
                 "supervisor_report": supervisor_report,
                 "artifact_persistence": persistence,
                 "inline_qualification_report": (
-                    report_payload if job_kind == "phase23_live_qualification" else None
+                    report_payload if is_phase23_inline_job else None
                 ),
                 "qualification_classification": (
-                    qualification_classification if job_kind == "phase23_live_qualification" else None
+                    qualification_classification if is_phase23_inline_job else None
                 ),
                 "inline_report_validation_errors": (
-                    report_validation_errors if job_kind == "phase23_live_qualification" else None
+                    report_validation_errors if is_phase23_inline_job else None
                 ),
-                "last_stage": last_stage if job_kind == "phase23_live_qualification" else None,
+                "last_stage": last_stage if is_phase23_inline_job else None,
                 "attestation": attestation,
             }
         )
@@ -1154,6 +1249,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "phase043_smoke_collection",
             "phase043_pilot_collection",
             "phase23_live_qualification",
+            "phase23_controller_smoke_test",
             "physics_pass",
             "rgbd_replay",
         ),
@@ -1280,7 +1376,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 )
             )
             return 1
-    elif job_cfg.job_kind == "phase23_live_qualification":
+    elif job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test"):
         gate.require_valid_eula_record()
         if gate.approve_existing_image_use and not gate.approve_remote_image_build:
             gate.require_for_action("existing_image_use")
@@ -1353,7 +1449,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         run_probe1_smoke_test_remote_fn
     ).parameters:
         spawn_kwargs["episode_steps"] = int(args.episode_steps)
-    if args.allow_forced_exit and job_cfg.job_kind == "phase23_live_qualification":
+    if args.allow_forced_exit and job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test"):
         spawn_kwargs["allow_forced_exit"] = True
     result = execute_modal_function_call(
         live_app=live_app,
@@ -1361,11 +1457,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         spawn_kwargs=spawn_kwargs,
         max_duration_seconds=job_cfg.max_duration_seconds,
     )
-    if job_cfg.job_kind == "phase23_live_qualification":
-        cls, rep_errs = classify_phase23_result(
-            result.get("inline_qualification_report"),
-            allow_forced_exit=bool(args.allow_forced_exit),
-        )
+    if job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test"):
+        if job_cfg.job_kind == "phase23_controller_smoke_test":
+            cls, rep_errs = classify_phase23o_controller_smoke_result(
+                result.get("inline_qualification_report"),
+                allow_forced_exit=bool(args.allow_forced_exit),
+            )
+        else:
+            cls, rep_errs = classify_phase23_result(
+                result.get("inline_qualification_report"),
+                allow_forced_exit=bool(args.allow_forced_exit),
+            )
         result["qualification_classification"] = cls
         result["inline_report_validation_errors"] = rep_errs
         if cls == "BLOCKED":

@@ -290,6 +290,7 @@ class ModalJobConfig:
             "phase043_smoke_collection",
             "phase043_pilot_collection",
             "phase23_live_qualification",
+            "phase23_controller_smoke_test",
             "physics_pass",
             "rgbd_replay",
         ):
@@ -518,7 +519,7 @@ def plan_or_validate_modal_job(
         and not job_cfg.approval.approve_remote_image_build
     ):
         job_cfg.approval.require_for_existing_image_execution()
-    elif job_cfg.job_kind == "phase23_live_qualification":
+    elif job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test"):
         # Phase 2.3A: return JSON evidence inline via Modal function result unless
         # approve_remote_artifact_write is explicitly granted. Do NOT weaken HumanApprovalGate.
         job_cfg.approval.require_valid_eula_record()

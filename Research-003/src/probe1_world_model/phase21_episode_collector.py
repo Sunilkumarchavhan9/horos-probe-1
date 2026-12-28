@@ -90,6 +90,8 @@ def build_arm_hold_target_tensor(hold_target: List[float], joint_pos_ref: Any) -
         raise ValueError(
             f"hold_target must contain exactly {EXPECTED_FRANKA_ARM_JOINT_COUNT} finite values, got shape {arr.shape}."
         )
+    if isinstance(joint_pos_ref, np.ndarray):
+        return arr.reshape(1, EXPECTED_FRANKA_ARM_JOINT_COUNT)
     if joint_pos_ref is not None and hasattr(joint_pos_ref, "device") and hasattr(joint_pos_ref, "dtype"):
         import torch  # type: ignore
 

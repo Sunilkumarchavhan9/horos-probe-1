@@ -17,7 +17,9 @@ live simulator data.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
 
@@ -47,6 +49,61 @@ from probe1_world_model.phase20_sim_runner import (
 )
 
 EXPECTED_FRANKA_ARM_JOINT_COUNT = 7
+PINNED_PHYSICS_ONLY_EXPERIENCE = "isaaclab.python.headless.kit"
+DEFAULT_ISAACLAB_REPO = "/opt/IsaacLab"
+
+
+def build_physics_only_launcher_config(
+    *,
+    isaaclab_repo: str = DEFAULT_ISAACLAB_REPO,
+    headless: bool = True,
+    enable_cameras: bool = False,
+) -> Dict[str, Any]:
+    """Build the pinned Isaac Lab AppLauncher config matching working phase03g/phase043 runs.
+
+    Uses ``isaaclab.python.headless.kit`` and ``enable_cameras=False`` for physics-only
+    execution to avoid loading the full RTX Hydra renderer (which segfaulted under
+    Modal's ``4.19.0-gvisor`` kernel in Phase 2.3C).
+    """
+    exp_path = PINNED_PHYSICS_ONLY_EXPERIENCE
+    candidate = Path(isaaclab_repo) / "apps" / PINNED_PHYSICS_ONLY_EXPERIENCE
+    if candidate.is_file():
+        exp_path = str(candidate)
+    kwargs: Dict[str, Any] = {
+        "headless": bool(headless),
+        "enable_cameras": bool(enable_cameras),
+    }
+    env_overrides: Dict[str, str] = {}
+    if not enable_cameras:
+        kwargs["experience"] = exp_path
+        env_overrides = {
+            "ENABLE_CAMERAS": "0",
+            "XR": "0",
+            "LIVESTREAM": "0",
+        }
+    return {
+        "launcher_class": "isaaclab.app.AppLauncher",
+        "experience": PINNED_PHYSICS_ONLY_EXPERIENCE if not enable_cameras else None,
+        "experience_path": exp_path if not enable_cameras else None,
+        "render_on_step": bool(enable_cameras),
+        "kwargs": kwargs,
+        "env_overrides": env_overrides,
+    }
+
+
+def _step_sim_context(sim_ctx: Any, *, render: bool) -> None:
+    """Advance physics with explicit ``render`` kwarg when supported (never silently render in physics-only mode)."""
+    step_fn = sim_ctx.step
+    try:
+        sig = inspect.signature(step_fn)
+        if "render" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            step_fn(render=render)
+            return
+    except (TypeError, ValueError):
+        pass
+    step_fn()
 
 
 def _to_float_list(value: Any, length: int) -> Optional[List[float]]:
@@ -127,9 +184,18 @@ class IsaacLabFrankaBackend:
         self._last_q_target: np.ndarray = FRANKA_HOME_Q_RAD.copy()
 
     def _build_default_runtime_objects(self, spec: LivePegInHoleSceneSpec) -> Dict[str, Any]:  # pragma: no cover - requires live Isaac Sim
-        from isaacsim import SimulationApp  # type: ignore
+        launcher_cfg = build_physics_only_launcher_config(
+            headless=self.headless,
+            enable_cameras=self.enable_cameras,
+        )
+        for k, v in launcher_cfg["env_overrides"].items():
+            os.environ[str(k)] = str(v)
 
-        sim_app = SimulationApp({"headless": self.headless})
+        from isaaclab.app import AppLauncher  # type: ignore
+
+        app_launcher = AppLauncher(**launcher_cfg["kwargs"])
+        sim_app = app_launcher.app
+
         import isaaclab.sim as sim_utils  # type: ignore
         from isaaclab.scene import InteractiveScene  # type: ignore
         from probe1_3d.isaac_live_scene import build_peg_in_hole_interactive_scene_cfg  # type: ignore
@@ -146,6 +212,7 @@ class IsaacLabFrankaBackend:
             "franka": scene["robot"],
             "peg": scene["peg"],
             "contact_sensor": scene["peg_contact_sensor"],
+            "launcher_config": launcher_cfg,
         }
 
     def start(self) -> Dict[str, Any]:
@@ -184,9 +251,15 @@ class IsaacLabFrankaBackend:
                 hole_radius_m=spec.hole.hole_radius_m,
             )
             self._sim_step_count = 0
+            default_launcher_cfg = build_physics_only_launcher_config(
+                headless=self.headless,
+                enable_cameras=self.enable_cameras,
+            )
             return {
                 "backend": "isaacsim_5_1_0_isaaclab_2_3_2",
                 "headless": self.headless,
+                "enable_cameras": self.enable_cameras,
+                "launcher_config": objs.get("launcher_config", default_launcher_cfg),
                 "device": self.device,
                 "physics_dt_s": self.physics_dt_s,
                 "controller_commit": "e6fe623991d75dbd87630bd0a3560fccd5a14315",
@@ -259,7 +332,7 @@ class IsaacLabFrankaBackend:
                 self._franka.set_joint_position_target(q_tgt)
             if self._scene is not None and hasattr(self._scene, "write_data_to_sim"):
                 self._scene.write_data_to_sim()
-            self._sim_ctx.step()
+            _step_sim_context(self._sim_ctx, render=bool(self.enable_cameras))
             if self._scene is not None and hasattr(self._scene, "update"):
                 self._scene.update(self.physics_dt_s)
             self._sim_step_count += 1
@@ -360,7 +433,7 @@ class IsaacLabFrankaBackend:
                         self._franka.set_joint_position_target(hold_target)
                     if self._scene is not None and hasattr(self._scene, "write_data_to_sim"):
                         self._scene.write_data_to_sim()
-                    self._sim_ctx.step()
+                    _step_sim_context(self._sim_ctx, render=False)
                     if self._scene is not None and hasattr(self._scene, "update"):
                         self._scene.update(self.physics_dt_s)
                     self._sim_step_count += 1

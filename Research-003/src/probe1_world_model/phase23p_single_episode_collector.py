@@ -1,0 +1,371 @@
+"""Phase 2.3P — Dedicated single-episode collector for ``p16_nominal_approach_00``.
+
+Collects exactly one canonical diagnostic episode (400 control steps, 2,000 physics
+substeps, 100 Hz control, 500 Hz physics, 20 Hz observations / 80 frames) using the
+pinned Smoke-25 controller (``compute_action()`` only; no ``_last_q_target`` fallback).
+
+This module enforces:
+- Independent execution gate (``EXECUTION_AUTHORIZED`` / ``owner_authorized``).
+- Independent remote persistence gate (``approve_remote_artifact_write``).
+- ``TRAINING_PERMITTED = 0`` always.
+- Real ``FRANKA_PANDA_CFG`` actuator limit margins without invented tolerances.
+- Fail-closed abort statuses (never marks an incomplete trajectory as complete).
+- Atomic flush/fsync/SHA-256/readback persistence via ``phase23m_single_episode_gate``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from probe1_3d.franka_peginhole_controller import (
+    FRANKA_JOINT_LOWER_RAD,
+    FRANKA_JOINT_UPPER_RAD,
+)
+from probe1_world_model.phase20_sim_runner import (
+    DEFAULT_PILOT_MANIFEST_PATH,
+    EXPECTED_CONTROL_STEPS,
+    EXPECTED_OBS_FRAMES,
+    EXPECTED_SUBSTEPS_PER_CONTROL,
+    TARGET_EPISODE_ID,
+    validate_first_episode_payload,
+)
+from probe1_world_model.phase21_episode_collector import (
+    IsaacLabFrankaBackend,
+    compute_canonical_payload_sha256,
+)
+from probe1_world_model.phase23m_single_episode_gate import (
+    CANONICAL_MANIFEST_SHA256,
+    SingleEpisodeGateConfig,
+    evaluate_single_episode_authorization,
+    write_and_verify_episode_atomically,
+)
+
+CONTROLLER_COMMIT = "e6fe623991d75dbd87630bd0a3560fccd5a14315"
+EXPECTED_PHYSICS_SUBSTEPS = EXPECTED_CONTROL_STEPS * EXPECTED_SUBSTEPS_PER_CONTROL  # 2000
+
+# Directly observed live FRANKA_PANDA_CFG limits from Phase 2.3I/2.3J/2.3L/2.3O (Modal L40S).
+FRANKA_ARM_EFFORT_LIMITS_NM: Tuple[float, ...] = (87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0)
+FRANKA_ARM_VELOCITY_LIMITS_RAD_S: Tuple[float, ...] = (2.175, 2.175, 2.175, 2.175, 2.61, 2.61, 2.61)
+
+EXACT_OBS_STEP_INDICES: List[int] = [
+    (k + 1) * EXPECTED_SUBSTEPS_PER_CONTROL - 1 for k in range(EXPECTED_OBS_FRAMES)
+]
+
+
+def compute_actuator_limit_telemetry(
+    *,
+    q_rad: List[float],
+    dq_rad_s: List[float],
+    applied_torque_nm: Optional[List[float]],
+    computed_torque_nm: Optional[List[float]],
+    effort_limits_nm: Tuple[float, ...] = FRANKA_ARM_EFFORT_LIMITS_NM,
+    velocity_limits_rad_s: Tuple[float, ...] = FRANKA_ARM_VELOCITY_LIMITS_RAD_S,
+) -> Dict[str, Any]:
+    """Compute exact hardware limit margins & saturation flags with zero invented thresholds."""
+    if len(q_rad) != 7 or len(dq_rad_s) != 7:
+        raise ValueError("q_rad and dq_rad_s must each have length 7.")
+
+    vel_margin = [
+        round(float(velocity_limits_rad_s[i] - abs(float(dq_rad_s[i]))), 6) for i in range(7)
+    ]
+    vel_proximity = [
+        round(float(abs(float(dq_rad_s[i])) / velocity_limits_rad_s[i]), 6) for i in range(7)
+    ]
+    vel_at_or_above = [bool(abs(float(dq_rad_s[i])) >= velocity_limits_rad_s[i]) for i in range(7)]
+
+    joint_pos_margin = [
+        round(
+            float(
+                min(
+                    float(q_rad[i]) - float(FRANKA_JOINT_LOWER_RAD[i]),
+                    float(FRANKA_JOINT_UPPER_RAD[i]) - float(q_rad[i]),
+                )
+            ),
+            6,
+        )
+        for i in range(7)
+    ]
+
+    if applied_torque_nm is not None and len(applied_torque_nm) == 7:
+        applied_margin: Optional[List[float]] = [
+            round(float(effort_limits_nm[i] - abs(float(applied_torque_nm[i]))), 6) for i in range(7)
+        ]
+        applied_at_limit: Optional[List[bool]] = [
+            bool(abs(float(applied_torque_nm[i])) >= effort_limits_nm[i]) for i in range(7)
+        ]
+        applied_exceeds_limit = bool(
+            any(abs(float(applied_torque_nm[i])) > effort_limits_nm[i] for i in range(7))
+        )
+        torque_saturated = bool(any(applied_at_limit))
+    else:
+        applied_margin = None
+        applied_at_limit = None
+        applied_exceeds_limit = False
+        torque_saturated = False
+
+    if computed_torque_nm is not None and len(computed_torque_nm) == 7:
+        computed_exceeds_limit: Optional[List[bool]] = [
+            bool(abs(float(computed_torque_nm[i])) > effort_limits_nm[i]) for i in range(7)
+        ]
+    else:
+        computed_exceeds_limit = None
+
+    return {
+        "effort_limits_nm": list(effort_limits_nm),
+        "velocity_limits_rad_s": list(velocity_limits_rad_s),
+        "torque_saturation": torque_saturated,
+        "applied_torque_at_limit": applied_at_limit,
+        "computed_torque_exceeds_limit": computed_exceeds_limit,
+        "applied_torque_margin_nm": applied_margin,
+        "applied_torque_exceeds_limit": applied_exceeds_limit,
+        "velocity_limit_margin_rad_s": vel_margin,
+        "velocity_limit_proximity_ratio": vel_proximity,
+        "velocity_at_or_above_limit": vel_at_or_above,
+        "joint_position_margin_rad": joint_pos_margin,
+    }
+
+
+def _enrich_and_validate_frame(frame: Dict[str, Any], step_idx: int) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Validate mandatory frame fields and attach real FRANKA_PANDA_CFG limit telemetry."""
+    if not isinstance(frame, dict):
+        return None, "ABORTED_INVALID_OBSERVATION"
+    q_rad = frame.get("q_rad")
+    dq_rad_s = frame.get("dq_rad_s")
+    q_tgt = frame.get("q_target_rad")
+    for name, vec in (("q_rad", q_rad), ("dq_rad_s", dq_rad_s), ("q_target_rad", q_tgt)):
+        if not isinstance(vec, list) or len(vec) != 7:
+            return None, "ABORTED_INVALID_OBSERVATION"
+        if not all(isinstance(v, (int, float)) and math.isfinite(float(v)) for v in vec):
+            return None, "ABORTED_INVALID_OBSERVATION"
+
+    # Check actual Franka joint position limits (zero invented margin).
+    q_arr = np.asarray(q_rad, dtype=np.float64)
+    if not bool(np.all(q_arr >= FRANKA_JOINT_LOWER_RAD) and np.all(q_arr <= FRANKA_JOINT_UPPER_RAD)):
+        return None, "ABORTED_JOINT_LIMIT_VIOLATION"
+
+    if frame.get("collision_violation") is True:
+        return None, "ABORTED_COLLISION"
+
+    applied_trq = frame.get("applied_torque_nm")
+    computed_trq = frame.get("computed_torque_nm")
+    limit_telem = compute_actuator_limit_telemetry(
+        q_rad=q_rad,
+        dq_rad_s=dq_rad_s,
+        applied_torque_nm=applied_trq,
+        computed_torque_nm=computed_trq,
+    )
+
+    enriched = dict(frame)
+    enriched["control_step_idx"] = int(step_idx)
+    enriched["actuator_limits_telemetry"] = limit_telem
+    enriched["torque_limit_violation"] = bool(limit_telem["applied_torque_exceeds_limit"])
+    enriched["torque_saturation"] = bool(limit_telem["torque_saturation"])
+    if enriched["torque_limit_violation"]:
+        return enriched, "ABORTED_TORQUE_LIMIT_VIOLATION"
+    return enriched, None
+
+
+def run_single_diagnostic_episode(
+    *,
+    episode_id: str = TARGET_EPISODE_ID,
+    manifest_path: Path = DEFAULT_PILOT_MANIFEST_PATH,
+    expected_manifest_sha256: str = CANONICAL_MANIFEST_SHA256,
+    owner_authorized: bool = False,
+    execution_authorized: int = 0,
+    approve_remote_artifact_write: bool = False,
+    training_permitted: int = 0,
+    output_path: Optional[Path] = None,
+    backend: Optional[Any] = None,
+    allow_forced_exit: bool = False,
+    exit_fn: Callable[[int], Any] = os._exit,
+) -> Dict[str, Any]:
+    """Execute exactly one canonical Franka diagnostic episode with fail-closed gates."""
+    if episode_id != TARGET_EPISODE_ID:
+        raise ValueError(
+            f"Phase 2.3P only permits the single canonical episode {TARGET_EPISODE_ID!r}, got {episode_id!r}."
+        )
+    if training_permitted != 0:
+        raise PermissionError("TRAINING_PERMITTED must remain 0 in Phase 2.3P.")
+
+    gate_cfg = SingleEpisodeGateConfig(
+        episode_id=episode_id,
+        manifest_path=manifest_path,
+        expected_manifest_sha256=expected_manifest_sha256,
+        expected_horizon_steps=EXPECTED_CONTROL_STEPS,
+        owner_authorized=owner_authorized,
+        approve_remote_artifact_write=approve_remote_artifact_write,
+        training_permitted=training_permitted,
+        execution_authorized=execution_authorized,
+    )
+    auth = evaluate_single_episode_authorization(gate_cfg)
+    if auth["status"] != "READY_FOR_SINGLE_EPISODE_EXECUTION":
+        return {
+            "status": auth["status"],
+            "episode_id": episode_id,
+            "manifest_integrity": auth["manifest_integrity"],
+            "completed_control_steps": 0,
+            "physics_substeps_executed": 0,
+            "observation_frame_count": 0,
+            "persisted": False,
+            "training_occurred": False,
+            "approve_remote_artifact_write": bool(approve_remote_artifact_write),
+            "termination_reason": "EXECUTION_NOT_AUTHORIZED",
+        }
+
+    ep_spec = auth["episode_spec"]
+    active_backend = backend if backend is not None else IsaacLabFrankaBackend(headless=True)
+    frames: List[Dict[str, Any]] = []
+    obs_indices: List[int] = []
+    termination_reason = "COMPLETE_APPROACH"
+    failure_error: Optional[str] = None
+    shutdown_info: Dict[str, Any] = {"shutdown_ok": False, "shutdown_timed_out": False}
+    startup_info: Dict[str, Any] = {}
+    total_substeps = 0
+
+    try:
+        startup_info = active_backend.start()
+        active_backend.reset_episode(ep_spec)
+        for step_idx in range(EXPECTED_CONTROL_STEPS):
+            raw_frame = active_backend.step_control(step_idx, EXPECTED_SUBSTEPS_PER_CONTROL)
+            enriched, abort_reason = _enrich_and_validate_frame(raw_frame, step_idx)
+            if enriched is not None:
+                frames.append(enriched)
+                total_substeps += EXPECTED_SUBSTEPS_PER_CONTROL
+                if step_idx in EXACT_OBS_STEP_INDICES:
+                    obs_indices.append(step_idx)
+            if abort_reason is not None:
+                termination_reason = abort_reason
+                failure_error = f"Control step {step_idx} aborted: {abort_reason}"
+                break
+    except ValueError as exc:
+        termination_reason = "ABORTED_CONTROLLER_REJECTION"
+        failure_error = f"{type(exc).__name__}: {exc}"
+    except Exception as exc:
+        termination_reason = "ABORTED_SIMULATOR_ERROR"
+        failure_error = f"{type(exc).__name__}: {exc}"
+    finally:
+        shutdown_info = active_backend.shutdown()
+
+    complete = (
+        termination_reason == "COMPLETE_APPROACH"
+        and len(frames) == EXPECTED_CONTROL_STEPS
+        and total_substeps == EXPECTED_PHYSICS_SUBSTEPS
+        and len(obs_indices) == EXPECTED_OBS_FRAMES
+    )
+    if not complete and termination_reason == "COMPLETE_APPROACH":
+        termination_reason = "INCOMPLETE_TRAJECTORY"
+
+    shutdown_ok = bool(shutdown_info.get("shutdown_ok"))
+    shutdown_timed_out = bool(shutdown_info.get("shutdown_timed_out"))
+    should_force_exit = bool(allow_forced_exit and complete and shutdown_timed_out and not shutdown_ok)
+
+    payload: Dict[str, Any] = {
+        "schema_version": "probe1_p23p_single_episode_v1.0",
+        "episode_id": episode_id,
+        "controller_commit": CONTROLLER_COMMIT,
+        "manifest_plan_sha256": expected_manifest_sha256,
+        "episode_spec": ep_spec,
+        "control_hz": int(ep_spec["control_hz"]),
+        "obs_hz": int(ep_spec["obs_hz"]),
+        "physics_dt_s": float(ep_spec["physics_dt_s"]),
+        "decimation": int(ep_spec["decimation"]),
+        "completed_control_steps": len(frames),
+        "physics_substeps_executed": total_substeps,
+        "observation_frame_count": len(obs_indices),
+        "observation_step_indices": obs_indices,
+        "termination_reason": termination_reason,
+        "failure_error": failure_error,
+        "shutdown_info": shutdown_info,
+        "shutdown_mode": (
+            "GRACEFUL"
+            if shutdown_ok
+            else ("FORCED_EXIT" if should_force_exit else "SHUTDOWN_INCOMPLETE")
+        ),
+        "training_occurred": False,
+        "startup_info": startup_info,
+        "telemetry_frames": frames,
+    }
+    payload["payload_sha256"] = compute_canonical_payload_sha256(payload)
+    validation = validate_first_episode_payload(payload) if complete else {
+        "qualified": False,
+        "verdict": "INCOMPLETE_TRAJECTORY",
+        "errors": [failure_error or f"Incomplete trajectory: {termination_reason}"],
+    }
+
+    persistence_info: Optional[Dict[str, Any]] = None
+    persisted = False
+    if complete and validation["qualified"] and approve_remote_artifact_write and output_path is not None:
+        persistence_info = write_and_verify_episode_atomically(payload, output_path)
+        persisted = bool(persistence_info.get("episode_independently_readable"))
+
+    if complete and validation["qualified"] and shutdown_ok:
+        status = "EPISODE_COLLECTED_GRACEFUL"
+    elif complete and validation["qualified"] and should_force_exit:
+        status = "EPISODE_COLLECTED_WITH_FORCED_EXIT"
+    elif complete and validation["qualified"]:
+        status = "EPISODE_COLLECTED_SHUTDOWN_UNVERIFIED"
+    else:
+        status = termination_reason
+
+    result: Dict[str, Any] = {
+        "status": status,
+        "episode_id": episode_id,
+        "controller_commit": CONTROLLER_COMMIT,
+        "manifest_plan_sha256": expected_manifest_sha256,
+        "completed_control_steps": len(frames),
+        "physics_substeps_executed": total_substeps,
+        "observation_frame_count": len(obs_indices),
+        "termination_reason": termination_reason,
+        "failure_error": failure_error,
+        "validation": validation,
+        "payload_sha256": payload["payload_sha256"],
+        "persisted": persisted,
+        "persistence_info": persistence_info,
+        "approve_remote_artifact_write": bool(approve_remote_artifact_write),
+        "shutdown_info": shutdown_info,
+        "shutdown_mode": payload["shutdown_mode"],
+        "forced_exit_requested": should_force_exit,
+        "training_occurred": False,
+    }
+
+    if should_force_exit:
+        print(json.dumps(result, indent=2), flush=True)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        exit_fn(0)
+    return result
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="HOROS PROBE-1 Phase 2.3P single diagnostic episode collector.")
+    parser.add_argument("--episode-id", default=TARGET_EPISODE_ID)
+    parser.add_argument("--owner-authorized", action="store_true")
+    parser.add_argument("--execution-authorized", type=int, default=0)
+    parser.add_argument("--approve-remote-artifact-write", action="store_true")
+    parser.add_argument("--output-path", type=Path, default=None)
+    parser.add_argument("--allow-forced-exit", action="store_true")
+    args = parser.parse_args(argv)
+
+    res = run_single_diagnostic_episode(
+        episode_id=args.episode_id,
+        owner_authorized=args.owner_authorized,
+        execution_authorized=args.execution_authorized,
+        approve_remote_artifact_write=args.approve_remote_artifact_write,
+        output_path=args.output_path,
+        allow_forced_exit=args.allow_forced_exit,
+    )
+    print(json.dumps(res, indent=2), flush=True)
+    return 0 if str(res["status"]).startswith("EPISODE_COLLECTED_") else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

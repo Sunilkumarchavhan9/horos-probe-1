@@ -1,0 +1,63 @@
+{
+  "schema_version": "probe1_phase23ac_ab_manifest_v1.0",
+  "frozen_canonical_manifest_modified": false,
+  "baseline_episode_id": "p16_nominal_approach_01",
+  "arm_b_episode": {
+    "episode_id": "p16_nominal_approach_v2_00",
+    "config_id": "cfg_nominal_approach_v2_00_m350_mu45",
+    "scenario_family": "nominal_approach",
+    "seed": 3402027,
+    "horizon_steps": 400,
+    "control_hz": 100,
+    "obs_hz": 20,
+    "physics_dt_s": 0.002,
+    "decimation": 5,
+    "peg_mass_kg": 0.35,
+    "static_friction": 0.45,
+    "dynamic_friction": 0.38,
+    "hole_offset_xy_m": [-0.0074, -0.01173],
+    "controller_version": "probe1_controller_v2",
+    "controller_commit": "e5df420c8c48c3b08672c5786aea852ed55f4a70",
+    "controller_source_path": "Research-003/src/probe1_3d/franka_peginhole_controller_v2.py",
+    "controller_implementation_sha256": "03b22e32fbdbe0ee2a1f1344664bfadb51d33267c685dba58184835f97ef11ec",
+    "output_path": "/vol/sim_outputs/datasets/p16_nominal_approach_v2_00/p16_nominal_approach_v2_00.json"
+  },
+  "baseline_provenance": {
+    "episode_id": "p16_nominal_approach_01",
+    "controller_version": "probe1_controller_v1",
+    "controller_commit": "e6fe623991d75dbd87630bd0a3560fccd5a14315",
+    "controller_source_path": "Research-003/src/probe1_3d/franka_peginhole_controller.py",
+    "controller_implementation_sha256": "cb2fb67f3764cb7df5b3fbdcb6fb39980ed6a7bd5ccc3af797b2537a58189308",
+    "raw_file_sha256": "8ac24f9f90a71f1be1940003cc40950fc52aa17d258204fe635f07755fd6d424",
+    "payload_sha256": "67f6d9ea7d9ef9a706df7323a8979390b1a0a748ff363d1321a0391e0da4326d"
+  },
+  "controlled_parameters": [
+    "simulator_version",
+    "initial_state_contract_v1.0",
+    "peg_mass_kg",
+    "static_friction",
+    "dynamic_friction",
+    "hole_offset_xy_m",
+    "seed",
+    "horizon_steps",
+    "control_hz",
+    "obs_hz",
+    "physics_dt_s",
+    "decimation"
+  ],
+  "potential_nondeterminism_sources": [
+    "physx_gpu_parallel_solver_reductions",
+    "modal_gvisor_scheduling_and_shutdown_timing",
+    "cuda_kernel_floating_point_order"
+  ],
+  "comparison_metrics": [
+    "max_z_error_during_xy_approach_m",
+    "min_radial_alignment_error_m",
+    "max_insertion_depth_m",
+    "contact_duration_steps",
+    "peak_instantaneous_contact_force_n",
+    "recovery_cycles_used",
+    "torque_and_velocity_limit_violations",
+    "task_outcome_classification"
+  ]
+}

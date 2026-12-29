@@ -86,6 +86,7 @@ def run_probe1_smoke_test_remote_fn(
     owner_authorized: bool = False,
     execution_authorized: int = 0,
     episode_id: str = "p16_nominal_approach_00",
+    controller_version: str = "probe1_controller_v1",
 ) -> Dict[str, Any]:  # pragma: no cover - executes inside Modal container
     """Module-scope Modal worker entrypoint (registered with serialized=False)."""
     sim_outputs_vol = modal.Volume.from_name(MODAL_SIM_OUTPUTS_VOLUME_NAME) if modal is not None else None
@@ -114,6 +115,7 @@ def run_probe1_smoke_test_remote_fn(
         owner_authorized=owner_authorized,
         execution_authorized=execution_authorized,
         episode_id=episode_id,
+        controller_version=controller_version,
     )
 
 
@@ -460,6 +462,7 @@ def classify_phase23p_single_episode_result(
     allow_forced_exit: bool = False,
     require_persisted: bool = False,
     expected_episode_id: str = "p16_nominal_approach_00",
+    expected_controller_version: Optional[str] = None,
 ) -> Tuple[str, list[str]]:
     """Fail-closed parent classification for Phase 2.3P single-episode reports."""
     errors: list[str] = []
@@ -468,6 +471,11 @@ def classify_phase23p_single_episode_result(
     if report.get("episode_id") != expected_episode_id:
         errors.append(
             f"Unexpected episode_id: {report.get('episode_id')!r} (expected {expected_episode_id!r})."
+        )
+    if expected_controller_version is not None and report.get("controller_version") != expected_controller_version:
+        errors.append(
+            f"Unexpected controller_version: {report.get('controller_version')!r} "
+            f"(expected {expected_controller_version!r})."
         )
     if report.get("training_occurred") is not False:
         errors.append("training_occurred must be strictly False.")
@@ -718,6 +726,7 @@ def build_modal_worker_command(
     owner_authorized: bool = False,
     execution_authorized: int = 0,
     episode_id: str = "p16_nominal_approach_00",
+    controller_version: str = "probe1_controller_v1",
 ) -> Tuple[list[str], str, Dict[str, str]]:
     """Build the remote subprocess command, report filename, and env overrides for a Modal job_kind."""
     env_overrides: Dict[str, str] = {}
@@ -896,11 +905,18 @@ def build_modal_worker_command(
         clean_ep_id = str(episode_id).strip()
         if not clean_ep_id:
             raise ValueError("episode_id must be non-empty for phase23p_single_episode.")
+        clean_ctrl_ver = str(controller_version).strip()
+        if clean_ctrl_ver not in ("probe1_controller_v1", "probe1_controller_v2"):
+            raise ValueError(
+                f"Unsupported controller_version {clean_ctrl_ver!r}; allowed: ('probe1_controller_v1', 'probe1_controller_v2')."
+            )
         cmd = [
             sys.executable,
             "Research-003/src/probe1_world_model/phase23p_single_episode_collector.py",
             "--episode-id",
             clean_ep_id,
+            "--controller-version",
+            clean_ctrl_ver,
             "--enforce-velocity-limit-abort",
             "--require-scene-integrity-validation",
         ]
@@ -1184,6 +1200,7 @@ def _execute_remote_worker(
     owner_authorized: bool = False,
     execution_authorized: int = 0,
     episode_id: str = "p16_nominal_approach_00",
+    controller_version: str = "probe1_controller_v1",
 ) -> Dict[str, Any]:
         """Execute Phase 0.3B/0.3F/0.3G qualification on Modal L40S only after explicit approval."""
         import subprocess
@@ -1272,6 +1289,7 @@ def _execute_remote_worker(
             owner_authorized=owner_authorized,
             execution_authorized=execution_authorized,
             episode_id=episode_id,
+            controller_version=controller_version,
         )
         sub_env = os.environ.copy()
         sub_env.update(env_overrides)
@@ -1459,6 +1477,7 @@ def _execute_remote_worker(
                     allow_forced_exit=allow_forced_exit,
                     require_persisted=bool(approve_remote_artifact_write),
                     expected_episode_id=episode_id,
+                    expected_controller_version=controller_version,
                 )
             else:
                 qualification_classification, report_validation_errors = classify_phase23_result(
@@ -1501,6 +1520,7 @@ def _execute_remote_worker(
                         allow_forced_exit=allow_forced_exit,
                         require_persisted=bool(approve_remote_artifact_write),
                         expected_episode_id=episode_id,
+                        expected_controller_version=controller_version,
                     )
                 else:
                     qualification_classification, report_validation_errors = classify_phase23_result(
@@ -1628,6 +1648,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--episode-id",
         default="p16_nominal_approach_00",
         help="Explicit canonical manifest episode ID for phase23p_single_episode.",
+    )
+    parser.add_argument(
+        "--controller-version",
+        choices=("probe1_controller_v1", "probe1_controller_v2"),
+        default="probe1_controller_v1",
+        help="Explicit controller version for phase23p_single_episode (no implicit fallback).",
     )
     parser.add_argument(
         "--owner-authorized",
@@ -1827,6 +1853,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         spawn_kwargs["owner_authorized"] = True
         spawn_kwargs["execution_authorized"] = 1
         spawn_kwargs["episode_id"] = str(args.episode_id).strip()
+        spawn_kwargs["controller_version"] = str(args.controller_version).strip()
     result = execute_modal_function_call(
         live_app=live_app,
         live_worker=live_worker,
@@ -1867,6 +1894,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 allow_forced_exit=bool(args.allow_forced_exit),
                 require_persisted=bool(gate.approve_remote_artifact_write),
                 expected_episode_id=str(args.episode_id).strip(),
+                expected_controller_version=str(args.controller_version).strip(),
             )
         else:
             cls, rep_errs = classify_phase23_result(

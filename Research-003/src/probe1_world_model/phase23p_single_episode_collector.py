@@ -41,6 +41,7 @@ from probe1_world_model.phase21_episode_collector import (
     CONTROLLER_VERSION_V1,
     IsaacLabFrankaBackend,
     compute_canonical_payload_sha256,
+    resolve_controller_provenance,
 )
 from probe1_world_model.phase23m_single_episode_gate import (
     CANONICAL_MANIFEST_SHA256,
@@ -253,6 +254,7 @@ def run_single_diagnostic_episode(
         raise ValueError(
             f"Unsupported controller_version {controller_version!r}; allowed: {ALLOWED_CONTROLLER_VERSIONS!r}."
         )
+    ctrl_prov = resolve_controller_provenance(controller_version)
     if not isinstance(episode_id, str) or not episode_id.strip():
         raise ValueError("episode_id must be a non-empty canonical manifest episode ID.")
     if training_permitted != 0:
@@ -384,8 +386,10 @@ def run_single_diagnostic_episode(
     payload: Dict[str, Any] = {
         "schema_version": "probe1_p23p_single_episode_v1.0",
         "episode_id": episode_id,
-        "controller_commit": CONTROLLER_COMMIT,
-        "controller_version": controller_version,
+        "controller_commit": ctrl_prov["controller_commit"],
+        "controller_version": ctrl_prov["controller_version"],
+        "controller_source_path": ctrl_prov["controller_source_path"],
+        "controller_implementation_sha256": ctrl_prov["controller_implementation_sha256"],
         "manifest_plan_sha256": expected_manifest_sha256,
         "episode_spec": ep_spec,
         "control_hz": int(ep_spec["control_hz"]),
@@ -442,8 +446,10 @@ def run_single_diagnostic_episode(
     result: Dict[str, Any] = {
         "status": status,
         "episode_id": episode_id,
-        "controller_commit": CONTROLLER_COMMIT,
-        "controller_version": controller_version,
+        "controller_commit": ctrl_prov["controller_commit"],
+        "controller_version": ctrl_prov["controller_version"],
+        "controller_source_path": ctrl_prov["controller_source_path"],
+        "controller_implementation_sha256": ctrl_prov["controller_implementation_sha256"],
         "manifest_plan_sha256": expected_manifest_sha256,
         "completed_control_steps": len(frames),
         "physics_substeps_executed": total_substeps,

@@ -64,6 +64,34 @@ from probe1_world_model.phase20_sim_runner import (
 )
 
 EXPECTED_FRANKA_ARM_JOINT_COUNT = 7
+CONTROLLER_VERSION_V1 = "probe1_controller_v1"
+CONTROLLER_VERSION_V2 = "probe1_controller_v2"
+ALLOWED_CONTROLLER_VERSIONS = (CONTROLLER_VERSION_V1, CONTROLLER_VERSION_V2)
+CONTROLLER_V1_COMMIT = "e6fe623991d75dbd87630bd0a3560fccd5a14315"
+
+
+def build_controller_for_version(
+    controller_version: str,
+    *,
+    peg_radius_m: float,
+    hole_radius_m: float,
+) -> Any:
+    """Explicitly construct the requested controller version with zero implicit fallback."""
+    if controller_version == CONTROLLER_VERSION_V1:
+        return FrankaPegInHoleController(
+            peg_radius_m=peg_radius_m,
+            hole_radius_m=hole_radius_m,
+        )
+    if controller_version == CONTROLLER_VERSION_V2:
+        from probe1_3d.franka_peginhole_controller_v2 import FrankaPegInHoleControllerV2
+
+        return FrankaPegInHoleControllerV2(
+            peg_radius_m=peg_radius_m,
+            hole_radius_m=hole_radius_m,
+        )
+    raise ValueError(
+        f"Unsupported controller_version {controller_version!r}; allowed: {ALLOWED_CONTROLLER_VERSIONS!r}."
+    )
 FRANKA_ARM_JOINT_NAMES = (
     "panda_joint1",
     "panda_joint2",
@@ -255,7 +283,13 @@ class IsaacLabFrankaBackend:
         call_sim_ctx_stop: bool = False,
         runtime_hooks: Optional[Dict[str, Any]] = None,
         episode_spec: Optional[Dict[str, Any]] = None,
+        controller_version: str = CONTROLLER_VERSION_V1,
     ) -> None:
+        if controller_version not in ALLOWED_CONTROLLER_VERSIONS:
+            raise ValueError(
+                f"Unsupported controller_version {controller_version!r}; allowed: {ALLOWED_CONTROLLER_VERSIONS!r}."
+            )
+        self.controller_version = str(controller_version)
         self.headless = headless
         self.physics_dt_s = float(physics_dt_s)
         self.device = device
@@ -414,7 +448,8 @@ class IsaacLabFrankaBackend:
                 decimation=EXPECTED_SUBSTEPS_PER_CONTROL,
             )
             self._mark("franka_articulation_ready")
-            self._controller = FrankaPegInHoleController(
+            self._controller = build_controller_for_version(
+                self.controller_version,
                 peg_radius_m=spec.peg.radius_m,
                 hole_radius_m=spec.hole.hole_radius_m,
             )
@@ -430,7 +465,12 @@ class IsaacLabFrankaBackend:
                 "launcher_config": objs.get("launcher_config", default_launcher_cfg),
                 "device": self.device,
                 "physics_dt_s": self.physics_dt_s,
-                "controller_commit": "e6fe623991d75dbd87630bd0a3560fccd5a14315",
+                "controller_commit": (
+                    CONTROLLER_V1_COMMIT
+                    if self.controller_version == CONTROLLER_VERSION_V1
+                    else "probe1_controller_v2.0"
+                ),
+                "controller_version": self.controller_version,
                 "scene_spec_present": True,
                 "joint_names": self._joint_names,
                 "actuator_config_snapshot": self._actuator_snapshot,

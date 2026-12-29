@@ -37,6 +37,8 @@ from probe1_world_model.phase20_sim_runner import (
     validate_first_episode_payload,
 )
 from probe1_world_model.phase21_episode_collector import (
+    ALLOWED_CONTROLLER_VERSIONS,
+    CONTROLLER_VERSION_V1,
     IsaacLabFrankaBackend,
     compute_canonical_payload_sha256,
 )
@@ -243,9 +245,14 @@ def run_single_diagnostic_episode(
     enforce_velocity_limit_abort: bool = True,
     require_zero_initial_velocity: bool = False,
     require_scene_integrity_validation: bool = False,
+    controller_version: str = CONTROLLER_VERSION_V1,
     exit_fn: Callable[[int], Any] = os._exit,
 ) -> Dict[str, Any]:
     """Execute exactly one canonical Franka diagnostic episode with fail-closed gates."""
+    if controller_version not in ALLOWED_CONTROLLER_VERSIONS:
+        raise ValueError(
+            f"Unsupported controller_version {controller_version!r}; allowed: {ALLOWED_CONTROLLER_VERSIONS!r}."
+        )
     if not isinstance(episode_id, str) or not episode_id.strip():
         raise ValueError("episode_id must be a non-empty canonical manifest episode ID.")
     if training_permitted != 0:
@@ -282,7 +289,11 @@ def run_single_diagnostic_episode(
     active_backend = (
         backend
         if backend is not None
-        else IsaacLabFrankaBackend(headless=True, episode_spec=ep_spec)
+        else IsaacLabFrankaBackend(
+            headless=True,
+            episode_spec=ep_spec,
+            controller_version=controller_version,
+        )
     )
     frames: List[Dict[str, Any]] = []
     obs_indices: List[int] = []
@@ -374,6 +385,7 @@ def run_single_diagnostic_episode(
         "schema_version": "probe1_p23p_single_episode_v1.0",
         "episode_id": episode_id,
         "controller_commit": CONTROLLER_COMMIT,
+        "controller_version": controller_version,
         "manifest_plan_sha256": expected_manifest_sha256,
         "episode_spec": ep_spec,
         "control_hz": int(ep_spec["control_hz"]),
@@ -431,6 +443,7 @@ def run_single_diagnostic_episode(
         "status": status,
         "episode_id": episode_id,
         "controller_commit": CONTROLLER_COMMIT,
+        "controller_version": controller_version,
         "manifest_plan_sha256": expected_manifest_sha256,
         "completed_control_steps": len(frames),
         "physics_substeps_executed": total_substeps,
@@ -473,6 +486,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--allow-forced-exit", action="store_true")
     parser.add_argument("--enforce-velocity-limit-abort", action="store_true", default=True)
     parser.add_argument("--require-scene-integrity-validation", action="store_true", default=False)
+    parser.add_argument(
+        "--controller-version",
+        choices=ALLOWED_CONTROLLER_VERSIONS,
+        default=CONTROLLER_VERSION_V1,
+    )
     args = parser.parse_args(argv)
 
     res = run_single_diagnostic_episode(
@@ -484,6 +502,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         allow_forced_exit=args.allow_forced_exit,
         enforce_velocity_limit_abort=bool(args.enforce_velocity_limit_abort),
         require_scene_integrity_validation=bool(args.require_scene_integrity_validation),
+        controller_version=str(args.controller_version),
     )
     print(json.dumps(res, indent=2), flush=True)
     return 0 if str(res["status"]).startswith("EPISODE_COLLECTED_") else 2

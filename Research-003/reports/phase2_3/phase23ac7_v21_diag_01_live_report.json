@@ -1,0 +1,278 @@
+{
+  "job_id": "phase23ac6-v21-diag-01",
+  "function_call_id": "fc-01MB1CVXXR4H12JHP3J1TQHJSB",
+  "qualification_classification": "DIAGNOSTIC_COMPLETED_WITH_FORCED_EXIT",
+  "inline_report_validation_errors": [],
+  "returncode": 0,
+  "timed_out": false,
+  "last_stage": "shutdown_done",
+  "attestation": {
+    "attested_at_utc": "2026-12-29T17:17:23.798777+00:00",
+    "pinned_targets": {
+      "isaacsim_version": "5.1.0",
+      "isaaclab_version": "v2.3.2",
+      "isaaclab_commit": "37ddf626871758333d6ed89cf64ad702aef127d0",
+      "franka_commit": "ddd2fffd9de44b02ad15b4bbb2bfa2cec4d60d98"
+    },
+    "observed_runtime": {
+      "isaacsim_version": "UNVERIFIED",
+      "isaaclab_version": "UNVERIFIED",
+      "isaaclab_commit": "UNVERIFIED",
+      "franka_commit": "UNVERIFIED",
+      "gpu_name": "NVIDIA L40S",
+      "gpu_vram_mib": 45508,
+      "nvidia_driver_version": "620.70.10",
+      "cuda_available": true,
+      "vulkan_icd_present": true,
+      "headless_rgbd_verified": false
+    },
+    "modal_rendering_caveat": "CUDA availability on Modal does not by itself prove Vulkan, RTX ray-tracing, or headless Isaac Sim RGB-D camera rendering works; live L40S verification is required."
+  },
+  "inline_qualification_report": {
+    "status": "DIAGNOSTIC_COMPLETED_WITH_FORCED_EXIT",
+    "episode_id": "p16_nominal_approach_v2_00",
+    "controller_commit": "a656af07fbb9642e4885db8cb6d6ef56e0552931",
+    "controller_version": "probe1_controller_v2_1",
+    "controller_source_path": "Research-003/src/probe1_3d/franka_peginhole_controller_v2_1.py",
+    "controller_implementation_sha256": "e8a9d5ebfa5b3c9137d2372be042a2903198f2e67e3a18c066bb75b82399de75",
+    "manifest_plan_sha256": "254766cdcff8668d02f0a45b3f34f7a7385fd7021702db6b5d768efd75907ca1",
+    "completed_control_steps": 200,
+    "physics_substeps_executed": 1000,
+    "observation_frame_count": 40,
+    "termination_reason": "COMPLETE_APPROACH",
+    "failure_error": null,
+    "validation": {
+      "qualified": true,
+      "verdict": "DIAGNOSTIC_ONLY_NOT_DATASET",
+      "errors": []
+    },
+    "payload_sha256": "2ac393a6ec942cc4e510fbf202d9cde30be6b28205e3e07c22b7919fc55f2555",
+    "persisted": false,
+    "persistence_info": null,
+    "approve_remote_artifact_write": false,
+    "shutdown_info": {
+      "shutdown_ok": false,
+      "shutdown_timed_out": true,
+      "stop_duration_seconds": null,
+      "close_duration_seconds": null,
+      "shutdown_duration_seconds": 15.008,
+      "last_stage": "shutdown_done",
+      "errors": [
+        "simulator shutdown timed out after 15.0s."
+      ]
+    },
+    "shutdown_mode": "FORCED_EXIT",
+    "forced_exit_requested": true,
+    "enforce_velocity_limit_abort": true,
+    "initial_state_audit": {
+      "after_reset_q_rad": [
+        0.0,
+        -0.5690000057220459,
+        0.0,
+        -2.809999942779541,
+        0.0,
+        2.240999937057495,
+        0.7850000262260437
+      ],
+      "after_reset_dq_rad_s": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "initial_velocity_nonzero": false,
+      "require_zero_initial_velocity": false
+    },
+    "scene_integrity_pre": {
+      "FRANKA_SCENE_READY": true,
+      "PEG_HAND_ATTACHMENT_VERIFIED": true,
+      "HOLE_GEOMETRY_CONSISTENT": true,
+      "PEG_TIP_GEOMETRY_VERIFIED": true,
+      "INITIAL_STATE_CONTRACT_VERIFIED": true,
+      "SCENE_INTEGRITY_VERIFIED": true,
+      "errors": [],
+      "measurements": {
+        "hand_world_pos_m": [
+          0.339427,
+          -0.0,
+          0.362796
+        ],
+        "hand_world_quat_wxyz": [
+          0.0,
+          1.0,
+          0.000199,
+          -0.0
+        ],
+        "peg_root_world_pos_m": [
+          0.339427,
+          -0.0,
+          0.229396
+        ],
+        "peg_root_world_quat_wxyz": [
+          0.0,
+          1.0,
+          0.000199,
+          -0.0
+        ],
+        "peg_tip_world_pos_m": [
+          0.339427,
+          -0.0,
+          0.199396
+        ],
+        "peg_local_pos_z_endpoint_w_m": [
+          0.339427,
+          -0.0,
+          0.199396
+        ],
+        "peg_local_neg_z_endpoint_w_m": [
+          0.339427,
+          -0.0,
+          0.259396
+        ],
+        "insertion_tip_local_sign": "+0.5*L",
+        "peg_pointing_down_in_world": true,
+        "peg_aligned_with_hand_z": true,
+        "peg_length_m": 0.06,
+        "attachment_joint_prim_path": "/World/envs/env_0/PegHandFixedJoint",
+        "attachment": {
+          "attached": true,
+          "attachment_type": "rigid_tool_mount",
+          "peg_rel_hand_pos_m": [
+            -8.879078583490241e-10,
+            -3.5224115833322467e-13,
+            0.13339999318122864
+          ],
+          "peg_rel_hand_quat_wxyz": [
+            1.0,
+            0.0,
+            0.0,
+            7.477229676926336e-21
+          ],
+          "pos_err_m": 8.879079138601753e-10,
+          "rot_err_rad": 0.0
+        },
+        "physical_hole_center_xy_m": [
+          0.4926,
+          -0.01173
+        ],
+        "controller_hole_center_xy_m": [
+          0.4926,
+          -0.01173
+        ],
+        "hole_center_discrepancy_m": 0.0
+      }
+    },
+    "scene_integrity_post": {
+      "FRANKA_SCENE_READY": true,
+      "PEG_HAND_ATTACHMENT_VERIFIED": true,
+      "HOLE_GEOMETRY_CONSISTENT": true,
+      "PEG_TIP_GEOMETRY_VERIFIED": true,
+      "INITIAL_STATE_CONTRACT_VERIFIED": true,
+      "SCENE_INTEGRITY_VERIFIED": true,
+      "errors": [],
+      "measurements": {
+        "hand_world_pos_m": [
+          0.480238,
+          -0.009203,
+          0.214141
+        ],
+        "hand_world_quat_wxyz": [
+          0.001734,
+          0.999934,
+          -0.00778,
+          0.008319
+        ],
+        "peg_root_world_pos_m": [
+          0.482454,
+          -0.009683,
+          0.080761
+        ],
+        "peg_root_world_quat_wxyz": [
+          0.001734,
+          0.999934,
+          -0.00778,
+          0.008319
+        ],
+        "peg_tip_world_pos_m": [
+          0.482952,
+          -0.009791,
+          0.050765
+        ],
+        "peg_local_pos_z_endpoint_w_m": [
+          0.482952,
+          -0.009791,
+          0.050765
+        ],
+        "peg_local_neg_z_endpoint_w_m": [
+          0.481956,
+          -0.009575,
+          0.110756
+        ],
+        "insertion_tip_local_sign": "+0.5*L",
+        "peg_pointing_down_in_world": true,
+        "peg_aligned_with_hand_z": true,
+        "peg_length_m": 0.06,
+        "attachment_joint_prim_path": "/World/envs/env_0/PegHandFixedJoint",
+        "attachment": {
+          "attached": true,
+          "attachment_type": "rigid_tool_mount",
+          "peg_rel_hand_pos_m": [
+            -1.708250785270593e-08,
+            -7.520721823084386e-10,
+            0.13339990377426147
+          ],
+          "peg_rel_hand_quat_wxyz": [
+            0.9999999403953552,
+            1.430731644269656e-10,
+            5.929779584024075e-11,
+            -2.505057359464269e-12
+          ],
+          "pos_err_m": 9.102738118826892e-08,
+          "rot_err_rad": 0.0006905339694324072
+        },
+        "physical_hole_center_xy_m": [
+          0.4926,
+          -0.01173
+        ],
+        "controller_hole_center_xy_m": [
+          0.4926,
+          -0.01173
+        ],
+        "hole_center_discrepancy_m": 0.0
+      }
+    },
+    "configured_scene_params": {
+      "peg_mass_kg": 0.35,
+      "static_friction": 0.45,
+      "dynamic_friction": 0.38,
+      "hole_center_xy_m": [
+        0.4926,
+        -0.01173
+      ]
+    },
+    "abort_frame_snapshot": null,
+    "diagnostic_mode": true,
+    "max_control_steps": 200,
+    "diagnostic_summary": {
+      "diagnostic_mode": true,
+      "max_control_steps": 200,
+      "completed_control_steps": 200,
+      "diagnostic_controller_override_from": "probe1_controller_v2",
+      "min_joint_limit_margin_rad": 0.25696,
+      "min_joint_limit_margin_joint": "panda_joint4",
+      "min_joint_limit_margin_step": 12,
+      "initial_radial_error_m": 0.153657,
+      "final_radial_error_m": 0.009841,
+      "min_radial_error_m": 0.000865,
+      "max_radial_error_m": 0.153754,
+      "initial_peg_tip_z_m": 0.199354,
+      "final_peg_tip_z_m": 0.050765,
+      "min_peg_tip_z_m": 0.050765,
+      "max_peg_tip_z_m": 0.199354
+    },
+    "training_occurred": false
+  }
+}

@@ -66,12 +66,23 @@ from probe1_world_model.phase20_sim_runner import (
 EXPECTED_FRANKA_ARM_JOINT_COUNT = 7
 CONTROLLER_VERSION_V1 = "probe1_controller_v1"
 CONTROLLER_VERSION_V2 = "probe1_controller_v2"
-ALLOWED_CONTROLLER_VERSIONS = (CONTROLLER_VERSION_V1, CONTROLLER_VERSION_V2)
+CONTROLLER_VERSION_V2_1 = "probe1_controller_v2_1"
+ALLOWED_CONTROLLER_VERSIONS = (
+    CONTROLLER_VERSION_V1,
+    CONTROLLER_VERSION_V2,
+    CONTROLLER_VERSION_V2_1,
+)
 CONTROLLER_V1_COMMIT = "e6fe623991d75dbd87630bd0a3560fccd5a14315"
 CONTROLLER_V2_COMMIT = "e5df420c8c48c3b08672c5786aea852ed55f4a70"
+CONTROLLER_V2_1_COMMIT = "a656af07fbb9642e4885db8cb6d6ef56e0552931"
+CONTROLLER_V2_1_EXPECTED_SHA256 = "e8a9d5ebfa5b3c9137d2372be042a2903198f2e67e3a18c066bb75b82399de75"
 _CONTROLLER_SOURCE_MAP: Dict[str, tuple[str, str]] = {
     CONTROLLER_VERSION_V1: (CONTROLLER_V1_COMMIT, "probe1_3d/franka_peginhole_controller.py"),
     CONTROLLER_VERSION_V2: (CONTROLLER_V2_COMMIT, "probe1_3d/franka_peginhole_controller_v2.py"),
+    CONTROLLER_VERSION_V2_1: (CONTROLLER_V2_1_COMMIT, "probe1_3d/franka_peginhole_controller_v2_1.py"),
+}
+_EXPECTED_IMPL_SHA256: Dict[str, str] = {
+    CONTROLLER_VERSION_V2_1: CONTROLLER_V2_1_EXPECTED_SHA256,
 }
 
 
@@ -89,6 +100,12 @@ def resolve_controller_provenance(controller_version: str) -> Dict[str, str]:
             f"Controller source file missing for {controller_version!r}: {src_path}"
         )
     impl_sha256 = hashlib.sha256(src_path.read_bytes()).hexdigest()
+    expected_sha = _EXPECTED_IMPL_SHA256.get(controller_version)
+    if expected_sha is not None and impl_sha256.lower() != expected_sha.lower():
+        raise ValueError(
+            f"Controller implementation SHA-256 mismatch for {controller_version!r}: "
+            f"expected {expected_sha}, got {impl_sha256}."
+        )
     return {
         "controller_version": controller_version,
         "controller_commit": commit_sha,
@@ -114,6 +131,14 @@ def build_controller_for_version(
         from probe1_3d.franka_peginhole_controller_v2 import FrankaPegInHoleControllerV2
 
         return FrankaPegInHoleControllerV2(
+            peg_radius_m=peg_radius_m,
+            hole_radius_m=hole_radius_m,
+        )
+    if controller_version == CONTROLLER_VERSION_V2_1:
+        resolve_controller_provenance(CONTROLLER_VERSION_V2_1)
+        from probe1_3d.franka_peginhole_controller_v2_1 import FrankaPegInHoleControllerV21
+
+        return FrankaPegInHoleControllerV21(
             peg_radius_m=peg_radius_m,
             hole_radius_m=hole_radius_m,
         )

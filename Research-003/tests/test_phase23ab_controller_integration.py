@@ -29,7 +29,11 @@ def test_explicit_controller_selection_and_fail_closed_unknown_version() -> None
     c2 = build_controller_for_version(CONTROLLER_VERSION_V2, peg_radius_m=0.010, hole_radius_m=0.01045)
     assert isinstance(c1, FrankaPegInHoleController)
     assert isinstance(c2, FrankaPegInHoleControllerV2)
-    assert ALLOWED_CONTROLLER_VERSIONS == ("probe1_controller_v1", "probe1_controller_v2")
+    assert ALLOWED_CONTROLLER_VERSIONS == (
+        "probe1_controller_v1",
+        "probe1_controller_v2",
+        "probe1_controller_v2_1",
+    )
 
     with pytest.raises(ValueError, match="Unsupported controller_version"):
         build_controller_for_version("probe1_controller_v99", peg_radius_m=0.010, hole_radius_m=0.01045)

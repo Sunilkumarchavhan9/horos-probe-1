@@ -239,12 +239,16 @@ DEFAULT_ARM_B_MANIFEST_PATH = (
 ARM_B_MANIFEST_SHA256 = "254766cdcff8668d02f0a45b3f34f7a7385fd7021702db6b5d768efd75907ca1"
 
 
+DEFAULT_DIAGNOSTIC_MAX_CONTROL_STEPS = 200
+
+
 def load_and_verify_arm_b_manifest(
     manifest_path: Path,
     *,
     expected_sha256: Optional[str] = None,
     episode_id: str,
     controller_version: str,
+    allow_diagnostic_controller_override: bool = False,
 ) -> Dict[str, Any]:
     """Load and strictly verify the isolated versioned Arm B experiment manifest."""
     if not manifest_path.is_file():
@@ -268,23 +272,28 @@ def load_and_verify_arm_b_manifest(
         raise ValueError(
             f"Arm B manifest episode mismatch: manifest={ep.get('episode_id')!r}, requested={episode_id!r}."
         )
-    if ep.get("controller_version") != controller_version:
-        raise ValueError(
-            f"Arm B manifest controller_version mismatch: manifest={ep.get('controller_version')!r}, "
-            f"requested={controller_version!r}."
-        )
+    manifest_ctrl_ver = ep.get("controller_version")
+    diagnostic_override_from: Optional[str] = None
     prov = resolve_controller_provenance(controller_version)
-    if ep.get("controller_commit") != prov["controller_commit"]:
-        raise ValueError(
-            f"Arm B controller_commit mismatch: manifest={ep.get('controller_commit')!r}, "
-            f"actual={prov['controller_commit']!r}."
-        )
-    if ep.get("controller_implementation_sha256") != prov["controller_implementation_sha256"]:
-        raise ValueError(
-            f"Arm B controller_implementation_sha256 mismatch: "
-            f"manifest={ep.get('controller_implementation_sha256')!r}, "
-            f"actual={prov['controller_implementation_sha256']!r}."
-        )
+    if manifest_ctrl_ver != controller_version:
+        if not (allow_diagnostic_controller_override and controller_version == "probe1_controller_v2_1"):
+            raise ValueError(
+                f"Arm B manifest controller_version mismatch: manifest={manifest_ctrl_ver!r}, "
+                f"requested={controller_version!r}."
+            )
+        diagnostic_override_from = str(manifest_ctrl_ver)
+    else:
+        if ep.get("controller_commit") != prov["controller_commit"]:
+            raise ValueError(
+                f"Arm B controller_commit mismatch: manifest={ep.get('controller_commit')!r}, "
+                f"actual={prov['controller_commit']!r}."
+            )
+        if ep.get("controller_implementation_sha256") != prov["controller_implementation_sha256"]:
+            raise ValueError(
+                f"Arm B controller_implementation_sha256 mismatch: "
+                f"manifest={ep.get('controller_implementation_sha256')!r}, "
+                f"actual={prov['controller_implementation_sha256']!r}."
+            )
     if int(ep.get("horizon_steps", -1)) != EXPECTED_CONTROL_STEPS:
         raise ValueError(f"Expected horizon_steps={EXPECTED_CONTROL_STEPS}, got {ep.get('horizon_steps')!r}.")
     if float(ep.get("peg_mass_kg", -1.0)) <= 0.0:
@@ -299,6 +308,7 @@ def load_and_verify_arm_b_manifest(
         "manifest_path": str(manifest_path),
         "controller_provenance": prov,
         "baseline_provenance": doc.get("baseline_provenance"),
+        "diagnostic_controller_override_from": diagnostic_override_from,
     }
 
 
@@ -320,6 +330,8 @@ def run_single_diagnostic_episode(
     controller_version: str = CONTROLLER_VERSION_V1,
     arm_b_manifest_path: Optional[Path] = None,
     expected_arm_b_manifest_sha256: Optional[str] = None,
+    diagnostic_mode: bool = False,
+    max_control_steps: Optional[int] = None,
     exit_fn: Callable[[int], Any] = os._exit,
 ) -> Dict[str, Any]:
     """Execute exactly one canonical Franka diagnostic episode with fail-closed gates."""
@@ -332,16 +344,31 @@ def run_single_diagnostic_episode(
         raise ValueError("episode_id must be a non-empty canonical manifest episode ID.")
     if training_permitted != 0:
         raise PermissionError("TRAINING_PERMITTED must remain 0 in Phase 2.3P.")
+    if diagnostic_mode and approve_remote_artifact_write:
+        raise PermissionError("diagnostic_mode forbids remote artifact persistence (approve_remote_artifact_write must be False).")
+    if diagnostic_mode:
+        effective_max_steps = int(max_control_steps) if max_control_steps is not None else DEFAULT_DIAGNOSTIC_MAX_CONTROL_STEPS
+        if not (1 <= effective_max_steps <= EXPECTED_CONTROL_STEPS):
+            raise ValueError(
+                f"max_control_steps must be in [1, {EXPECTED_CONTROL_STEPS}] for diagnostic_mode, got {effective_max_steps}."
+            )
+    elif max_control_steps is not None:
+        raise ValueError("max_control_steps override is only permitted when diagnostic_mode=True.")
+    else:
+        effective_max_steps = EXPECTED_CONTROL_STEPS
     if approve_remote_artifact_write and output_path is not None and output_path.exists():
         raise FileExistsError(f"Refusing to overwrite existing episode artifact: {output_path}")
 
+    diagnostic_override_from: Optional[str] = None
     if arm_b_manifest_path is not None:
         verified_arm_b = load_and_verify_arm_b_manifest(
             Path(arm_b_manifest_path),
             expected_sha256=expected_arm_b_manifest_sha256,
             episode_id=episode_id,
             controller_version=controller_version,
+            allow_diagnostic_controller_override=bool(diagnostic_mode),
         )
+        diagnostic_override_from = verified_arm_b.get("diagnostic_controller_override_from")
         if not owner_authorized or int(execution_authorized) != 1:
             return {
                 "status": "EXECUTION_NOT_AUTHORIZED",
@@ -437,7 +464,7 @@ def run_single_diagnostic_episode(
             termination_reason = "ABORTED_PRE_SCENE_INTEGRITY"
             failure_error = f"Pre-execution scene integrity failed: {scene_integrity_pre.get('errors')}"
         else:
-            for step_idx in range(EXPECTED_CONTROL_STEPS):
+            for step_idx in range(effective_max_steps):
                 raw_frame = active_backend.step_control(step_idx, EXPECTED_SUBSTEPS_PER_CONTROL)
                 enriched, abort_reason = _enrich_and_validate_frame(
                     raw_frame,
@@ -496,14 +523,67 @@ def run_single_diagnostic_episode(
     finally:
         shutdown_info = active_backend.shutdown()
 
-    complete = (
-        termination_reason == "COMPLETE_APPROACH"
-        and len(frames) == EXPECTED_CONTROL_STEPS
-        and total_substeps == EXPECTED_PHYSICS_SUBSTEPS
-        and len(obs_indices) == EXPECTED_OBS_FRAMES
+    min_joint_margin_seen: Optional[float] = None
+    min_joint_margin_joint: Optional[str] = None
+    min_joint_margin_step: Optional[int] = None
+    radial_errors: List[float] = []
+    peg_z_values: List[float] = []
+    for f in frames:
+        lim = f.get("actuator_limits_telemetry") or {}
+        margins = lim.get("joint_position_margin_rad")
+        if isinstance(margins, list) and len(margins) == 7:
+            step_min_idx = min(range(7), key=lambda idx: float(margins[idx]))
+            step_min_val = float(margins[step_min_idx])
+            if min_joint_margin_seen is None or step_min_val < min_joint_margin_seen:
+                min_joint_margin_seen = round(step_min_val, 6)
+                min_joint_margin_joint = f"panda_joint{step_min_idx + 1}"
+                min_joint_margin_step = int(f.get("control_step_idx", 0))
+        hr = f.get("hole_relative_position_m")
+        if isinstance(hr, list) and len(hr) >= 2 and all(isinstance(v, (int, float)) for v in hr[:2]):
+            radial_errors.append(round(float(math.hypot(float(hr[0]), float(hr[1]))), 6))
+        pt = f.get("peg_tip_position_m")
+        if isinstance(pt, list) and len(pt) >= 3 and isinstance(pt[2], (int, float)):
+            peg_z_values.append(round(float(pt[2]), 6))
+
+    diagnostic_summary: Optional[Dict[str, Any]] = (
+        {
+            "diagnostic_mode": True,
+            "max_control_steps": effective_max_steps,
+            "completed_control_steps": len(frames),
+            "diagnostic_controller_override_from": diagnostic_override_from,
+            "min_joint_limit_margin_rad": min_joint_margin_seen,
+            "min_joint_limit_margin_joint": min_joint_margin_joint,
+            "min_joint_limit_margin_step": min_joint_margin_step,
+            "initial_radial_error_m": radial_errors[0] if radial_errors else None,
+            "final_radial_error_m": radial_errors[-1] if radial_errors else None,
+            "min_radial_error_m": min(radial_errors) if radial_errors else None,
+            "max_radial_error_m": max(radial_errors) if radial_errors else None,
+            "initial_peg_tip_z_m": peg_z_values[0] if peg_z_values else None,
+            "final_peg_tip_z_m": peg_z_values[-1] if peg_z_values else None,
+            "min_peg_tip_z_m": min(peg_z_values) if peg_z_values else None,
+            "max_peg_tip_z_m": max(peg_z_values) if peg_z_values else None,
+        }
+        if diagnostic_mode
+        else None
     )
-    if not complete and termination_reason == "COMPLETE_APPROACH":
-        termination_reason = "INCOMPLETE_TRAJECTORY"
+
+    if diagnostic_mode:
+        complete = (
+            termination_reason == "COMPLETE_APPROACH"
+            and len(frames) == effective_max_steps
+            and total_substeps == effective_max_steps * EXPECTED_SUBSTEPS_PER_CONTROL
+        )
+        if not complete and termination_reason == "COMPLETE_APPROACH":
+            termination_reason = "INCOMPLETE_TRAJECTORY"
+    else:
+        complete = (
+            termination_reason == "COMPLETE_APPROACH"
+            and len(frames) == EXPECTED_CONTROL_STEPS
+            and total_substeps == EXPECTED_PHYSICS_SUBSTEPS
+            and len(obs_indices) == EXPECTED_OBS_FRAMES
+        )
+        if not complete and termination_reason == "COMPLETE_APPROACH":
+            termination_reason = "INCOMPLETE_TRAJECTORY"
 
     shutdown_ok = bool(shutdown_info.get("shutdown_ok"))
     shutdown_timed_out = bool(shutdown_info.get("shutdown_timed_out"))
@@ -543,24 +623,44 @@ def run_single_diagnostic_episode(
     }
     payload["payload_sha256"] = compute_canonical_payload_sha256(payload)
     validation = (
-        validate_first_episode_payload(payload, expected_episode_id=episode_id)
-        if complete
-        else {
-            "qualified": False,
-            "verdict": "INCOMPLETE_TRAJECTORY",
-            "errors": [failure_error or f"Incomplete trajectory: {termination_reason}"],
+        {
+            "qualified": True,
+            "verdict": "DIAGNOSTIC_ONLY_NOT_DATASET",
+            "errors": [],
         }
+        if (diagnostic_mode and complete)
+        else (
+            validate_first_episode_payload(payload, expected_episode_id=episode_id)
+            if complete
+            else {
+                "qualified": False,
+                "verdict": "INCOMPLETE_TRAJECTORY",
+                "errors": [failure_error or f"Incomplete trajectory: {termination_reason}"],
+            }
+        )
     )
 
     persistence_info: Optional[Dict[str, Any]] = None
     persisted = False
-    if complete and validation["qualified"] and approve_remote_artifact_write and output_path is not None:
+    if (
+        not diagnostic_mode
+        and complete
+        and validation["qualified"]
+        and approve_remote_artifact_write
+        and output_path is not None
+    ):
         persistence_info = write_and_verify_episode_atomically(
             payload, output_path, expected_episode_id=episode_id
         )
         persisted = bool(persistence_info.get("episode_independently_readable"))
 
-    if complete and validation["qualified"] and shutdown_ok:
+    if diagnostic_mode and complete and shutdown_ok:
+        status = "DIAGNOSTIC_COMPLETED_GRACEFUL"
+    elif diagnostic_mode and complete and should_force_exit:
+        status = "DIAGNOSTIC_COMPLETED_WITH_FORCED_EXIT"
+    elif diagnostic_mode and complete:
+        status = "DIAGNOSTIC_COMPLETED_SHUTDOWN_UNVERIFIED"
+    elif complete and validation["qualified"] and shutdown_ok:
         status = "EPISODE_COLLECTED_GRACEFUL"
     elif complete and validation["qualified"] and should_force_exit:
         status = "EPISODE_COLLECTED_WITH_FORCED_EXIT"
@@ -596,6 +696,9 @@ def run_single_diagnostic_episode(
         "scene_integrity_post": scene_integrity_post,
         "configured_scene_params": startup_info.get("configured_scene_params"),
         "abort_frame_snapshot": abort_frame_snapshot,
+        "diagnostic_mode": bool(diagnostic_mode),
+        "max_control_steps": int(effective_max_steps),
+        "diagnostic_summary": diagnostic_summary,
         "training_occurred": False,
     }
 
@@ -626,6 +729,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--arm-b-manifest-path", type=Path, default=None)
     parser.add_argument("--expected-arm-b-manifest-sha256", type=str, default=None)
+    parser.add_argument("--diagnostic-mode", action="store_true")
+    parser.add_argument("--max-control-steps", type=int, default=None)
     args = parser.parse_args(argv)
 
     res = run_single_diagnostic_episode(
@@ -640,9 +745,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         controller_version=str(args.controller_version),
         arm_b_manifest_path=args.arm_b_manifest_path,
         expected_arm_b_manifest_sha256=args.expected_arm_b_manifest_sha256,
+        diagnostic_mode=bool(args.diagnostic_mode),
+        max_control_steps=args.max_control_steps,
     )
     print(json.dumps(res, indent=2), flush=True)
-    return 0 if str(res["status"]).startswith("EPISODE_COLLECTED_") else 2
+    ok_prefixes = ("EPISODE_COLLECTED_", "DIAGNOSTIC_COMPLETED_")
+    return 0 if any(str(res["status"]).startswith(p) for p in ok_prefixes) else 2
 
 
 if __name__ == "__main__":

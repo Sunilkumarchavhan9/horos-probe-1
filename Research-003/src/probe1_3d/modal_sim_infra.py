@@ -293,6 +293,7 @@ class ModalJobConfig:
             "phase23_controller_smoke_test",
             "phase23_initial_state_smoke_test",
             "phase23w_scene_integrity_smoke_test",
+            "phase23x_one_action_repaired_smoke_test",
             "phase23p_single_episode",
             "physics_pass",
             "rgbd_replay",
@@ -526,7 +527,7 @@ def plan_or_validate_modal_job(
         and not job_cfg.approval.approve_remote_image_build
     ):
         job_cfg.approval.require_for_existing_image_execution()
-    elif job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test", "phase23_initial_state_smoke_test", "phase23w_scene_integrity_smoke_test", "phase23p_single_episode"):
+    elif job_cfg.job_kind in ("phase23_live_qualification", "phase23_controller_smoke_test", "phase23_initial_state_smoke_test", "phase23w_scene_integrity_smoke_test", "phase23x_one_action_repaired_smoke_test", "phase23p_single_episode"):
         # Return JSON evidence inline unless approve_remote_artifact_write is explicitly granted.
         # Keep paid execution, episode execution, and remote persistence independent.
         job_cfg.approval.require_valid_eula_record()

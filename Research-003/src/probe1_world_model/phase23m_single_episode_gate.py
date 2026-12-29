@@ -73,6 +73,8 @@ def verify_controller_entrypoint(controller: Any) -> str:
 def write_and_verify_episode_atomically(
     payload: Dict[str, Any],
     target_path: Path,
+    *,
+    expected_episode_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Atomically serialize, fsync, checksum-verify, publish, and independently re-read one episode.
 
@@ -83,6 +85,8 @@ def write_and_verify_episode_atomically(
     if target_path.is_dir() or not target_path.name.strip():
         raise ValueError(f"Invalid episode output path: {target_path}")
 
+    exp_ep_id = str(expected_episode_id or payload.get("episode_id") or TARGET_EPISODE_ID)
+
     canonical_sha = compute_canonical_payload_sha256(payload)
     if payload.get("payload_sha256") is None:
         payload = dict(payload, payload_sha256=canonical_sha)
@@ -91,7 +95,7 @@ def write_and_verify_episode_atomically(
             f"payload_sha256 mismatch before write: declared={payload['payload_sha256']!r}, computed={canonical_sha!r}."
         )
 
-    validation = validate_first_episode_payload(payload)
+    validation = validate_first_episode_payload(payload, expected_episode_id=exp_ep_id)
     if not validation["qualified"]:
         raise ValueError(f"Episode failed validation before write: {validation['errors']}")
 
@@ -117,7 +121,7 @@ def write_and_verify_episode_atomically(
     reread_bytes = target_path.read_bytes()
     reread_file_sha = hashlib.sha256(reread_bytes).hexdigest()
     reread_payload = json.loads(reread_bytes.decode("utf-8"))
-    reread_validation = validate_first_episode_payload(reread_payload)
+    reread_validation = validate_first_episode_payload(reread_payload, expected_episode_id=exp_ep_id)
     independently_readable = (
         reread_file_sha == file_sha256
         and reread_payload.get("payload_sha256") == canonical_sha

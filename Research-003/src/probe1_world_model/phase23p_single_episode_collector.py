@@ -180,6 +180,54 @@ def _enrich_and_validate_frame(
     return enriched, None
 
 
+from probe1_3d.isaac_live_scene import PegHandAttachmentSpec, resolve_hole_geometry
+from probe1_world_model.phase23w_scene_integrity import validate_scene_integrity
+from probe1_world_model.phase23w_scene_integrity_smoke_test import _read_hand_and_peg_pose
+
+
+def _run_stage_scene_integrity_check(
+    backend: Any,
+    *,
+    startup_info: Dict[str, Any],
+    reset_info: Optional[Dict[str, Any]] = None,
+    require_validation: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Run canonical validate_scene_integrity() when live hand/peg poses exist (or when required)."""
+    pose = _read_hand_and_peg_pose(backend)
+    has_poses = all(pose.get(k) is not None for k in ("hand_pos_w", "hand_quat_wxyz", "peg_pos_w", "peg_quat_wxyz"))
+    if not has_poses and not require_validation:
+        return None
+    spec = getattr(backend, "_scene_spec", None)
+    att_spec = spec.peg_attachment if spec is not None else PegHandAttachmentSpec()
+    peg_len = float(spec.peg.length_m) if spec is not None else 0.060
+    hole_geom = getattr(backend, "_resolved_hole_geometry", None)
+    if hole_geom is None and spec is not None:
+        hole_geom = resolve_hole_geometry(spec)
+    phys_hole_xy = tuple(hole_geom["hole_center_xy_m"]) if hole_geom else (0.50, 0.0)
+    ctrl_hole_xy = tuple(hole_geom["hole_center_xy_m"]) if hole_geom else (0.50, 0.0)
+    joint_path = startup_info.get("peg_hand_joint_prim_path") or getattr(backend, "_peg_hand_joint_prim_path", None)
+    init_verified = True
+    if reset_info is not None:
+        init_res = reset_info.get("initial_state_result") or {}
+        if init_res:
+            init_verified = bool(init_res.get("applied") and (init_res.get("validation") or {}).get("valid"))
+        else:
+            init_verified = bool(reset_info.get("reset_ok", False))
+    return validate_scene_integrity(
+        franka_scene_ready=bool(startup_info.get("scene_spec_present", True)),
+        hand_pos_w=pose["hand_pos_w"],
+        hand_quat_wxyz=pose["hand_quat_wxyz"],
+        peg_pos_w=pose["peg_pos_w"],
+        peg_quat_wxyz=pose["peg_quat_wxyz"],
+        attachment=att_spec,
+        physical_hole_center_xy_m=phys_hole_xy,
+        controller_hole_center_xy_m=ctrl_hole_xy,
+        peg_length_m=peg_len,
+        attachment_joint_prim_path=joint_path,
+        initial_state_contract_verified=init_verified,
+    )
+
+
 def run_single_diagnostic_episode(
     *,
     episode_id: str = TARGET_EPISODE_ID,
@@ -194,15 +242,16 @@ def run_single_diagnostic_episode(
     allow_forced_exit: bool = False,
     enforce_velocity_limit_abort: bool = True,
     require_zero_initial_velocity: bool = False,
+    require_scene_integrity_validation: bool = False,
     exit_fn: Callable[[int], Any] = os._exit,
 ) -> Dict[str, Any]:
     """Execute exactly one canonical Franka diagnostic episode with fail-closed gates."""
-    if episode_id != TARGET_EPISODE_ID:
-        raise ValueError(
-            f"Phase 2.3P only permits the single canonical episode {TARGET_EPISODE_ID!r}, got {episode_id!r}."
-        )
+    if not isinstance(episode_id, str) or not episode_id.strip():
+        raise ValueError("episode_id must be a non-empty canonical manifest episode ID.")
     if training_permitted != 0:
         raise PermissionError("TRAINING_PERMITTED must remain 0 in Phase 2.3P.")
+    if approve_remote_artifact_write and output_path is not None and output_path.exists():
+        raise FileExistsError(f"Refusing to overwrite existing episode artifact: {output_path}")
 
     gate_cfg = SingleEpisodeGateConfig(
         episode_id=episode_id,
@@ -230,7 +279,11 @@ def run_single_diagnostic_episode(
         }
 
     ep_spec = auth["episode_spec"]
-    active_backend = backend if backend is not None else IsaacLabFrankaBackend(headless=True)
+    active_backend = (
+        backend
+        if backend is not None
+        else IsaacLabFrankaBackend(headless=True, episode_spec=ep_spec)
+    )
     frames: List[Dict[str, Any]] = []
     obs_indices: List[int] = []
     termination_reason = "COMPLETE_APPROACH"
@@ -238,6 +291,8 @@ def run_single_diagnostic_episode(
     shutdown_info: Dict[str, Any] = {"shutdown_ok": False, "shutdown_timed_out": False}
     startup_info: Dict[str, Any] = {}
     initial_state_audit: Dict[str, Any] = {}
+    scene_integrity_pre: Optional[Dict[str, Any]] = None
+    scene_integrity_post: Optional[Dict[str, Any]] = None
     total_substeps = 0
 
     try:
@@ -254,9 +309,18 @@ def run_single_diagnostic_episode(
             "initial_velocity_nonzero": init_dq_nonzero,
             "require_zero_initial_velocity": bool(require_zero_initial_velocity),
         }
+        scene_integrity_pre = _run_stage_scene_integrity_check(
+            active_backend,
+            startup_info=startup_info,
+            reset_info=reset_info if isinstance(reset_info, dict) else None,
+            require_validation=require_scene_integrity_validation,
+        )
         if require_zero_initial_velocity and init_dq_nonzero:
             termination_reason = "BLOCKED_NONZERO_INITIAL_VELOCITY"
             failure_error = f"Initial joint velocities are non-zero after reset: {init_dq!r}"
+        elif scene_integrity_pre is not None and not scene_integrity_pre.get("SCENE_INTEGRITY_VERIFIED"):
+            termination_reason = "ABORTED_PRE_SCENE_INTEGRITY"
+            failure_error = f"Pre-execution scene integrity failed: {scene_integrity_pre.get('errors')}"
         else:
             for step_idx in range(EXPECTED_CONTROL_STEPS):
                 raw_frame = active_backend.step_control(step_idx, EXPECTED_SUBSTEPS_PER_CONTROL)
@@ -274,6 +338,16 @@ def run_single_diagnostic_episode(
                     termination_reason = abort_reason
                     failure_error = f"Control step {step_idx} aborted: {abort_reason}"
                     break
+            if termination_reason == "COMPLETE_APPROACH":
+                scene_integrity_post = _run_stage_scene_integrity_check(
+                    active_backend,
+                    startup_info=startup_info,
+                    reset_info=reset_info if isinstance(reset_info, dict) else None,
+                    require_validation=require_scene_integrity_validation,
+                )
+                if scene_integrity_post is not None and not scene_integrity_post.get("SCENE_INTEGRITY_VERIFIED"):
+                    termination_reason = "ABORTED_POST_SCENE_INTEGRITY"
+                    failure_error = f"Post-episode scene integrity failed: {scene_integrity_post.get('errors')}"
     except ValueError as exc:
         termination_reason = "ABORTED_CONTROLLER_REJECTION"
         failure_error = f"{type(exc).__name__}: {exc}"
@@ -320,20 +394,28 @@ def run_single_diagnostic_episode(
         ),
         "training_occurred": False,
         "initial_state_audit": initial_state_audit,
+        "scene_integrity_pre": scene_integrity_pre,
+        "scene_integrity_post": scene_integrity_post,
         "startup_info": startup_info,
         "telemetry_frames": frames,
     }
     payload["payload_sha256"] = compute_canonical_payload_sha256(payload)
-    validation = validate_first_episode_payload(payload) if complete else {
-        "qualified": False,
-        "verdict": "INCOMPLETE_TRAJECTORY",
-        "errors": [failure_error or f"Incomplete trajectory: {termination_reason}"],
-    }
+    validation = (
+        validate_first_episode_payload(payload, expected_episode_id=episode_id)
+        if complete
+        else {
+            "qualified": False,
+            "verdict": "INCOMPLETE_TRAJECTORY",
+            "errors": [failure_error or f"Incomplete trajectory: {termination_reason}"],
+        }
+    )
 
     persistence_info: Optional[Dict[str, Any]] = None
     persisted = False
     if complete and validation["qualified"] and approve_remote_artifact_write and output_path is not None:
-        persistence_info = write_and_verify_episode_atomically(payload, output_path)
+        persistence_info = write_and_verify_episode_atomically(
+            payload, output_path, expected_episode_id=episode_id
+        )
         persisted = bool(persistence_info.get("episode_independently_readable"))
 
     if complete and validation["qualified"] and shutdown_ok:
@@ -365,6 +447,9 @@ def run_single_diagnostic_episode(
         "forced_exit_requested": should_force_exit,
         "enforce_velocity_limit_abort": bool(enforce_velocity_limit_abort),
         "initial_state_audit": initial_state_audit,
+        "scene_integrity_pre": scene_integrity_pre,
+        "scene_integrity_post": scene_integrity_post,
+        "configured_scene_params": startup_info.get("configured_scene_params"),
         "training_occurred": False,
     }
 
@@ -387,6 +472,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--output-path", type=Path, default=None)
     parser.add_argument("--allow-forced-exit", action="store_true")
     parser.add_argument("--enforce-velocity-limit-abort", action="store_true", default=True)
+    parser.add_argument("--require-scene-integrity-validation", action="store_true", default=False)
     args = parser.parse_args(argv)
 
     res = run_single_diagnostic_episode(
@@ -397,6 +483,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         output_path=args.output_path,
         allow_forced_exit=args.allow_forced_exit,
         enforce_velocity_limit_abort=bool(args.enforce_velocity_limit_abort),
+        require_scene_integrity_validation=bool(args.require_scene_integrity_validation),
     )
     print(json.dumps(res, indent=2), flush=True)
     return 0 if str(res["status"]).startswith("EPISODE_COLLECTED_") else 2

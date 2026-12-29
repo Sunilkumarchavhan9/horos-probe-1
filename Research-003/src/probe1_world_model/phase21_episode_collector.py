@@ -34,10 +34,13 @@ from probe1_3d.franka_peginhole_controller import (
     FRANKA_HOME_Q_RAD,
     FRANKA_JOINT_LOWER_RAD,
     FRANKA_JOINT_UPPER_RAD,
+    NOMINAL_HOLE_CENTER_XY,
     FrankaPegInHoleController,
 )
 from probe1_3d.isaac_live_scene import (
+    HoleFixtureSpec,
     LivePegInHoleSceneSpec,
+    PegRigidBodySpec,
     attach_peg_to_hand_usd,
     compute_expected_peg_pose_from_hand,
     compute_peg_tip_pos_w,
@@ -46,6 +49,7 @@ from probe1_3d.isaac_live_scene import (
     resolve_hole_geometry,
     verify_peg_hand_attachment,
 )
+from probe1_3d.isaac_peginhole_env import PhysicsMaterialConfig
 from probe1_3d.live_actuator_telemetry import (
     extract_actuator_config_snapshot,
 )
@@ -250,6 +254,7 @@ class IsaacLabFrankaBackend:
         shutdown_timeout_seconds: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
         call_sim_ctx_stop: bool = False,
         runtime_hooks: Optional[Dict[str, Any]] = None,
+        episode_spec: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.headless = headless
         self.physics_dt_s = float(physics_dt_s)
@@ -258,6 +263,7 @@ class IsaacLabFrankaBackend:
         self.shutdown_timeout_seconds = max(0.01, float(shutdown_timeout_seconds))
         self.call_sim_ctx_stop = bool(call_sim_ctx_stop)
         self._runtime_hooks = runtime_hooks
+        self._initial_episode_spec: Optional[Dict[str, Any]] = dict(episode_spec) if episode_spec is not None else None
         self._t0 = time.monotonic()
         self._last_stage: Optional[str] = None
         self._sim_app: Any = None
@@ -348,12 +354,37 @@ class IsaacLabFrankaBackend:
             "launcher_config": launcher_cfg,
         }
 
-    def start(self) -> Dict[str, Any]:
-        spec = LivePegInHoleSceneSpec(
-            physics_dt=self.physics_dt_s,
-            decimation=EXPECTED_SUBSTEPS_PER_CONTROL,
+    def _build_scene_spec(self, episode_spec: Optional[Dict[str, Any]] = None) -> LivePegInHoleSceneSpec:
+        """Build LivePegInHoleSceneSpec applying canonical manifest physics/hole parameters."""
+        ep = episode_spec if episode_spec is not None else self._initial_episode_spec
+        if ep is None:
+            return LivePegInHoleSceneSpec(
+                physics_dt=self.physics_dt_s,
+                decimation=EXPECTED_SUBSTEPS_PER_CONTROL,
+                enable_cameras=self.enable_cameras,
+            )
+        mass_kg = float(ep["peg_mass_kg"]) if "peg_mass_kg" in ep and ep["peg_mass_kg"] is not None else PegRigidBodySpec().mass_kg
+        s_mu = float(ep["static_friction"]) if "static_friction" in ep and ep["static_friction"] is not None else PhysicsMaterialConfig().static_friction
+        d_mu = float(ep["dynamic_friction"]) if "dynamic_friction" in ep and ep["dynamic_friction"] is not None else PhysicsMaterialConfig().dynamic_friction
+        raw_offset = ep.get("hole_offset_xy_m")
+        if raw_offset is not None:
+            if not isinstance(raw_offset, (list, tuple)) or len(raw_offset) != 2:
+                raise ValueError(f"Invalid hole_offset_xy_m: {raw_offset!r}")
+            ox, oy = float(raw_offset[0]), float(raw_offset[1])
+        else:
+            ox, oy = 0.0, 0.0
+        hole_xy = (float(NOMINAL_HOLE_CENTER_XY[0]) + ox, float(NOMINAL_HOLE_CENTER_XY[1]) + oy)
+        return LivePegInHoleSceneSpec(
+            physics_dt=float(ep.get("physics_dt_s", self.physics_dt_s)),
+            decimation=int(ep.get("decimation", EXPECTED_SUBSTEPS_PER_CONTROL)),
+            peg=PegRigidBodySpec(mass_kg=mass_kg, init_pos_xyz=(hole_xy[0], hole_xy[1], 0.120)),
+            hole=HoleFixtureSpec(center_xy=hole_xy),
+            material=PhysicsMaterialConfig(static_friction=s_mu, dynamic_friction=d_mu),
             enable_cameras=self.enable_cameras,
         )
+
+    def start(self, episode_spec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        spec = self._build_scene_spec(episode_spec)
         self._scene_spec = spec
         try:
             objs = (
@@ -406,6 +437,12 @@ class IsaacLabFrankaBackend:
                 "contact_sensor_bound": self._contact_sensor is not None,
                 "peg_hand_joint_prim_path": self._peg_hand_joint_prim_path,
                 "resolved_hole_geometry": self._resolved_hole_geometry,
+                "configured_scene_params": {
+                    "peg_mass_kg": float(spec.peg.mass_kg),
+                    "static_friction": float(spec.material.static_friction),
+                    "dynamic_friction": float(spec.material.dynamic_friction),
+                    "hole_center_xy_m": [float(spec.hole.center_xy[0]), float(spec.hole.center_xy[1])],
+                },
             }
         except Exception:
             self.shutdown()

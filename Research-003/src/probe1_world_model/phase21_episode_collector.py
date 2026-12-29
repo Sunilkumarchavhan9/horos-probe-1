@@ -68,6 +68,34 @@ CONTROLLER_VERSION_V1 = "probe1_controller_v1"
 CONTROLLER_VERSION_V2 = "probe1_controller_v2"
 ALLOWED_CONTROLLER_VERSIONS = (CONTROLLER_VERSION_V1, CONTROLLER_VERSION_V2)
 CONTROLLER_V1_COMMIT = "e6fe623991d75dbd87630bd0a3560fccd5a14315"
+CONTROLLER_V2_COMMIT = "e5df420c8c48c3b08672c5786aea852ed55f4a70"
+_CONTROLLER_SOURCE_MAP: Dict[str, tuple[str, str]] = {
+    CONTROLLER_VERSION_V1: (CONTROLLER_V1_COMMIT, "probe1_3d/franka_peginhole_controller.py"),
+    CONTROLLER_VERSION_V2: (CONTROLLER_V2_COMMIT, "probe1_3d/franka_peginhole_controller_v2.py"),
+}
+
+
+def resolve_controller_provenance(controller_version: str) -> Dict[str, str]:
+    """Resolve immutable Git commit, source path, and raw-file SHA-256 for a controller version."""
+    if controller_version not in _CONTROLLER_SOURCE_MAP:
+        raise ValueError(
+            f"Unsupported controller_version {controller_version!r}; allowed: {ALLOWED_CONTROLLER_VERSIONS!r}."
+        )
+    commit_sha, rel_from_src = _CONTROLLER_SOURCE_MAP[controller_version]
+    src_root = Path(__file__).resolve().parents[1]
+    src_path = src_root / rel_from_src
+    if not src_path.is_file():
+        raise FileNotFoundError(
+            f"Controller source file missing for {controller_version!r}: {src_path}"
+        )
+    impl_sha256 = hashlib.sha256(src_path.read_bytes()).hexdigest()
+    return {
+        "controller_version": controller_version,
+        "controller_commit": commit_sha,
+        "controller_source_path": f"Research-003/src/{rel_from_src}",
+        "controller_implementation_sha256": impl_sha256,
+        "controller_hash_algorithm": "sha256_raw_file_bytes",
+    }
 
 
 def build_controller_for_version(
@@ -465,12 +493,7 @@ class IsaacLabFrankaBackend:
                 "launcher_config": objs.get("launcher_config", default_launcher_cfg),
                 "device": self.device,
                 "physics_dt_s": self.physics_dt_s,
-                "controller_commit": (
-                    CONTROLLER_V1_COMMIT
-                    if self.controller_version == CONTROLLER_VERSION_V1
-                    else "probe1_controller_v2.0"
-                ),
-                "controller_version": self.controller_version,
+                **resolve_controller_provenance(self.controller_version),
                 "scene_spec_present": True,
                 "joint_names": self._joint_names,
                 "actuator_config_snapshot": self._actuator_snapshot,

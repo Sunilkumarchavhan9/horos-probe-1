@@ -87,6 +87,8 @@ def run_probe1_smoke_test_remote_fn(
     execution_authorized: int = 0,
     episode_id: str = "p16_nominal_approach_00",
     controller_version: str = "probe1_controller_v1",
+    arm_b_manifest_path: str = "",
+    expected_arm_b_manifest_sha256: str = "",
 ) -> Dict[str, Any]:  # pragma: no cover - executes inside Modal container
     """Module-scope Modal worker entrypoint (registered with serialized=False)."""
     sim_outputs_vol = modal.Volume.from_name(MODAL_SIM_OUTPUTS_VOLUME_NAME) if modal is not None else None
@@ -116,6 +118,8 @@ def run_probe1_smoke_test_remote_fn(
         execution_authorized=execution_authorized,
         episode_id=episode_id,
         controller_version=controller_version,
+        arm_b_manifest_path=arm_b_manifest_path,
+        expected_arm_b_manifest_sha256=expected_arm_b_manifest_sha256,
     )
 
 
@@ -727,6 +731,8 @@ def build_modal_worker_command(
     execution_authorized: int = 0,
     episode_id: str = "p16_nominal_approach_00",
     controller_version: str = "probe1_controller_v1",
+    arm_b_manifest_path: str = "",
+    expected_arm_b_manifest_sha256: str = "",
 ) -> Tuple[list[str], str, Dict[str, str]]:
     """Build the remote subprocess command, report filename, and env overrides for a Modal job_kind."""
     env_overrides: Dict[str, str] = {}
@@ -933,6 +939,10 @@ def build_modal_worker_command(
             )
         if allow_forced_exit:
             cmd.append("--allow-forced-exit")
+        if str(arm_b_manifest_path).strip():
+            cmd.extend(["--arm-b-manifest-path", str(arm_b_manifest_path).strip()])
+        if str(expected_arm_b_manifest_sha256).strip():
+            cmd.extend(["--expected-arm-b-manifest-sha256", str(expected_arm_b_manifest_sha256).strip()])
         env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
         return cmd, f"{clean_ep_id}.json", env_overrides
     if job_kind == "smoke_test":
@@ -1201,6 +1211,8 @@ def _execute_remote_worker(
     execution_authorized: int = 0,
     episode_id: str = "p16_nominal_approach_00",
     controller_version: str = "probe1_controller_v1",
+    arm_b_manifest_path: str = "",
+    expected_arm_b_manifest_sha256: str = "",
 ) -> Dict[str, Any]:
         """Execute Phase 0.3B/0.3F/0.3G qualification on Modal L40S only after explicit approval."""
         import subprocess
@@ -1290,6 +1302,8 @@ def _execute_remote_worker(
             execution_authorized=execution_authorized,
             episode_id=episode_id,
             controller_version=controller_version,
+            arm_b_manifest_path=arm_b_manifest_path,
+            expected_arm_b_manifest_sha256=expected_arm_b_manifest_sha256,
         )
         sub_env = os.environ.copy()
         sub_env.update(env_overrides)
@@ -1656,6 +1670,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Explicit controller version for phase23p_single_episode (no implicit fallback).",
     )
     parser.add_argument(
+        "--arm-b-manifest-path",
+        default="",
+        help="Optional explicit path to separate versioned Arm B experiment manifest.",
+    )
+    parser.add_argument(
+        "--expected-arm-b-manifest-sha256",
+        default="",
+        help="Optional expected raw-file SHA-256 of the Arm B experiment manifest.",
+    )
+    parser.add_argument(
         "--owner-authorized",
         action="store_true",
         help="Explicit independent episode-execution authorization flag for phase23p_single_episode.",
@@ -1854,6 +1878,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         spawn_kwargs["execution_authorized"] = 1
         spawn_kwargs["episode_id"] = str(args.episode_id).strip()
         spawn_kwargs["controller_version"] = str(args.controller_version).strip()
+        if str(args.arm_b_manifest_path).strip():
+            spawn_kwargs["arm_b_manifest_path"] = str(args.arm_b_manifest_path).strip()
+        if str(args.expected_arm_b_manifest_sha256).strip():
+            spawn_kwargs["expected_arm_b_manifest_sha256"] = str(args.expected_arm_b_manifest_sha256).strip()
     result = execute_modal_function_call(
         live_app=live_app,
         live_worker=live_worker,

@@ -407,6 +407,7 @@ def run_single_diagnostic_episode(
     initial_state_audit: Dict[str, Any] = {}
     scene_integrity_pre: Optional[Dict[str, Any]] = None
     scene_integrity_post: Optional[Dict[str, Any]] = None
+    abort_frame_snapshot: Optional[Dict[str, Any]] = None
     total_substeps = 0
 
     try:
@@ -451,6 +452,30 @@ def run_single_diagnostic_episode(
                 if abort_reason is not None:
                     termination_reason = abort_reason
                     failure_error = f"Control step {step_idx} aborted: {abort_reason}"
+                    offending: List[Dict[str, Any]] = []
+                    rq = raw_frame.get("q_rad") if isinstance(raw_frame, dict) else None
+                    if isinstance(rq, list) and len(rq) == 7:
+                        for j in range(7):
+                            vj = float(rq[j])
+                            lo = float(FRANKA_JOINT_LOWER_RAD[j])
+                            hi = float(FRANKA_JOINT_UPPER_RAD[j])
+                            if vj < lo:
+                                offending.append({"joint": f"panda_joint{j+1}", "side": "LOWER", "q_rad": vj, "limit_rad": lo, "margin_rad": round(vj - lo, 9)})
+                            elif vj > hi:
+                                offending.append({"joint": f"panda_joint{j+1}", "side": "UPPER", "q_rad": vj, "limit_rad": hi, "margin_rad": round(hi - vj, 9)})
+                    abort_frame_snapshot = {
+                        "step_idx": int(step_idx),
+                        "abort_reason": abort_reason,
+                        "offending_position_joints": offending,
+                        "q_rad": raw_frame.get("q_rad") if isinstance(raw_frame, dict) else None,
+                        "dq_rad_s": raw_frame.get("dq_rad_s") if isinstance(raw_frame, dict) else None,
+                        "q_target_rad": raw_frame.get("q_target_rad") if isinstance(raw_frame, dict) else None,
+                        "applied_torque_nm": raw_frame.get("applied_torque_nm") if isinstance(raw_frame, dict) else None,
+                        "contact_force_n": raw_frame.get("contact_force_n") if isinstance(raw_frame, dict) else None,
+                        "peg_tip_position_m": raw_frame.get("peg_tip_position_m") if isinstance(raw_frame, dict) else None,
+                        "hole_relative_position_m": raw_frame.get("hole_relative_position_m") if isinstance(raw_frame, dict) else None,
+                        "task_stage": raw_frame.get("task_stage") if isinstance(raw_frame, dict) else None,
+                    }
                     break
             if termination_reason == "COMPLETE_APPROACH":
                 scene_integrity_post = _run_stage_scene_integrity_check(
@@ -570,6 +595,7 @@ def run_single_diagnostic_episode(
         "scene_integrity_pre": scene_integrity_pre,
         "scene_integrity_post": scene_integrity_post,
         "configured_scene_params": startup_info.get("configured_scene_params"),
+        "abort_frame_snapshot": abort_frame_snapshot,
         "training_occurred": False,
     }
 

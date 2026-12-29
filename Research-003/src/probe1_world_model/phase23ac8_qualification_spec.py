@@ -51,6 +51,11 @@ class FullEpisodeQualificationSpec:
     min_required_insertion_depth_m: Optional[float] = None
     max_allowed_contact_force_n: Optional[float] = None
     max_allowed_altitude_error_m: Optional[float] = None
+    # Proposed (unapproved) values derived in Phase 2.3AC.9 from geometry, controller params, and ep01/v2.1 data.
+    proposed_min_required_insertion_depth_m: float = 0.0175
+    proposed_max_allowed_contact_force_n: float = 25.0
+    proposed_max_allowed_contact_force_impulse_n: float = 50.0
+    proposed_max_allowed_altitude_error_m: float = 0.050
     max_allowed_recovery_cycles: int = 5
     training_permitted: int = 0
     diagnostic_telemetry_subdir: str = DIAGNOSTIC_TELEMETRY_SUBDIR
@@ -65,10 +70,98 @@ class FullEpisodeQualificationSpec:
             pending.append("max_allowed_altitude_error_m")
         return pending
 
+    def proposed_thresholds_summary(self) -> Dict[str, Dict[str, Any]]:
+        return {
+            "min_required_insertion_depth_m": {
+                "proposed_value": self.proposed_min_required_insertion_depth_m,
+                "unit": "m",
+                "status": "REQUIRES_OWNER_APPROVAL",
+                "derivation": "0.5 * HoleFixtureSpec.hole_depth_m (0.035 m)",
+            },
+            "max_allowed_contact_force_n": {
+                "proposed_value": self.proposed_max_allowed_contact_force_n,
+                "proposed_impulse_ceiling_n": self.proposed_max_allowed_contact_force_impulse_n,
+                "unit": "N",
+                "status": "REQUIRES_OWNER_APPROVAL",
+                "derivation": "Existing controller excessive_force_threshold_n (25.0 N); 2.56x above ep01 p95 (9.77 N)",
+            },
+            "max_allowed_altitude_error_m": {
+                "proposed_value": self.proposed_max_allowed_altitude_error_m,
+                "unit": "m",
+                "status": "REQUIRES_OWNER_APPROVAL",
+                "derivation": "Existing v2.1 altitude_error_abort_m (0.050 m) applied post initial descent",
+            },
+        }
+
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
         d["owner_approval_pending"] = self.owner_approval_pending_thresholds()
+        d["proposed_thresholds"] = self.proposed_thresholds_summary()
         return d
+
+
+def check_insertion_depth(
+    peg_tip_z_m: float,
+    *,
+    hole_mouth_z_m: float = 0.035,
+    hole_depth_m: float = 0.035,
+    min_required_depth_m: float,
+) -> Dict[str, Any]:
+    """Fail-closed insertion-depth check based on physical hole geometry."""
+    if not all(isinstance(v, (int, float)) and math.isfinite(float(v)) for v in (peg_tip_z_m, hole_mouth_z_m, hole_depth_m, min_required_depth_m)):
+        return {"valid": False, "passed": False, "reason": "invalid_or_nonfinite_measurement"}
+    depth = float(hole_mouth_z_m) - float(peg_tip_z_m)
+    if depth > float(hole_depth_m) + 1e-4:
+        return {"valid": False, "passed": False, "depth_m": round(depth, 6), "reason": "floor_over_penetration"}
+    passed = depth >= float(min_required_depth_m)
+    return {
+        "valid": True,
+        "passed": passed,
+        "depth_m": round(depth, 6),
+        "threshold_m": float(min_required_depth_m),
+        "reason": None if passed else "insufficient_insertion_depth",
+    }
+
+
+def check_contact_force(
+    contact_force_n: Optional[List[float]],
+    *,
+    max_allowed_force_n: float,
+) -> Dict[str, Any]:
+    """Fail-closed Cartesian contact-force norm check (distinct from joint torque limits)."""
+    if not isinstance(contact_force_n, (list, tuple)) or len(contact_force_n) != 3:
+        return {"valid": False, "passed": False, "reason": "missing_or_invalid_contact_force"}
+    if not all(isinstance(v, (int, float)) and math.isfinite(float(v)) for v in contact_force_n):
+        return {"valid": False, "passed": False, "reason": "nonfinite_contact_force"}
+    norm_n = math.sqrt(sum(float(v) * float(v) for v in contact_force_n))
+    passed = norm_n <= float(max_allowed_force_n)
+    return {
+        "valid": True,
+        "passed": passed,
+        "force_norm_n": round(norm_n, 6),
+        "threshold_n": float(max_allowed_force_n),
+        "reason": None if passed else "contact_force_exceeded",
+    }
+
+
+def check_altitude_error(
+    peg_tip_z_m: float,
+    target_z_m: float,
+    *,
+    max_allowed_error_m: float,
+) -> Dict[str, Any]:
+    """Fail-closed vertical altitude-tracking error check."""
+    if not all(isinstance(v, (int, float)) and math.isfinite(float(v)) for v in (peg_tip_z_m, target_z_m, max_allowed_error_m)):
+        return {"valid": False, "passed": False, "reason": "invalid_or_nonfinite_altitude"}
+    err_m = abs(float(peg_tip_z_m) - float(target_z_m))
+    passed = err_m <= float(max_allowed_error_m)
+    return {
+        "valid": True,
+        "passed": passed,
+        "altitude_error_m": round(err_m, 6),
+        "threshold_m": float(max_allowed_error_m),
+        "reason": None if passed else "altitude_error_exceeded",
+    }
 
 
 PHASE23AC8_QUALIFICATION_SPEC = FullEpisodeQualificationSpec()

@@ -250,7 +250,8 @@ def load_and_verify_arm_b_manifest(
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Arm B manifest not found: {manifest_path}")
     raw_bytes = manifest_path.read_bytes()
-    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+    # Normalize CRLF -> LF so manifest SHA-256 is invariant under .gitattributes eol=crlf checkouts.
+    actual_sha = hashlib.sha256(raw_bytes.replace(b"\r\n", b"\n")).hexdigest()
     if expected_sha256 is not None and actual_sha.lower() != expected_sha256.lower():
         raise ValueError(
             f"Arm B manifest SHA-256 mismatch: expected {expected_sha256}, got {actual_sha}."

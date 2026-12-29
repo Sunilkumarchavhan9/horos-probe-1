@@ -129,6 +129,17 @@ def test_load_and_verify_arm_b_manifest_and_rejections(tmp_path: Path) -> None:
     assert loaded["episode_spec"]["episode_id"] == EP_B_ID
     assert loaded["manifest_sha256"] == ARM_B_MANIFEST_SHA256
 
+    # Verify CRLF checkout invariance (.gitattributes uses '*.json text eol=crlf').
+    crlf_copy = tmp_path / "arm_b_crlf.json"
+    crlf_copy.write_bytes(DEFAULT_ARM_B_MANIFEST_PATH.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    loaded_crlf = load_and_verify_arm_b_manifest(
+        crlf_copy,
+        expected_sha256=ARM_B_MANIFEST_SHA256,
+        episode_id=EP_B_ID,
+        controller_version=CONTROLLER_VERSION_V2,
+    )
+    assert loaded_crlf["manifest_sha256"] == ARM_B_MANIFEST_SHA256
+
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         load_and_verify_arm_b_manifest(
             DEFAULT_ARM_B_MANIFEST_PATH,

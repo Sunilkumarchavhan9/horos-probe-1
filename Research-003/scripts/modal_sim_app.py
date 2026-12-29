@@ -89,6 +89,8 @@ def run_probe1_smoke_test_remote_fn(
     controller_version: str = "probe1_controller_v1",
     arm_b_manifest_path: str = "",
     expected_arm_b_manifest_sha256: str = "",
+    diagnostic_mode: bool = False,
+    max_control_steps: Optional[int] = None,
 ) -> Dict[str, Any]:  # pragma: no cover - executes inside Modal container
     """Module-scope Modal worker entrypoint (registered with serialized=False)."""
     sim_outputs_vol = modal.Volume.from_name(MODAL_SIM_OUTPUTS_VOLUME_NAME) if modal is not None else None
@@ -120,6 +122,8 @@ def run_probe1_smoke_test_remote_fn(
         controller_version=controller_version,
         arm_b_manifest_path=arm_b_manifest_path,
         expected_arm_b_manifest_sha256=expected_arm_b_manifest_sha256,
+        diagnostic_mode=diagnostic_mode,
+        max_control_steps=max_control_steps,
     )
 
 
@@ -467,6 +471,8 @@ def classify_phase23p_single_episode_result(
     require_persisted: bool = False,
     expected_episode_id: str = "p16_nominal_approach_00",
     expected_controller_version: Optional[str] = None,
+    diagnostic_mode: bool = False,
+    expected_max_control_steps: Optional[int] = None,
 ) -> Tuple[str, list[str]]:
     """Fail-closed parent classification for Phase 2.3P single-episode reports."""
     errors: list[str] = []
@@ -483,6 +489,24 @@ def classify_phase23p_single_episode_result(
         )
     if report.get("training_occurred") is not False:
         errors.append("training_occurred must be strictly False.")
+    if diagnostic_mode:
+        if report.get("persisted") is not False:
+            errors.append("diagnostic_mode report must have persisted=False.")
+        if report.get("diagnostic_mode") is not True:
+            errors.append("diagnostic_mode must be True in report.")
+        cap = expected_max_control_steps if expected_max_control_steps is not None else 200
+        steps = report.get("completed_control_steps")
+        if not isinstance(steps, int) or steps < 0 or steps > cap:
+            errors.append(f"Expected 0 <= completed_control_steps <= {cap}, got {steps!r}.")
+        status = report.get("status")
+        allowed = (
+            ("DIAGNOSTIC_COMPLETED_GRACEFUL", "DIAGNOSTIC_COMPLETED_WITH_FORCED_EXIT")
+            if allow_forced_exit
+            else ("DIAGNOSTIC_COMPLETED_GRACEFUL",)
+        )
+        if status not in allowed:
+            errors.append(f"Disallowed or aborted diagnostic status: {status!r}.")
+        return (str(status), []) if not errors else ("BLOCKED", errors)
     if report.get("completed_control_steps") != 400:
         errors.append(f"Expected 400 completed_control_steps, got {report.get('completed_control_steps')!r}.")
     if report.get("physics_substeps_executed") != 2000:
@@ -733,6 +757,8 @@ def build_modal_worker_command(
     controller_version: str = "probe1_controller_v1",
     arm_b_manifest_path: str = "",
     expected_arm_b_manifest_sha256: str = "",
+    diagnostic_mode: bool = False,
+    max_control_steps: Optional[int] = None,
 ) -> Tuple[list[str], str, Dict[str, str]]:
     """Build the remote subprocess command, report filename, and env overrides for a Modal job_kind."""
     env_overrides: Dict[str, str] = {}
@@ -912,10 +938,13 @@ def build_modal_worker_command(
         if not clean_ep_id:
             raise ValueError("episode_id must be non-empty for phase23p_single_episode.")
         clean_ctrl_ver = str(controller_version).strip()
-        if clean_ctrl_ver not in ("probe1_controller_v1", "probe1_controller_v2"):
+        allowed_ctrl_vers = ("probe1_controller_v1", "probe1_controller_v2", "probe1_controller_v2_1")
+        if clean_ctrl_ver not in allowed_ctrl_vers:
             raise ValueError(
-                f"Unsupported controller_version {clean_ctrl_ver!r}; allowed: ('probe1_controller_v1', 'probe1_controller_v2')."
+                f"Unsupported controller_version {clean_ctrl_ver!r}; allowed: {allowed_ctrl_vers!r}."
             )
+        if diagnostic_mode and output_dir:
+            raise ValueError("diagnostic_mode forbids remote output_dir / artifact persistence.")
         cmd = [
             sys.executable,
             "Research-003/src/probe1_world_model/phase23p_single_episode_collector.py",
@@ -929,7 +958,12 @@ def build_modal_worker_command(
         if owner_authorized:
             cmd.append("--owner-authorized")
         cmd.extend(["--execution-authorized", str(int(execution_authorized))])
-        if output_dir:
+        if diagnostic_mode:
+            eff_steps = int(max_control_steps) if max_control_steps is not None else 200
+            if not (1 <= eff_steps <= 400):
+                raise ValueError(f"max_control_steps must be in [1, 400] for diagnostic_mode, got {eff_steps}.")
+            cmd.extend(["--diagnostic-mode", "--max-control-steps", str(eff_steps)])
+        elif output_dir:
             cmd.extend(
                 [
                     "--approve-remote-artifact-write",
@@ -944,7 +978,8 @@ def build_modal_worker_command(
         if str(expected_arm_b_manifest_sha256).strip():
             cmd.extend(["--expected-arm-b-manifest-sha256", str(expected_arm_b_manifest_sha256).strip()])
         env_overrides.update({"ENABLE_CAMERAS": "0", "XR": "0", "LIVESTREAM": "0", "PYTHONUNBUFFERED": "1"})
-        return cmd, f"{clean_ep_id}.json", env_overrides
+        report_name = f"{clean_ep_id}_diagnostic_{clean_ctrl_ver}.json" if diagnostic_mode else f"{clean_ep_id}.json"
+        return cmd, report_name, env_overrides
     if job_kind == "smoke_test":
         cmd = [
             sys.executable,
@@ -1213,6 +1248,8 @@ def _execute_remote_worker(
     controller_version: str = "probe1_controller_v1",
     arm_b_manifest_path: str = "",
     expected_arm_b_manifest_sha256: str = "",
+    diagnostic_mode: bool = False,
+    max_control_steps: Optional[int] = None,
 ) -> Dict[str, Any]:
         """Execute Phase 0.3B/0.3F/0.3G qualification on Modal L40S only after explicit approval."""
         import subprocess
@@ -1304,6 +1341,8 @@ def _execute_remote_worker(
             controller_version=controller_version,
             arm_b_manifest_path=arm_b_manifest_path,
             expected_arm_b_manifest_sha256=expected_arm_b_manifest_sha256,
+            diagnostic_mode=diagnostic_mode,
+            max_control_steps=max_control_steps,
         )
         sub_env = os.environ.copy()
         sub_env.update(env_overrides)
@@ -1489,9 +1528,11 @@ def _execute_remote_worker(
                 qualification_classification, report_validation_errors = classify_phase23p_single_episode_result(
                     parsed_inline,
                     allow_forced_exit=allow_forced_exit,
-                    require_persisted=bool(approve_remote_artifact_write),
+                    require_persisted=bool(approve_remote_artifact_write and not diagnostic_mode),
                     expected_episode_id=episode_id,
                     expected_controller_version=controller_version,
+                    diagnostic_mode=diagnostic_mode,
+                    expected_max_control_steps=max_control_steps,
                 )
             else:
                 qualification_classification, report_validation_errors = classify_phase23_result(
@@ -1532,9 +1573,11 @@ def _execute_remote_worker(
                     qualification_classification, report_validation_errors = classify_phase23p_single_episode_result(
                         report_payload,
                         allow_forced_exit=allow_forced_exit,
-                        require_persisted=bool(approve_remote_artifact_write),
+                        require_persisted=bool(approve_remote_artifact_write and not diagnostic_mode),
                         expected_episode_id=episode_id,
                         expected_controller_version=controller_version,
+                        diagnostic_mode=diagnostic_mode,
+                        expected_max_control_steps=max_control_steps,
                     )
                 else:
                     qualification_classification, report_validation_errors = classify_phase23_result(
@@ -1665,9 +1708,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     parser.add_argument(
         "--controller-version",
-        choices=("probe1_controller_v1", "probe1_controller_v2"),
+        choices=("probe1_controller_v1", "probe1_controller_v2", "probe1_controller_v2_1"),
         default="probe1_controller_v1",
         help="Explicit controller version for phase23p_single_episode (no implicit fallback).",
+    )
+    parser.add_argument(
+        "--diagnostic-mode",
+        action="store_true",
+        help="Bounded diagnostic-only mode (no dataset persistence; defaults to 200 control steps).",
+    )
+    parser.add_argument(
+        "--max-control-steps",
+        type=int,
+        default=None,
+        help="Explicit step cap (1..400) for --diagnostic-mode (defaults to 200).",
     )
     parser.add_argument(
         "--arm-b-manifest-path",
@@ -1742,6 +1796,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
 
     if plan.get("dry_run", True):
+        if job_cfg.job_kind == "phase23p_single_episode":
+            plan["controller_version"] = str(args.controller_version).strip()
+            plan["episode_id"] = str(args.episode_id).strip()
+            plan["diagnostic_mode"] = bool(args.diagnostic_mode)
+            if args.diagnostic_mode:
+                plan["max_control_steps"] = int(args.max_control_steps) if args.max_control_steps is not None else 200
+                plan["remote_artifact_write_permitted"] = False
+            else:
+                plan["max_control_steps"] = 400
         print(json.dumps(plan, indent=2))
         return 0
 
@@ -1878,6 +1941,32 @@ def main(argv: Optional[list[str]] = None) -> int:
         spawn_kwargs["execution_authorized"] = 1
         spawn_kwargs["episode_id"] = str(args.episode_id).strip()
         spawn_kwargs["controller_version"] = str(args.controller_version).strip()
+        if args.diagnostic_mode:
+            if gate.approve_remote_artifact_write:
+                print(
+                    json.dumps(
+                        {
+                            "status": "BLOCKED",
+                            "reason": "--diagnostic-mode forbids --approve-remote-artifact-write.",
+                        },
+                        indent=2,
+                    )
+                )
+                return 1
+            eff_steps = int(args.max_control_steps) if args.max_control_steps is not None else 200
+            if not (1 <= eff_steps <= 400):
+                print(
+                    json.dumps(
+                        {
+                            "status": "BLOCKED",
+                            "reason": f"--max-control-steps must be in [1, 400], got {eff_steps}.",
+                        },
+                        indent=2,
+                    )
+                )
+                return 1
+            spawn_kwargs["diagnostic_mode"] = True
+            spawn_kwargs["max_control_steps"] = eff_steps
         if str(args.arm_b_manifest_path).strip():
             spawn_kwargs["arm_b_manifest_path"] = str(args.arm_b_manifest_path).strip()
         if str(args.expected_arm_b_manifest_sha256).strip():
@@ -1920,9 +2009,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             cls, rep_errs = classify_phase23p_single_episode_result(
                 result.get("inline_qualification_report"),
                 allow_forced_exit=bool(args.allow_forced_exit),
-                require_persisted=bool(gate.approve_remote_artifact_write),
+                require_persisted=bool(gate.approve_remote_artifact_write and not args.diagnostic_mode),
                 expected_episode_id=str(args.episode_id).strip(),
                 expected_controller_version=str(args.controller_version).strip(),
+                diagnostic_mode=bool(args.diagnostic_mode),
+                expected_max_control_steps=(
+                    int(args.max_control_steps) if args.max_control_steps is not None else (200 if args.diagnostic_mode else None)
+                ),
             )
         else:
             cls, rep_errs = classify_phase23_result(

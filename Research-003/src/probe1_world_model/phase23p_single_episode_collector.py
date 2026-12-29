@@ -15,6 +15,7 @@ This module enforces:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -231,6 +232,75 @@ def _run_stage_scene_integrity_check(
     )
 
 
+ARM_B_MANIFEST_SCHEMA = "probe1_phase23ac_ab_manifest_v1.0"
+DEFAULT_ARM_B_MANIFEST_PATH = (
+    Path(__file__).resolve().parents[2] / "reports" / "phase2_3" / "phase23ac_arm_b_manifest.json"
+)
+ARM_B_MANIFEST_SHA256 = "254766cdcff8668d02f0a45b3f34f7a7385fd7021702db6b5d768efd75907ca1"
+
+
+def load_and_verify_arm_b_manifest(
+    manifest_path: Path,
+    *,
+    expected_sha256: Optional[str] = None,
+    episode_id: str,
+    controller_version: str,
+) -> Dict[str, Any]:
+    """Load and strictly verify the isolated versioned Arm B experiment manifest."""
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Arm B manifest not found: {manifest_path}")
+    raw_bytes = manifest_path.read_bytes()
+    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+    if expected_sha256 is not None and actual_sha.lower() != expected_sha256.lower():
+        raise ValueError(
+            f"Arm B manifest SHA-256 mismatch: expected {expected_sha256}, got {actual_sha}."
+        )
+    doc = json.loads(raw_bytes.decode("utf-8"))
+    if doc.get("schema_version") != ARM_B_MANIFEST_SCHEMA:
+        raise ValueError(f"Unexpected Arm B manifest schema_version: {doc.get('schema_version')!r}.")
+    if doc.get("frozen_canonical_manifest_modified") is not False:
+        raise ValueError("Arm B manifest must attest frozen_canonical_manifest_modified=False.")
+    ep = doc.get("arm_b_episode")
+    if not isinstance(ep, dict):
+        raise ValueError("Arm B manifest missing 'arm_b_episode' object.")
+    if ep.get("episode_id") != episode_id:
+        raise ValueError(
+            f"Arm B manifest episode mismatch: manifest={ep.get('episode_id')!r}, requested={episode_id!r}."
+        )
+    if ep.get("controller_version") != controller_version:
+        raise ValueError(
+            f"Arm B manifest controller_version mismatch: manifest={ep.get('controller_version')!r}, "
+            f"requested={controller_version!r}."
+        )
+    prov = resolve_controller_provenance(controller_version)
+    if ep.get("controller_commit") != prov["controller_commit"]:
+        raise ValueError(
+            f"Arm B controller_commit mismatch: manifest={ep.get('controller_commit')!r}, "
+            f"actual={prov['controller_commit']!r}."
+        )
+    if ep.get("controller_implementation_sha256") != prov["controller_implementation_sha256"]:
+        raise ValueError(
+            f"Arm B controller_implementation_sha256 mismatch: "
+            f"manifest={ep.get('controller_implementation_sha256')!r}, "
+            f"actual={prov['controller_implementation_sha256']!r}."
+        )
+    if int(ep.get("horizon_steps", -1)) != EXPECTED_CONTROL_STEPS:
+        raise ValueError(f"Expected horizon_steps={EXPECTED_CONTROL_STEPS}, got {ep.get('horizon_steps')!r}.")
+    if float(ep.get("peg_mass_kg", -1.0)) <= 0.0:
+        raise ValueError(f"Invalid peg_mass_kg: {ep.get('peg_mass_kg')!r}.")
+    s_mu = float(ep.get("static_friction", -1.0))
+    d_mu = float(ep.get("dynamic_friction", -1.0))
+    if not (0.0 <= d_mu <= s_mu):
+        raise ValueError(f"Invalid friction values: static={s_mu}, dynamic={d_mu}.")
+    return {
+        "episode_spec": dict(ep),
+        "manifest_sha256": actual_sha,
+        "manifest_path": str(manifest_path),
+        "controller_provenance": prov,
+        "baseline_provenance": doc.get("baseline_provenance"),
+    }
+
+
 def run_single_diagnostic_episode(
     *,
     episode_id: str = TARGET_EPISODE_ID,
@@ -247,6 +317,8 @@ def run_single_diagnostic_episode(
     require_zero_initial_velocity: bool = False,
     require_scene_integrity_validation: bool = False,
     controller_version: str = CONTROLLER_VERSION_V1,
+    arm_b_manifest_path: Optional[Path] = None,
+    expected_arm_b_manifest_sha256: Optional[str] = None,
     exit_fn: Callable[[int], Any] = os._exit,
 ) -> Dict[str, Any]:
     """Execute exactly one canonical Franka diagnostic episode with fail-closed gates."""
@@ -262,32 +334,60 @@ def run_single_diagnostic_episode(
     if approve_remote_artifact_write and output_path is not None and output_path.exists():
         raise FileExistsError(f"Refusing to overwrite existing episode artifact: {output_path}")
 
-    gate_cfg = SingleEpisodeGateConfig(
-        episode_id=episode_id,
-        manifest_path=manifest_path,
-        expected_manifest_sha256=expected_manifest_sha256,
-        expected_horizon_steps=EXPECTED_CONTROL_STEPS,
-        owner_authorized=owner_authorized,
-        approve_remote_artifact_write=approve_remote_artifact_write,
-        training_permitted=training_permitted,
-        execution_authorized=execution_authorized,
-    )
-    auth = evaluate_single_episode_authorization(gate_cfg)
-    if auth["status"] != "READY_FOR_SINGLE_EPISODE_EXECUTION":
-        return {
-            "status": auth["status"],
-            "episode_id": episode_id,
-            "manifest_integrity": auth["manifest_integrity"],
-            "completed_control_steps": 0,
-            "physics_substeps_executed": 0,
-            "observation_frame_count": 0,
-            "persisted": False,
-            "training_occurred": False,
-            "approve_remote_artifact_write": bool(approve_remote_artifact_write),
-            "termination_reason": "EXECUTION_NOT_AUTHORIZED",
-        }
-
-    ep_spec = auth["episode_spec"]
+    if arm_b_manifest_path is not None:
+        verified_arm_b = load_and_verify_arm_b_manifest(
+            Path(arm_b_manifest_path),
+            expected_sha256=expected_arm_b_manifest_sha256,
+            episode_id=episode_id,
+            controller_version=controller_version,
+        )
+        if not owner_authorized or int(execution_authorized) != 1:
+            return {
+                "status": "EXECUTION_NOT_AUTHORIZED",
+                "episode_id": episode_id,
+                "controller_version": controller_version,
+                "manifest_integrity": {
+                    "verified": True,
+                    "configured_sha256": verified_arm_b["manifest_sha256"],
+                    "source": "arm_b_experiment_manifest",
+                },
+                "completed_control_steps": 0,
+                "physics_substeps_executed": 0,
+                "observation_frame_count": 0,
+                "persisted": False,
+                "training_occurred": False,
+                "approve_remote_artifact_write": bool(approve_remote_artifact_write),
+                "termination_reason": "EXECUTION_NOT_AUTHORIZED",
+            }
+        ep_spec = verified_arm_b["episode_spec"]
+        manifest_sha_recorded = verified_arm_b["manifest_sha256"]
+    else:
+        gate_cfg = SingleEpisodeGateConfig(
+            episode_id=episode_id,
+            manifest_path=manifest_path,
+            expected_manifest_sha256=expected_manifest_sha256,
+            expected_horizon_steps=EXPECTED_CONTROL_STEPS,
+            owner_authorized=owner_authorized,
+            approve_remote_artifact_write=approve_remote_artifact_write,
+            training_permitted=training_permitted,
+            execution_authorized=execution_authorized,
+        )
+        auth = evaluate_single_episode_authorization(gate_cfg)
+        if auth["status"] != "READY_FOR_SINGLE_EPISODE_EXECUTION":
+            return {
+                "status": auth["status"],
+                "episode_id": episode_id,
+                "manifest_integrity": auth["manifest_integrity"],
+                "completed_control_steps": 0,
+                "physics_substeps_executed": 0,
+                "observation_frame_count": 0,
+                "persisted": False,
+                "training_occurred": False,
+                "approve_remote_artifact_write": bool(approve_remote_artifact_write),
+                "termination_reason": "EXECUTION_NOT_AUTHORIZED",
+            }
+        ep_spec = auth["episode_spec"]
+        manifest_sha_recorded = expected_manifest_sha256
     active_backend = (
         backend
         if backend is not None
@@ -390,7 +490,7 @@ def run_single_diagnostic_episode(
         "controller_version": ctrl_prov["controller_version"],
         "controller_source_path": ctrl_prov["controller_source_path"],
         "controller_implementation_sha256": ctrl_prov["controller_implementation_sha256"],
-        "manifest_plan_sha256": expected_manifest_sha256,
+        "manifest_plan_sha256": manifest_sha_recorded,
         "episode_spec": ep_spec,
         "control_hz": int(ep_spec["control_hz"]),
         "obs_hz": int(ep_spec["obs_hz"]),
@@ -450,7 +550,7 @@ def run_single_diagnostic_episode(
         "controller_version": ctrl_prov["controller_version"],
         "controller_source_path": ctrl_prov["controller_source_path"],
         "controller_implementation_sha256": ctrl_prov["controller_implementation_sha256"],
-        "manifest_plan_sha256": expected_manifest_sha256,
+        "manifest_plan_sha256": manifest_sha_recorded,
         "completed_control_steps": len(frames),
         "physics_substeps_executed": total_substeps,
         "observation_frame_count": len(obs_indices),
@@ -497,6 +597,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         choices=ALLOWED_CONTROLLER_VERSIONS,
         default=CONTROLLER_VERSION_V1,
     )
+    parser.add_argument("--arm-b-manifest-path", type=Path, default=None)
+    parser.add_argument("--expected-arm-b-manifest-sha256", type=str, default=None)
     args = parser.parse_args(argv)
 
     res = run_single_diagnostic_episode(
@@ -509,6 +611,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         enforce_velocity_limit_abort=bool(args.enforce_velocity_limit_abort),
         require_scene_integrity_validation=bool(args.require_scene_integrity_validation),
         controller_version=str(args.controller_version),
+        arm_b_manifest_path=args.arm_b_manifest_path,
+        expected_arm_b_manifest_sha256=args.expected_arm_b_manifest_sha256,
     )
     print(json.dumps(res, indent=2), flush=True)
     return 0 if str(res["status"]).startswith("EPISODE_COLLECTED_") else 2

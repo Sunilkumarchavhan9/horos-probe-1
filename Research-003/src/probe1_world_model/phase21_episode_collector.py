@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import math
 import os
 import sys
 import threading
@@ -43,6 +44,7 @@ from probe1_3d.isaac_live_scene import (
     PegRigidBodySpec,
     attach_peg_to_hand_usd,
     compute_expected_peg_pose_from_hand,
+    compute_peg_endpoints_w,
     compute_peg_tip_pos_w,
     compute_peg_tip_velocity_w,
     extract_filtered_peg_wall_contact_force,
@@ -622,6 +624,9 @@ class IsaacLabFrankaBackend:
             self._episode_hole_offset_xy = (0.0, 0.0)
         self._episode_action_scale = float(episode_spec.get("action_scale_m_rad", 0.015))
         self._sim_step_count = 0
+        self._episode_start_sim_time_ns = 0
+        self._prev_frame_timestamp_ns: Optional[int] = None
+        self._prev_substep_timestamp_ns: Optional[int] = None
         self._last_q_target = FRANKA_HOME_Q_RAD.copy()
         data = getattr(self._franka, "data", None)
         return {
@@ -678,16 +683,28 @@ class IsaacLabFrankaBackend:
             p0_lin = _to_float_list(getattr(pdata0, "root_lin_vel_w", None), 3)
             p0_ang = _to_float_list(getattr(pdata0, "root_ang_vel_w", None), 3)
             if p0_pos is not None and p0_quat is not None:
-                pre_peg_tip_pos = compute_peg_tip_pos_w(np.asarray(p0_pos), np.asarray(p0_quat))
-                if p0_lin is not None and p0_ang is not None:
-                    pre_peg_tip_vel = compute_peg_tip_velocity_w(
-                        np.asarray(p0_lin), np.asarray(p0_ang), np.asarray(p0_quat)
-                    )
+                try:
+                    pre_peg_tip_pos = compute_peg_tip_pos_w(np.asarray(p0_pos), np.asarray(p0_quat))
+                    if p0_lin is not None and p0_ang is not None:
+                        pre_peg_tip_vel = compute_peg_tip_velocity_w(
+                            np.asarray(p0_lin), np.asarray(p0_ang), np.asarray(p0_quat)
+                        )
+                except ValueError:
+                    pre_peg_tip_pos = None
+                    pre_peg_tip_vel = None
         self._mark("controller_observation_done")
 
-        # Invoke the canonical Smoke-25 controller (NO compute_step check, NO _last_q_target fallback!).
+        # Invoke the canonical controller; for V2.1 consume compute_safe_action()
+        # directly to preserve target_altitude_m and diagnostics with a single call.
         self._mark("controller_compute_action_start")
-        q_target_arr, task_stage, operational_mode = self._controller.compute_action(
+        pre_control_sim_time_ns = int(round(self._sim_step_count * self.physics_dt_s * 1e9))
+        controller_target_altitude_m: Optional[float] = None
+        controller_state: Optional[str] = None
+        altitude_hold_active: Optional[bool] = None
+        insertion_allowed: Optional[bool] = None
+        commanded_cartesian_delta_m: Optional[List[float]] = None
+
+        common_ctrl_kwargs = dict(
             step_idx=int(step_idx),
             num_steps=int(self._episode_num_steps),
             q_curr=np.asarray(q_cur, dtype=np.float32),
@@ -699,6 +716,26 @@ class IsaacLabFrankaBackend:
             peg_tip_velocity_m_s=pre_peg_tip_vel,
             contact_sensor_valid=(c_force is not None),
         )
+        if (
+            self.controller_version == CONTROLLER_VERSION_V2_1
+            and callable(getattr(self._controller, "compute_safe_action", None))
+        ):
+            step_res = self._controller.compute_safe_action(**common_ctrl_kwargs)
+            q_target_arr = step_res.q_target
+            task_stage = step_res.task_stage
+            operational_mode = step_res.operational_mode
+            if getattr(step_res, "target_altitude_m", None) is not None:
+                controller_target_altitude_m = float(step_res.target_altitude_m)
+            controller_state = getattr(step_res, "controller_state", None)
+            altitude_hold_active = getattr(step_res, "altitude_hold_active", None)
+            insertion_allowed = getattr(step_res, "insertion_allowed", None)
+            cmd_delta = getattr(step_res, "commanded_cartesian_delta_m", None)
+            if cmd_delta is not None:
+                commanded_cartesian_delta_m = [float(x) for x in cmd_delta]
+        else:
+            q_target_arr, task_stage, operational_mode = self._controller.compute_action(
+                **common_ctrl_kwargs
+            )
         self._controller_invocation_count += 1
         self._mark("controller_compute_action_done")
 
@@ -719,8 +756,10 @@ class IsaacLabFrankaBackend:
         action_tensor = build_arm_hold_target_tensor(q_tgt, raw_joint_pos)
         self._mark("controller_action_validation_done")
 
-        # Apply arm-only tensor target and advance physics substeps at 500 Hz.
-        for _ in range(substeps):
+        # Apply arm-only tensor target, advance physics substeps at 500 Hz,
+        # and capture filtered wall contact force after each physics substep.
+        substep_contact_forces: List[Dict[str, Any]] = []
+        for substep_i in range(substeps):
             if hasattr(self._franka, "set_joint_position_target"):
                 _apply_arm_joint_position_target(self._franka, action_tensor, arm_joint_ids)
             if self._scene is not None and hasattr(self._scene, "write_data_to_sim"):
@@ -729,6 +768,56 @@ class IsaacLabFrankaBackend:
             if self._scene is not None and hasattr(self._scene, "update"):
                 self._scene.update(self.physics_dt_s)
             self._sim_step_count += 1
+            sub_ts_ns = int(round(self._sim_step_count * self.physics_dt_s * 1e9))
+            prev_sub_ts = (
+                self._prev_substep_timestamp_ns
+                if self._prev_substep_timestamp_ns is not None
+                else self._episode_start_sim_time_ns
+            )
+            sub_dt_s = float(sub_ts_ns - prev_sub_ts) * 1e-9
+            self._prev_substep_timestamp_ns = sub_ts_ns
+            sub_wall = (
+                extract_filtered_peg_wall_contact_force(self._contact_sensor)
+                if self._contact_sensor is not None
+                else {"passed": False, "status": "UNAVAILABLE", "source": "no_contact_sensor", "net_wall_force_n": None}
+            )
+            if sub_wall.get("passed") and sub_wall.get("net_wall_force_n") is not None:
+                sub_vec = [float(x) for x in sub_wall["net_wall_force_n"]]
+                substep_contact_forces.append(
+                    {
+                        "substep_idx": int(substep_i),
+                        "simulation_step": int(self._sim_step_count),
+                        "timestamp_ns": sub_ts_ns,
+                        "dt_s": sub_dt_s,
+                        "contact_force_n": sub_vec,
+                        "contact_force_norm_n": float(sub_wall.get("force_norm_n", math.sqrt(sum(v * v for v in sub_vec)))),
+                        "per_filter_vectors_n": sub_wall.get("per_filter_vectors_n"),
+                        "per_filter_norms_n": sub_wall.get("per_filter_norms_n"),
+                        "filter_names": sub_wall.get("filter_names"),
+                        "source": str(sub_wall.get("source", "force_matrix_w")),
+                        "coordinate_frame": str(sub_wall.get("coordinate_frame", "world")),
+                        "units": str(sub_wall.get("units", "N")),
+                        "status": "AVAILABLE",
+                    }
+                )
+            else:
+                substep_contact_forces.append(
+                    {
+                        "substep_idx": int(substep_i),
+                        "simulation_step": int(self._sim_step_count),
+                        "timestamp_ns": sub_ts_ns,
+                        "dt_s": sub_dt_s,
+                        "contact_force_n": None,
+                        "contact_force_norm_n": None,
+                        "per_filter_vectors_n": None,
+                        "per_filter_norms_n": None,
+                        "filter_names": None,
+                        "source": str(sub_wall.get("source", "unavailable")),
+                        "coordinate_frame": "world",
+                        "units": "N",
+                        "status": str(sub_wall.get("status", "UNAVAILABLE")),
+                    }
+                )
         self._mark("controller_action_apply_done")
 
         # Read post-step raw articulation measurements.
@@ -742,51 +831,127 @@ class IsaacLabFrankaBackend:
         computed_trq = _to_float_list(getattr(post_data, "computed_torque", None), 7)
         wrench_6d = None  # 6-axis wrist F/T sensor not attached in current scene.
 
+        # Simulation timestamp & exact frame dt_s derived from validated adjacent timestamps.
+        frame_timestamp_ns = int(round(self._sim_step_count * self.physics_dt_s * 1e9))
+        prev_frame_ts = (
+            self._prev_frame_timestamp_ns
+            if self._prev_frame_timestamp_ns is not None
+            else self._episode_start_sim_time_ns
+        )
+        if frame_timestamp_ns <= prev_frame_ts:
+            raise ValueError(
+                f"Non-increasing simulation timestamp: current={frame_timestamp_ns}, prev={prev_frame_ts}"
+            )
+        frame_dt_s = float(frame_timestamp_ns - prev_frame_ts) * 1e-9
+        self._prev_frame_timestamp_ns = frame_timestamp_ns
+
         peg_tip_pos: Optional[List[float]] = None
         peg_tip_vel: Optional[List[float]] = None
+        peg_tip_lateral_speed_m_s: Optional[float] = None
+        peg_tip_axial_vel_m_s: Optional[float] = None
+        peg_ang_vel_rad_s: Optional[List[float]] = None
         hole_rel_pos: Optional[List[float]] = None
+        radial_alignment_err_m: Optional[float] = None
+        insertion_depth_m: Optional[float] = None
+        peg_root_quat_wxyz: Optional[List[float]] = None
+        peg_axis_z_world: Optional[List[float]] = None
+        peg_pointing_down_in_world: Optional[bool] = None
+        peg_axis_error_rad: Optional[float] = None
         if self._peg is not None and getattr(self._peg, "data", None) is not None:
             pdata = self._peg.data
             p_pos = _to_float_list(getattr(pdata, "root_pos_w", None), 3)
             p_quat = _to_float_list(getattr(pdata, "root_quat_w", None), 4)
             p_lin = _to_float_list(getattr(pdata, "root_lin_vel_w", None), 3)
             p_ang = _to_float_list(getattr(pdata, "root_ang_vel_w", None), 3)
+            if p_ang is not None:
+                peg_ang_vel_rad_s = [float(x) for x in p_ang]
             if p_pos is not None and p_quat is not None:
-                tip = compute_peg_tip_pos_w(np.asarray(p_pos), np.asarray(p_quat))
-                peg_tip_pos = [float(x) for x in tip]
-                hole_rel_pos = [
-                    peg_tip_pos[0] - hole_mouth[0],
-                    peg_tip_pos[1] - hole_mouth[1],
-                    peg_tip_pos[2] - hole_mouth[2],
-                ]
-                if p_lin is not None and p_ang is not None:
-                    vtip = compute_peg_tip_velocity_w(np.asarray(p_lin), np.asarray(p_ang), np.asarray(p_quat))
-                    peg_tip_vel = [float(x) for x in vtip]
+                try:
+                    endpoints = compute_peg_endpoints_w(np.asarray(p_pos), np.asarray(p_quat))
+                    tip = endpoints["insertion_tip_w"]
+                    peg_tip_pos = [float(x) for x in tip]
+                    peg_root_quat_wxyz = [float(x) for x in endpoints["peg_root_quat_wxyz"]]
+                    peg_axis_z_world = [float(x) for x in endpoints["peg_axis_z_world"]]
+                    peg_pointing_down_in_world = bool(endpoints["pointing_down_in_world"])
+                    peg_axis_error_rad = float(endpoints["peg_axis_error_rad"])
+                    hole_rel_pos = [
+                        peg_tip_pos[0] - hole_mouth[0],
+                        peg_tip_pos[1] - hole_mouth[1],
+                        peg_tip_pos[2] - hole_mouth[2],
+                    ]
+                    radial_alignment_err_m = float(math.hypot(hole_rel_pos[0], hole_rel_pos[1]))
+                    insertion_depth_m = float(hole_mouth[2] - peg_tip_pos[2])
+                    if p_lin is not None and p_ang is not None:
+                        vtip = compute_peg_tip_velocity_w(
+                            np.asarray(p_lin), np.asarray(p_ang), np.asarray(peg_root_quat_wxyz)
+                        )
+                        peg_tip_vel = [float(x) for x in vtip]
+                        peg_tip_lateral_speed_m_s = float(math.hypot(peg_tip_vel[0], peg_tip_vel[1]))
+                        peg_tip_axial_vel_m_s = float(peg_tip_vel[2])
+                except ValueError:
+                    # Invalid/zero-norm quaternion remains None (fail-closed, never fabricated).
+                    pass
+
+        post_step_altitude_error_m: Optional[float] = None
+        if controller_target_altitude_m is not None and peg_tip_pos is not None:
+            post_step_altitude_error_m = abs(float(peg_tip_pos[2]) - float(controller_target_altitude_m))
+
+        last_sub_cf = substep_contact_forces[-1]["contact_force_n"] if substep_contact_forces else None
+        utc_ts = datetime.now(timezone.utc).isoformat()
+        ctrl_in_cf = c_force
+        ctrl_in_cf_norm = (
+            float(math.sqrt(sum(v * v for v in ctrl_in_cf))) if ctrl_in_cf is not None else None
+        )
 
         return {
-            "timestamp_ns": int(round(self._sim_step_count * self.physics_dt_s * 1e9)),
+            "timestamp_ns": frame_timestamp_ns,
+            "dt_s": frame_dt_s,
+            "utc_timestamp": utc_ts,
+            "altitude_target_timestamp_ns": pre_control_sim_time_ns,
+            "altitude_measurement_timestamp_ns": frame_timestamp_ns,
             "simulation_step": int(self._sim_step_count),
             "control_step_idx": int(step_idx),
             "controller_invocation_count": int(self._controller_invocation_count),
             "task_stage": str(task_stage),
             "operational_mode": int(operational_mode),
+            "controller_state": controller_state,
+            "target_altitude_m": controller_target_altitude_m,
+            "post_step_altitude_error_m": post_step_altitude_error_m,
+            "altitude_hold_active": altitude_hold_active,
+            "insertion_allowed": insertion_allowed,
+            "commanded_cartesian_delta_m": commanded_cartesian_delta_m,
             "arm_joint_ids": arm_joint_ids,
             "q_rad": q_post,
             "dq_rad_s": dq_post,
             "q_target_rad": q_tgt,
             "applied_torque_nm": applied_trq,
             "computed_torque_nm": computed_trq,
-            "contact_force_n": c_force,
+            "controller_input_contact_force_n": ctrl_in_cf,
+            "controller_input_contact_force_norm_n": ctrl_in_cf_norm,
+            "contact_force_n": last_sub_cf,
+            "substep_contact_forces": substep_contact_forces,
             "wrench_6d": wrench_6d,
             "peg_tip_position_m": peg_tip_pos,
             "peg_tip_velocity_m_s": peg_tip_vel,
+            "peg_tip_lateral_speed_m_s": peg_tip_lateral_speed_m_s,
+            "peg_tip_axial_velocity_m_s": peg_tip_axial_vel_m_s,
+            "peg_angular_velocity_rad_s": peg_ang_vel_rad_s,
+            "peg_root_quat_wxyz": peg_root_quat_wxyz,
+            "peg_axis_z_world": peg_axis_z_world,
+            "peg_pointing_down_in_world": peg_pointing_down_in_world,
+            "peg_axis_error_rad": peg_axis_error_rad,
             "hole_relative_position_m": hole_rel_pos,
+            "radial_alignment_error_m": radial_alignment_err_m,
+            "insertion_depth_m": insertion_depth_m,
             "collision_violation": False,
             "torque_limit_violation": False,
             "availability": {
                 "applied_torque_nm": "AVAILABLE" if applied_trq is not None else "UNAVAILABLE",
                 "computed_torque_nm": "AVAILABLE" if computed_trq is not None else "UNAVAILABLE",
-                "contact_force_n": "AVAILABLE" if c_force is not None else "UNAVAILABLE",
+                "controller_input_contact_force_n": "AVAILABLE" if ctrl_in_cf is not None else "UNAVAILABLE",
+                "contact_force_n": "AVAILABLE" if last_sub_cf is not None else "UNAVAILABLE",
+                "peg_orientation": "AVAILABLE" if peg_root_quat_wxyz is not None else "UNAVAILABLE",
+                "target_altitude_m": "AVAILABLE" if controller_target_altitude_m is not None else "UNAVAILABLE",
                 "wrench_6d": "UNAVAILABLE",
             },
         }

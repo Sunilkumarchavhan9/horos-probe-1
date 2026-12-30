@@ -52,12 +52,15 @@ class FullEpisodeQualificationSpec:
     # Stability / duration / stage parameters for Phase 2.3AC.10 integrated gates.
     min_stable_insertion_frames: int = 5
     sustained_force_min_duration_s: float = 0.02
-    # Thresholds without a canonical prior spec remain REQUIRES_OWNER_APPROVAL.
+    # Thresholds without a canonical prior spec remain REQUIRES_OWNER_APPROVAL (None = unapproved).
     min_required_insertion_depth_m: Optional[float] = None
+    approved_min_stable_insertion_frames: Optional[int] = None
     max_allowed_contact_force_n: Optional[float] = None
+    approved_sustained_force_min_duration_s: Optional[float] = None
     max_allowed_peak_contact_force_n: Optional[float] = None
     max_allowed_force_impulse_ns: Optional[float] = None
     max_allowed_altitude_error_m: Optional[float] = None
+    approved_stage_altitude_error_limits_m: Optional[Dict[str, float]] = None
     # Proposed (unapproved) values derived in Phase 2.3AC.9 from geometry, controller params, and ep01/v2.1 data.
     proposed_min_required_insertion_depth_m: float = 0.0175
     proposed_max_allowed_contact_force_n: float = 25.0
@@ -71,9 +74,20 @@ class FullEpisodeQualificationSpec:
         pending: List[str] = []
         if self.min_required_insertion_depth_m is None:
             pending.append("min_required_insertion_depth_m")
+        if self.approved_min_stable_insertion_frames is None:
+            pending.append("approved_min_stable_insertion_frames")
         if self.max_allowed_contact_force_n is None:
             pending.append("max_allowed_contact_force_n")
-        if self.max_allowed_altitude_error_m is None:
+        if self.approved_sustained_force_min_duration_s is None:
+            pending.append("approved_sustained_force_min_duration_s")
+        if self.max_allowed_peak_contact_force_n is None:
+            pending.append("max_allowed_peak_contact_force_n")
+        if self.max_allowed_force_impulse_ns is None:
+            pending.append("max_allowed_force_impulse_ns")
+        if (
+            self.max_allowed_altitude_error_m is None
+            and self.approved_stage_altitude_error_limits_m is None
+        ):
             pending.append("max_allowed_altitude_error_m")
         return pending
 
@@ -272,6 +286,7 @@ def validate_qualification_thresholds(spec: FullEpisodeQualificationSpec) -> Dic
     optional_positive = [
         ("min_required_insertion_depth_m", spec.min_required_insertion_depth_m),
         ("max_allowed_contact_force_n", spec.max_allowed_contact_force_n),
+        ("approved_sustained_force_min_duration_s", spec.approved_sustained_force_min_duration_s),
         ("max_allowed_peak_contact_force_n", spec.max_allowed_peak_contact_force_n),
         ("max_allowed_force_impulse_ns", spec.max_allowed_force_impulse_ns),
         ("max_allowed_altitude_error_m", spec.max_allowed_altitude_error_m),
@@ -279,6 +294,27 @@ def validate_qualification_thresholds(spec: FullEpisodeQualificationSpec) -> Dic
     for name, val in optional_positive:
         if val is not None and (not _is_finite_number(val) or float(val) <= 0.0):
             errors.append(f"{name} must be finite and > 0 when set, got {val!r}")
+
+    if spec.approved_min_stable_insertion_frames is not None and (
+        not isinstance(spec.approved_min_stable_insertion_frames, int)
+        or isinstance(spec.approved_min_stable_insertion_frames, bool)
+        or spec.approved_min_stable_insertion_frames < 1
+    ):
+        errors.append(
+            f"approved_min_stable_insertion_frames must be int >= 1 when set, got {spec.approved_min_stable_insertion_frames!r}"
+        )
+
+    if spec.approved_stage_altitude_error_limits_m is not None:
+        if not isinstance(spec.approved_stage_altitude_error_limits_m, dict) or not spec.approved_stage_altitude_error_limits_m:
+            errors.append("approved_stage_altitude_error_limits_m must be a non-empty dict when set")
+        else:
+            for stage_name, lim in spec.approved_stage_altitude_error_limits_m.items():
+                if not isinstance(stage_name, str) or not stage_name.strip():
+                    errors.append(f"invalid stage key in approved_stage_altitude_error_limits_m: {stage_name!r}")
+                if not _is_finite_number(lim) or float(lim) <= 0.0:
+                    errors.append(
+                        f"approved_stage_altitude_error_limits_m[{stage_name!r}] must be finite and > 0, got {lim!r}"
+                    )
 
     if (
         spec.min_required_insertion_depth_m is not None
@@ -340,13 +376,40 @@ def _eval_insertion_depth_gate(
     frames: List[Dict[str, Any]],
     spec: FullEpisodeQualificationSpec,
 ) -> Dict[str, Any]:
-    """Evaluate insertion depth + radial clearance + orientation + consecutive-frame stability."""
-    pending = spec.min_required_insertion_depth_m is None
+    """Evaluate insertion depth + radial clearance + explicit orientation + consecutive-frame stability."""
+    depth_approved = spec.min_required_insertion_depth_m is not None
+    frames_approved = spec.approved_min_stable_insertion_frames is not None
+    pending = not (depth_approved and frames_approved)
     threshold_m = (
         float(spec.min_required_insertion_depth_m)
-        if spec.min_required_insertion_depth_m is not None
-        else float(spec.proposed_min_required_insertion_depth_m)
+        if depth_approved
+        else None
     )
+    req_frames = (
+        int(spec.approved_min_stable_insertion_frames)
+        if frames_approved
+        else None
+    )
+    if pending:
+        missing_approvals = []
+        if not depth_approved:
+            missing_approvals.append("min_required_insertion_depth_m")
+        if not frames_approved:
+            missing_approvals.append("approved_min_stable_insertion_frames")
+        return _gate_result(
+            "insertion_depth_gate",
+            "REQUIRES_OWNER_APPROVAL",
+            measured_value=None,
+            threshold={
+                "min_depth_m": threshold_m,
+                "max_radial_clearance_m": spec.hole_clearance_m,
+                "min_consecutive_frames": req_frames,
+            },
+            units="m",
+            samples_evaluated=len(frames),
+            reason=f"unapproved threshold(s): {', '.join(missing_approvals)}",
+            owner_approval_pending=True,
+        )
     if not frames:
         return _gate_result(
             "insertion_depth_gate",
@@ -356,8 +419,9 @@ def _eval_insertion_depth_gate(
             units="m",
             samples_evaluated=0,
             reason="no telemetry frames provided for insertion evaluation",
-            owner_approval_pending=pending,
+            owner_approval_pending=False,
         )
+    assert threshold_m is not None and req_frames is not None
     max_depth = -math.inf
     consecutive_valid = 0
     max_consecutive_valid = 0
@@ -377,7 +441,7 @@ def _eval_insertion_depth_gate(
                 units="m",
                 samples_evaluated=idx,
                 reason="missing or nonfinite peg_tip_position_m",
-                owner_approval_pending=pending,
+                owner_approval_pending=False,
             )
         if (
             not isinstance(hr, (list, tuple))
@@ -392,9 +456,21 @@ def _eval_insertion_depth_gate(
                 units="m",
                 samples_evaluated=idx,
                 reason="missing or nonfinite hole_relative_position_m (geometry required)",
-                owner_approval_pending=pending,
+                owner_approval_pending=False,
             )
-        orient_ok = f.get("peg_pointing_down_in_world", True) is not False
+        orient_val = f.get("peg_pointing_down_in_world")
+        if not isinstance(orient_val, bool):
+            return _gate_result(
+                "insertion_depth_gate",
+                "BLOCKED_MISSING_TELEMETRY",
+                measured_value=None,
+                threshold=threshold_m,
+                units="m",
+                samples_evaluated=idx,
+                reason=f"frame {idx}: missing or non-boolean peg_pointing_down_in_world",
+                owner_approval_pending=False,
+            )
+        orient_ok = orient_val is True
         depth_chk = check_insertion_depth(
             float(pt[2]),
             hole_mouth_z_m=spec.hole_mouth_z_m,
@@ -410,7 +486,7 @@ def _eval_insertion_depth_gate(
                 units="m",
                 samples_evaluated=idx + 1,
                 reason=str(depth_chk.get("reason")),
-                owner_approval_pending=pending,
+                owner_approval_pending=False,
             )
         depth_m = float(depth_chk["depth_m"])
         max_depth = max(max_depth, depth_m)
@@ -421,7 +497,7 @@ def _eval_insertion_depth_gate(
         else:
             consecutive_valid = 0
 
-    if max_consecutive_valid >= spec.min_stable_insertion_frames:
+    if max_consecutive_valid >= req_frames:
         return _gate_result(
             "insertion_depth_gate",
             "PASS",
@@ -432,12 +508,12 @@ def _eval_insertion_depth_gate(
             threshold={
                 "min_depth_m": threshold_m,
                 "max_radial_clearance_m": spec.hole_clearance_m,
-                "min_consecutive_frames": spec.min_stable_insertion_frames,
+                "min_consecutive_frames": req_frames,
             },
             units="m",
             samples_evaluated=len(frames),
             reason=None,
-            owner_approval_pending=pending,
+            owner_approval_pending=False,
         )
     return _gate_result(
         "insertion_depth_gate",
@@ -449,12 +525,12 @@ def _eval_insertion_depth_gate(
         threshold={
             "min_depth_m": threshold_m,
             "max_radial_clearance_m": spec.hole_clearance_m,
-            "min_consecutive_frames": spec.min_stable_insertion_frames,
+            "min_consecutive_frames": req_frames,
         },
         units="m",
         samples_evaluated=len(frames),
         reason="insufficient_stable_insertion_depth_or_alignment",
-        owner_approval_pending=pending,
+        owner_approval_pending=False,
     )
 
 
@@ -463,135 +539,193 @@ def _eval_contact_force_gates(
     spec: FullEpisodeQualificationSpec,
     report: Dict[str, Any],
 ) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
-    """Evaluate peak force (N), sustained force duration (s), and impulse (N*s) separately."""
-    pending_sus = spec.max_allowed_contact_force_n is None
+    """Evaluate peak force (N), sustained force duration (s), and accumulated force-magnitude integral (N*s).
+
+    Unapproved thresholds never return PASS. Explicit per-frame ``dt_s`` is required
+    for sustained-duration and force-magnitude integral calculations (no silent fallback
+    to ``spec.control_dt_s``).
+    """
+    sus_limit_approved = spec.max_allowed_contact_force_n is not None
+    sus_dur_approved = spec.approved_sustained_force_min_duration_s is not None
+    pending_sus = not (sus_limit_approved and sus_dur_approved)
     pending_peak = spec.max_allowed_peak_contact_force_n is None
     pending_imp = spec.max_allowed_force_impulse_ns is None
-    sustained_limit_n = (
-        float(spec.max_allowed_contact_force_n)
-        if spec.max_allowed_contact_force_n is not None
-        else float(spec.proposed_max_allowed_contact_force_n)
-    )
-    peak_limit_n = (
-        float(spec.max_allowed_peak_contact_force_n)
-        if spec.max_allowed_peak_contact_force_n is not None
-        else float(spec.proposed_max_allowed_contact_force_impulse_n)
-    )
+
+    sustained_limit_n = float(spec.max_allowed_contact_force_n) if sus_limit_approved else None
+    sustained_dur_s = float(spec.approved_sustained_force_min_duration_s) if sus_dur_approved else None
+    peak_limit_n = float(spec.max_allowed_peak_contact_force_n) if not pending_peak else None
 
     if not frames:
         empty = lambda n, th, u, p: _gate_result(
-            n, "BLOCKED_MISSING_TELEMETRY", measured_value=None, threshold=th, units=u,
-            samples_evaluated=0, reason="no telemetry frames provided for contact-force evaluation",
+            n,
+            "REQUIRES_OWNER_APPROVAL" if p else "BLOCKED_MISSING_TELEMETRY",
+            measured_value=None,
+            threshold=th,
+            units=u,
+            samples_evaluated=0,
+            reason=(
+                "owner approval required for threshold"
+                if p
+                else "no telemetry frames provided for contact-force evaluation"
+            ),
             owner_approval_pending=p,
         )
         return (
             empty("contact_force_peak_gate", peak_limit_n, "N", pending_peak),
-            empty("contact_force_sustained_gate", {"limit_n": sustained_limit_n, "min_duration_s": spec.sustained_force_min_duration_s}, "N", pending_sus),
+            empty(
+                "contact_force_sustained_gate",
+                {"limit_n": sustained_limit_n, "min_duration_s": sustained_dur_s},
+                "N",
+                pending_sus,
+            ),
             empty("contact_force_impulse_gate", spec.max_allowed_force_impulse_ns, "N*s", pending_imp),
         )
 
     norms: List[float] = []
     dts: List[float] = []
+    missing_dt_idx: Optional[int] = None
+    missing_dt_reason: Optional[str] = None
     for idx, f in enumerate(frames):
         cf = f.get("contact_force_n")
-        chk = check_contact_force(cf, max_allowed_force_n=peak_limit_n)
-        if not chk["valid"]:
+        if not isinstance(cf, (list, tuple)) or len(cf) != 3 or not all(_is_finite_number(v) for v in cf):
             blocked = lambda n, th, u, p: _gate_result(
                 n, "BLOCKED_MISSING_TELEMETRY", measured_value=None, threshold=th, units=u,
-                samples_evaluated=idx, reason=f"frame {idx}: {chk.get('reason')}",
+                samples_evaluated=idx, reason=f"frame {idx}: missing or invalid contact_force_n",
                 owner_approval_pending=p,
             )
             return (
                 blocked("contact_force_peak_gate", peak_limit_n, "N", pending_peak),
-                blocked("contact_force_sustained_gate", {"limit_n": sustained_limit_n, "min_duration_s": spec.sustained_force_min_duration_s}, "N", pending_sus),
+                blocked(
+                    "contact_force_sustained_gate",
+                    {"limit_n": sustained_limit_n, "min_duration_s": sustained_dur_s},
+                    "N",
+                    pending_sus,
+                ),
                 blocked("contact_force_impulse_gate", spec.max_allowed_force_impulse_ns, "N*s", pending_imp),
             )
-        norms.append(float(chk["force_norm_n"]))
-        dt_val = f.get("dt_s", spec.control_dt_s)
-        if not _is_finite_number(dt_val) or float(dt_val) <= 0.0:
-            blocked_dt = _gate_result(
-                "contact_force_sustained_gate", "BLOCKED_MISSING_TELEMETRY", measured_value=None,
-                threshold={"limit_n": sustained_limit_n, "min_duration_s": spec.sustained_force_min_duration_s},
-                units="N", samples_evaluated=idx, reason=f"frame {idx}: invalid dt_s={dt_val!r}",
-                owner_approval_pending=pending_sus,
-            )
-            blocked_imp = _gate_result(
-                "contact_force_impulse_gate", "BLOCKED_UNSUPPORTED_SEMANTICS", measured_value=None,
-                threshold=spec.max_allowed_force_impulse_ns, units="N*s", samples_evaluated=idx,
-                reason=f"frame {idx}: missing or invalid dt_s prevents impulse calculation",
-                owner_approval_pending=pending_imp,
-            )
-            peak_ok = max(norms) <= peak_limit_n
-            return (
-                _gate_result(
-                    "contact_force_peak_gate", "PASS" if peak_ok else "FAIL",
-                    measured_value=round(max(norms), 6), threshold=peak_limit_n, units="N",
-                    samples_evaluated=len(norms), reason=None if peak_ok else "peak_contact_force_exceeded",
-                    owner_approval_pending=pending_peak,
-                ),
-                blocked_dt,
-                blocked_imp,
-            )
-        dts.append(float(dt_val))
+        norm_n = math.sqrt(sum(float(v) * float(v) for v in cf))
+        norms.append(norm_n)
+        if missing_dt_idx is None:
+            if "dt_s" not in f or not _is_finite_number(f.get("dt_s")) or float(f.get("dt_s")) <= 0.0:
+                missing_dt_idx = idx
+                missing_dt_reason = f"frame {idx}: missing or invalid explicit dt_s={f.get('dt_s')!r}"
+            else:
+                dts.append(float(f["dt_s"]))
 
     peak_n = max(norms)
-    peak_ok = peak_n <= peak_limit_n
-    peak_gate = _gate_result(
-        "contact_force_peak_gate",
-        "PASS" if peak_ok else "FAIL",
-        measured_value=round(peak_n, 6),
-        threshold=peak_limit_n,
-        units="N",
-        samples_evaluated=len(norms),
-        reason=None if peak_ok else "peak_contact_force_exceeded",
-        owner_approval_pending=pending_peak,
-    )
-
-    cur_dur = 0.0
-    max_dur = 0.0
-    for fn, dt_i in zip(norms, dts):
-        if fn > sustained_limit_n:
-            cur_dur += dt_i
-            max_dur = max(max_dur, cur_dur)
-        else:
-            cur_dur = 0.0
-    sustained_violated = max_dur >= spec.sustained_force_min_duration_s
-    sustained_gate = _gate_result(
-        "contact_force_sustained_gate",
-        "FAIL" if sustained_violated else "PASS",
-        measured_value={"max_contiguous_duration_s": round(max_dur, 6)},
-        threshold={"limit_n": sustained_limit_n, "min_duration_s": spec.sustained_force_min_duration_s},
-        units="N",
-        samples_evaluated=len(norms),
-        reason="sustained_contact_force_exceeded" if sustained_violated else None,
-        owner_approval_pending=pending_sus,
-    )
-
-    # Impulse (N*s): only enforce when explicitly configured; never conflate 50 N peak with N*s impulse.
-    total_impulse_ns = round(sum(fn * dt_i for fn, dt_i in zip(norms, dts)), 6)
-    if spec.max_allowed_force_impulse_ns is None:
-        imp_gate = _gate_result(
-            "contact_force_impulse_gate",
+    if pending_peak:
+        peak_gate = _gate_result(
+            "contact_force_peak_gate",
             "REQUIRES_OWNER_APPROVAL",
-            measured_value=total_impulse_ns,
+            measured_value=round(peak_n, 6),
             threshold=None,
-            units="N*s",
+            units="N",
             samples_evaluated=len(norms),
-            reason="impulse threshold (N*s) not approved; 50 N peak is not an impulse limit",
+            reason="max_allowed_peak_contact_force_n is not owner-approved",
             owner_approval_pending=True,
         )
     else:
-        imp_ok = total_impulse_ns <= float(spec.max_allowed_force_impulse_ns)
-        imp_gate = _gate_result(
-            "contact_force_impulse_gate",
-            "PASS" if imp_ok else "FAIL",
-            measured_value=total_impulse_ns,
-            threshold=float(spec.max_allowed_force_impulse_ns),
-            units="N*s",
+        assert peak_limit_n is not None
+        peak_ok = peak_n <= peak_limit_n
+        peak_gate = _gate_result(
+            "contact_force_peak_gate",
+            "PASS" if peak_ok else "FAIL",
+            measured_value=round(peak_n, 6),
+            threshold=peak_limit_n,
+            units="N",
             samples_evaluated=len(norms),
-            reason=None if imp_ok else "contact_force_impulse_exceeded",
+            reason=None if peak_ok else "peak_contact_force_exceeded",
             owner_approval_pending=False,
         )
+
+    if pending_sus:
+        missing_sus = []
+        if not sus_limit_approved:
+            missing_sus.append("max_allowed_contact_force_n")
+        if not sus_dur_approved:
+            missing_sus.append("approved_sustained_force_min_duration_s")
+        sustained_gate = _gate_result(
+            "contact_force_sustained_gate",
+            "REQUIRES_OWNER_APPROVAL",
+            measured_value=None,
+            threshold={"limit_n": sustained_limit_n, "min_duration_s": sustained_dur_s},
+            units="N",
+            samples_evaluated=len(norms),
+            reason=f"unapproved threshold(s): {', '.join(missing_sus)}",
+            owner_approval_pending=True,
+        )
+    elif missing_dt_idx is not None:
+        sustained_gate = _gate_result(
+            "contact_force_sustained_gate",
+            "BLOCKED_MISSING_TELEMETRY",
+            measured_value=None,
+            threshold={"limit_n": sustained_limit_n, "min_duration_s": sustained_dur_s},
+            units="N",
+            samples_evaluated=missing_dt_idx,
+            reason=missing_dt_reason,
+            owner_approval_pending=False,
+        )
+    else:
+        assert sustained_limit_n is not None and sustained_dur_s is not None
+        cur_dur = 0.0
+        max_dur = 0.0
+        for fn, dt_i in zip(norms, dts):
+            if fn > sustained_limit_n:
+                cur_dur += dt_i
+                max_dur = max(max_dur, cur_dur)
+            else:
+                cur_dur = 0.0
+        sustained_violated = max_dur >= sustained_dur_s
+        sustained_gate = _gate_result(
+            "contact_force_sustained_gate",
+            "FAIL" if sustained_violated else "PASS",
+            measured_value={"max_contiguous_duration_s": round(max_dur, 6)},
+            threshold={"limit_n": sustained_limit_n, "min_duration_s": sustained_dur_s},
+            units="N",
+            samples_evaluated=len(norms),
+            reason="sustained_contact_force_exceeded" if sustained_violated else None,
+            owner_approval_pending=False,
+        )
+
+    # Accumulated force-magnitude integral: sum(||F_i|| * dt_i) in N*s.
+    # Distinct from net vector impulse ||sum(F_i * dt_i)|| and distinct from 50 N peak force.
+    if missing_dt_idx is not None:
+        imp_gate = _gate_result(
+            "contact_force_impulse_gate",
+            "BLOCKED_MISSING_TELEMETRY",
+            measured_value=None,
+            threshold=spec.max_allowed_force_impulse_ns,
+            units="N*s",
+            samples_evaluated=missing_dt_idx,
+            reason=f"{missing_dt_reason}; required for accumulated force-magnitude integral sum(||F_i|| * dt_i)",
+            owner_approval_pending=pending_imp,
+        )
+    else:
+        total_impulse_ns = round(sum(fn * dt_i for fn, dt_i in zip(norms, dts)), 6)
+        if pending_imp:
+            imp_gate = _gate_result(
+                "contact_force_impulse_gate",
+                "REQUIRES_OWNER_APPROVAL",
+                measured_value=total_impulse_ns,
+                threshold=None,
+                units="N*s",
+                samples_evaluated=len(norms),
+                reason="accumulated force-magnitude integral limit (N*s) not owner-approved; 50 N peak is not an impulse limit",
+                owner_approval_pending=True,
+            )
+        else:
+            imp_ok = total_impulse_ns <= float(spec.max_allowed_force_impulse_ns)
+            imp_gate = _gate_result(
+                "contact_force_impulse_gate",
+                "PASS" if imp_ok else "FAIL",
+                measured_value=total_impulse_ns,
+                threshold=float(spec.max_allowed_force_impulse_ns),
+                units="N*s",
+                samples_evaluated=len(norms),
+                reason=None if imp_ok else "contact_force_impulse_exceeded",
+                owner_approval_pending=False,
+            )
+    imp_gate["metric_definition"] = "accumulated_force_magnitude_integral: sum(||F_i|| * dt_i)"
     return peak_gate, sustained_gate, imp_gate
 
 
@@ -599,18 +733,30 @@ def _eval_stage_aware_altitude_gate(
     frames: List[Dict[str, Any]],
     spec: FullEpisodeQualificationSpec,
 ) -> Dict[str, Any]:
-    """Evaluate stage-aware vertical altitude tracking error across recorded frames."""
-    pending = spec.max_allowed_altitude_error_m is None
+    """Evaluate altitude tracking error strictly against owner-approved thresholds."""
+    has_scalar = spec.max_allowed_altitude_error_m is not None
+    has_stage_map = spec.approved_stage_altitude_error_limits_m is not None
+    if not (has_scalar or has_stage_map):
+        return _gate_result(
+            "altitude_error_gate",
+            "REQUIRES_OWNER_APPROVAL",
+            measured_value=None,
+            threshold=None,
+            units="m",
+            samples_evaluated=len(frames),
+            reason="neither max_allowed_altitude_error_m nor approved_stage_altitude_error_limits_m is owner-approved; unapproved stage defaults cannot grant PASS",
+            owner_approval_pending=True,
+        )
     if not frames:
         return _gate_result(
             "altitude_error_gate",
             "BLOCKED_MISSING_TELEMETRY",
             measured_value=None,
-            threshold=DEFAULT_STAGE_ALTITUDE_ERROR_LIMITS_M,
+            threshold=spec.approved_stage_altitude_error_limits_m if has_stage_map else float(spec.max_allowed_altitude_error_m),
             units="m",
             samples_evaluated=0,
             reason="no telemetry frames provided for altitude evaluation",
-            owner_approval_pending=pending,
+            owner_approval_pending=False,
         )
     max_err_by_stage: Dict[str, float] = {}
     for idx, f in enumerate(frames):
@@ -620,11 +766,11 @@ def _eval_stage_aware_altitude_gate(
                 "altitude_error_gate",
                 "BLOCKED_MISSING_TELEMETRY",
                 measured_value=None,
-                threshold=DEFAULT_STAGE_ALTITUDE_ERROR_LIMITS_M,
+                threshold=spec.approved_stage_altitude_error_limits_m if has_stage_map else float(spec.max_allowed_altitude_error_m),
                 units="m",
                 samples_evaluated=idx,
                 reason=f"frame {idx}: missing task_stage required for stage-aware altitude check",
-                owner_approval_pending=pending,
+                owner_approval_pending=False,
             )
         pt = f.get("peg_tip_position_m")
         tgt_z = f.get("target_altitude_m")
@@ -638,17 +784,29 @@ def _eval_stage_aware_altitude_gate(
                 "altitude_error_gate",
                 "BLOCKED_MISSING_TELEMETRY",
                 measured_value=None,
-                threshold=DEFAULT_STAGE_ALTITUDE_ERROR_LIMITS_M,
+                threshold=spec.approved_stage_altitude_error_limits_m if has_stage_map else float(spec.max_allowed_altitude_error_m),
                 units="m",
                 samples_evaluated=idx,
                 reason=f"frame {idx}: missing or nonfinite peg_tip_position_m[2] or target_altitude_m",
-                owner_approval_pending=pending,
+                owner_approval_pending=False,
             )
-        limit_m = (
-            float(spec.max_allowed_altitude_error_m)
-            if spec.max_allowed_altitude_error_m is not None
-            else float(DEFAULT_STAGE_ALTITUDE_ERROR_LIMITS_M.get(stage, spec.proposed_max_allowed_altitude_error_m))
-        )
+        if has_stage_map:
+            assert spec.approved_stage_altitude_error_limits_m is not None
+            if stage not in spec.approved_stage_altitude_error_limits_m:
+                return _gate_result(
+                    "altitude_error_gate",
+                    "REQUIRES_OWNER_APPROVAL",
+                    measured_value=None,
+                    threshold=spec.approved_stage_altitude_error_limits_m,
+                    units="m",
+                    samples_evaluated=idx,
+                    reason=f"unapproved stage altitude threshold for stage={stage!r}",
+                    owner_approval_pending=True,
+                )
+            limit_m = float(spec.approved_stage_altitude_error_limits_m[stage])
+        else:
+            assert spec.max_allowed_altitude_error_m is not None
+            limit_m = float(spec.max_allowed_altitude_error_m)
         chk = check_altitude_error(float(pt[2]), float(tgt_z), max_allowed_error_m=limit_m)
         err_m = float(chk["altitude_error_m"])
         max_err_by_stage[stage] = max(max_err_by_stage.get(stage, 0.0), err_m)
@@ -661,21 +819,17 @@ def _eval_stage_aware_altitude_gate(
                 units="m",
                 samples_evaluated=idx + 1,
                 reason=f"altitude_error_exceeded in stage={stage!r}",
-                owner_approval_pending=pending,
+                owner_approval_pending=False,
             )
     return _gate_result(
         "altitude_error_gate",
         "PASS",
         measured_value={"max_err_by_stage": {k: round(v, 6) for k, v in max_err_by_stage.items()}},
-        threshold=(
-            float(spec.max_allowed_altitude_error_m)
-            if spec.max_allowed_altitude_error_m is not None
-            else DEFAULT_STAGE_ALTITUDE_ERROR_LIMITS_M
-        ),
+        threshold=spec.approved_stage_altitude_error_limits_m if has_stage_map else float(spec.max_allowed_altitude_error_m),
         units="m",
         samples_evaluated=len(frames),
         reason=None,
-        owner_approval_pending=pending,
+        owner_approval_pending=False,
     )
 
 
@@ -774,9 +928,10 @@ def evaluate_full_episode_qualification(
     should_run_telemetry = (
         frames is not None
         or require_telemetry_gates
-        or len(pending) < 3
+        or len(pending) == 0
     )
 
+    pending_gates: List[str] = []
     if should_run_telemetry:
         frame_list = list(frames) if isinstance(frames, list) else []
         ins_gate = _eval_insertion_depth_gate(frame_list, spec)
@@ -789,9 +944,14 @@ def evaluate_full_episode_qualification(
                 failures.append(f"{g['gate_name']}: {g['reason']}")
             elif g["status"].startswith("BLOCKED_"):
                 blocked_reasons.append(f"{g['gate_name']}: {g['reason']}")
+            elif g["status"] == "REQUIRES_OWNER_APPROVAL":
+                pending_gates.append(g["gate_name"])
     else:
         for pending_key in pending:
             checks[pending_key] = "REQUIRES_OWNER_APPROVAL"
+
+    all_pending = list(dict.fromkeys(list(pending) + pending_gates))
+    all_gates_pass = all(g["status"] == "PASS" for g in gates)
 
     if failures:
         verdict = "FAIL"
@@ -799,7 +959,7 @@ def evaluate_full_episode_qualification(
     elif blocked_reasons:
         verdict = "BLOCKED_MISSING_TELEMETRY"
         hard_ok = False
-    elif pending:
+    elif all_pending or not all_gates_pass:
         verdict = "PENDING_OWNER_THRESHOLDS"
         hard_ok = True
     else:
@@ -813,5 +973,5 @@ def evaluate_full_episode_qualification(
         "blocked_reasons": blocked_reasons,
         "checks": checks,
         "gates": gates,
-        "owner_approval_pending": pending,
+        "owner_approval_pending": all_pending,
     }

@@ -18,12 +18,12 @@ from probe1_world_model.phase23ac8_qualification_spec import (
 def _approved_spec(**overrides: Any) -> FullEpisodeQualificationSpec:
     defaults: Dict[str, Any] = {
         "min_required_insertion_depth_m": 0.0175,
+        "approved_min_stable_insertion_frames": 3,
         "max_allowed_contact_force_n": 25.0,
+        "approved_sustained_force_min_duration_s": 0.02,
         "max_allowed_peak_contact_force_n": 50.0,
         "max_allowed_force_impulse_ns": 5.0,
         "max_allowed_altitude_error_m": 0.050,
-        "min_stable_insertion_frames": 3,
-        "sustained_force_min_duration_s": 0.02,
     }
     defaults.update(overrides)
     return FullEpisodeQualificationSpec(**defaults)
@@ -171,10 +171,23 @@ def test_12_pending_owner_approval_remains_explicit() -> None:
         FullEpisodeQualificationSpec(min_stable_insertion_frames=3),
     )
     assert res["verdict"] == "PENDING_OWNER_THRESHOLDS"
-    assert len(res["owner_approval_pending"]) == 3
-    imp_gate = next(g for g in res["gates"] if g["gate_name"] == "contact_force_impulse_gate")
-    assert imp_gate["status"] == "REQUIRES_OWNER_APPROVAL"
-    assert imp_gate["owner_approval_pending"] is True
+    assert "min_required_insertion_depth_m" in res["owner_approval_pending"]
+    assert "approved_min_stable_insertion_frames" in res["owner_approval_pending"]
+    assert "max_allowed_contact_force_n" in res["owner_approval_pending"]
+    assert "approved_sustained_force_min_duration_s" in res["owner_approval_pending"]
+    assert "max_allowed_peak_contact_force_n" in res["owner_approval_pending"]
+    assert "max_allowed_force_impulse_ns" in res["owner_approval_pending"]
+    assert "max_allowed_altitude_error_m" in res["owner_approval_pending"]
+    for gname in (
+        "insertion_depth_gate",
+        "contact_force_peak_gate",
+        "contact_force_sustained_gate",
+        "contact_force_impulse_gate",
+        "altitude_error_gate",
+    ):
+        g = next(x for x in res["gates"] if x["gate_name"] == gname)
+        assert g["status"] == "REQUIRES_OWNER_APPROVAL"
+        assert g["owner_approval_pending"] is True
 
 
 def test_13_require_telemetry_gates_cannot_pass_when_skipped() -> None:

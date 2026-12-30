@@ -16,11 +16,16 @@ def test_proposed_thresholds_remain_unapproved() -> None:
     pending = PHASE23AC8_QUALIFICATION_SPEC.owner_approval_pending_thresholds()
     assert pending == [
         "min_required_insertion_depth_m",
+        "approved_min_stable_insertion_frames",
         "max_allowed_contact_force_n",
+        "approved_sustained_force_min_duration_s",
+        "max_allowed_peak_contact_force_n",
+        "max_allowed_force_impulse_ns",
         "max_allowed_altitude_error_m",
     ]
     summary = PHASE23AC8_QUALIFICATION_SPEC.proposed_thresholds_summary()
-    for key in pending:
+    for key in ("min_required_insertion_depth_m", "max_allowed_contact_force_n", "max_allowed_altitude_error_m"):
+        assert key in pending
         assert summary[key]["status"] == "REQUIRES_OWNER_APPROVAL"
     assert summary["min_required_insertion_depth_m"]["proposed_value"] == 0.0175
     assert summary["max_allowed_contact_force_n"]["proposed_value"] == 25.0

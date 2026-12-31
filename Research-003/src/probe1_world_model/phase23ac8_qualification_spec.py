@@ -62,9 +62,11 @@ class FullEpisodeQualificationSpec:
     max_allowed_altitude_error_m: Optional[float] = None
     approved_stage_altitude_error_limits_m: Optional[Dict[str, float]] = None
     # Proposed (unapproved) values derived in Phase 2.3AC.9 from geometry, controller params, and ep01/v2.1 data.
+    # Peak contact force (N) is explicitly distinct from accumulated force-magnitude integral (N*s).
     proposed_min_required_insertion_depth_m: float = 0.0175
     proposed_max_allowed_contact_force_n: float = 25.0
-    proposed_max_allowed_contact_force_impulse_n: float = 50.0
+    proposed_max_allowed_peak_contact_force_n: float = 50.0
+    proposed_max_allowed_force_impulse_ns: Optional[float] = None
     proposed_max_allowed_altitude_error_m: float = 0.050
     max_allowed_recovery_cycles: int = 5
     training_permitted: int = 0
@@ -101,10 +103,21 @@ class FullEpisodeQualificationSpec:
             },
             "max_allowed_contact_force_n": {
                 "proposed_value": self.proposed_max_allowed_contact_force_n,
-                "proposed_impulse_ceiling_n": self.proposed_max_allowed_contact_force_impulse_n,
                 "unit": "N",
                 "status": "REQUIRES_OWNER_APPROVAL",
-                "derivation": "Existing controller excessive_force_threshold_n (25.0 N); 2.56x above ep01 p95 (9.77 N)",
+                "derivation": "Existing controller excessive_force_threshold_n (25.0 N); 2.56x above ep01 p95 (9.77 N); sustained-force limit distinct from peak force and impulse",
+            },
+            "max_allowed_peak_contact_force_n": {
+                "proposed_value": self.proposed_max_allowed_peak_contact_force_n,
+                "unit": "N",
+                "status": "REQUIRES_OWNER_APPROVAL",
+                "derivation": "Heuristic 2.0x sustained proposal (50.0 N); instantaneous peak ceiling in N, distinct from force impulse (N*s)",
+            },
+            "max_allowed_force_impulse_ns": {
+                "proposed_value": self.proposed_max_allowed_force_impulse_ns,
+                "unit": "N*s",
+                "status": "REQUIRES_OWNER_APPROVAL",
+                "derivation": "No numeric proposal yet; metric is accumulated force-magnitude integral sum(||F_i|| * dt_i), distinct from peak force (N) and net vector impulse",
             },
             "max_allowed_altitude_error_m": {
                 "proposed_value": self.proposed_max_allowed_altitude_error_m,
@@ -269,7 +282,7 @@ def validate_qualification_thresholds(spec: FullEpisodeQualificationSpec) -> Dic
         ("sustained_force_min_duration_s", spec.sustained_force_min_duration_s),
         ("proposed_min_required_insertion_depth_m", spec.proposed_min_required_insertion_depth_m),
         ("proposed_max_allowed_contact_force_n", spec.proposed_max_allowed_contact_force_n),
-        ("proposed_max_allowed_contact_force_impulse_n", spec.proposed_max_allowed_contact_force_impulse_n),
+        ("proposed_max_allowed_peak_contact_force_n", spec.proposed_max_allowed_peak_contact_force_n),
         ("proposed_max_allowed_altitude_error_m", spec.proposed_max_allowed_altitude_error_m),
     ]
     for name, val in positive_required:
@@ -289,6 +302,7 @@ def validate_qualification_thresholds(spec: FullEpisodeQualificationSpec) -> Dic
         ("approved_sustained_force_min_duration_s", spec.approved_sustained_force_min_duration_s),
         ("max_allowed_peak_contact_force_n", spec.max_allowed_peak_contact_force_n),
         ("max_allowed_force_impulse_ns", spec.max_allowed_force_impulse_ns),
+        ("proposed_max_allowed_force_impulse_ns", spec.proposed_max_allowed_force_impulse_ns),
         ("max_allowed_altitude_error_m", spec.max_allowed_altitude_error_m),
     ]
     for name, val in optional_positive:

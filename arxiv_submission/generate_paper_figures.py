@@ -245,18 +245,19 @@ def generate_figure_safety_filter():
 
     constraints_text = (
         "[1] 8-Sided Polyhedral Anti-Slip Barrier (P_8):\n"
-        "    A_cone,i Lambda_i u - delta_s <= (1 - gamma_slip) p_curr,i - A_cone,i f_bias,i\n"
+        "    A_cone,i Lambda_i u - delta_s\n"
+        "      <= (1 - gamma_slip) p_curr,i - A_cone,i f_bias,i\n"
         "    (Radial Conservatism <= 7.61%, Area Conservatism <= 9.97%)\n\n"
         "[2] Fragile Object Anti-Crush Force Ceiling:\n"
         "    n_i^T Lambda_i u <= F_max - n_i^T f_bias,i       (F_max = 18.0 N)\n\n"
         "[3] Contact Maintenance Pre-Load Threshold:\n"
-        "    -n_i^T Lambda_i u <= -F_min + n_i^T f_bias,i      (F_min = 1.0 N)\n\n"
+        "    -n_i^T Lambda_i u <= -F_min + n_i^T f_bias,i     (F_min = 1.0 N)\n\n"
         "[4] Spatial Object Wrench Equilibrium:\n"
         "    G Lambda_stack u - delta_w = w_req - G f_bias_stack\n\n"
         "[5] Actuator Motor Acceleration Saturation:\n"
         "    u_min <= u <= u_max   (|u_j| <= 30.0 rad/s^2)"
     )
-    ax.text(0.53, 0.69, constraints_text, ha="left", va="top", fontsize=7.4, family="monospace", linespacing=1.15)
+    ax.text(0.528, 0.69, constraints_text, ha="left", va="top", fontsize=7.0, family="monospace", linespacing=1.14)
 
     # --- Bottom Right: Output Action Box ---
     r_act = patches.FancyBboxPatch((0.50, 0.04), 0.48, 0.105, boxstyle="round,pad=0.015",
@@ -476,15 +477,17 @@ def generate_figure5_latency(data: Dict[str, Any]):
     ax1.bar(x + 0.5*width, p99_lats, width, label="P99 Latency", color="#FF9800")
     ax1.bar(x + 1.5*width, max_lats, width, label="Max Observed", color="#E91E63")
 
-    ax1.axhline(10.0, color="red", linestyle="--", linewidth=1.5, label="100 Hz Watchdog Limit (10.0 ms)")
+    ax1.axhline(10.0, color="red", linestyle="--", linewidth=1.5, label="100 Hz Watchdog Limit (10.0 ms)", zorder=4)
+    ax1.text(1 + 1.5*width, max_lats[1] + 0.35, f"{max_lats[1]:.2f} ms*", ha="center", va="bottom",
+             fontsize=7.3, weight="bold", color="#AD1457")
     ax1.set_ylabel("Execution Latency (ms)")
     ax1.set_xlabel("Operational Perturbation Regime")
     ax1.set_title("(a) Safety Filter Solve Latency Percentiles")
     ax1.set_xticks(x)
     ax1.set_xticklabels([f"Regime {r}" for r in regimes])
-    ax1.set_ylim(0, 16.5)
+    ax1.set_ylim(0, 19.8)
     ax1.grid(axis="y", linestyle="--", alpha=0.5)
-    ax1.legend(loc="upper left", fontsize=8.0, frameon=True)
+    ax1.legend(loc="upper center", ncol=2, fontsize=7.4, frameon=True, framealpha=0.95)
 
     # Right: Embedded C-Kernel vs Python Wrapper Breakdown
     labels = ["C-Level OSQP ADMM\n(Kernel Core)", "Sparse CSC Matrix Build\n& Python Wrapper", "Max Observed Step\n(Harness Jitter)"]
@@ -516,7 +519,7 @@ def generate_figure5_latency(data: Dict[str, Any]):
 # Figure 7: Generalization Stress & Infeasibility Boundaries (generalization_results.pdf)
 # ============================================================================
 def generate_figure6_generalization(data: Dict[str, Any]):
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.8, 4.3))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.4, 4.7))
 
     gen_dict = data["EXP006_generalization_stress"]["generalization"]
     cond_keys = [
@@ -528,25 +531,27 @@ def generate_figure6_generalization(data: Dict[str, Any]):
         "Gen5_SensoryDelayJitter",
     ]
     cond_labels = [
-        "Gen-1A: Low Friction\n(mu=0.12)",
-        "Gen-1B: High Friction\n(mu=1.30)",
-        "Gen-2: Heavy Influx\n(1.0 kg payload)",
-        "Gen-3: Eccentric CoM\n(offset=8.0 cm)",
-        "Gen-4: Shock Strike\n(+/- 6.0 N strike)",
-        "Gen-5: Sensor Lag\n(10 ms transport)",
+        "Gen-1A:\nLow Friction\n(mu=0.12)",
+        "Gen-1B:\nHigh Friction\n(mu=1.30)",
+        "Gen-2:\nHeavy Influx\n(1.0 kg)",
+        "Gen-3:\nEccentric CoM\n(8.0 cm)",
+        "Gen-4:\nShock Strike\n(+/- 6.0 N)",
+        "Gen-5:\nSensor Lag\n(10 ms)",
     ]
 
     survivals = [gen_dict[k]["mean_survival_steps"] for k in cond_keys]
 
     x = np.arange(len(cond_keys))
-    width = 0.42
+    width = 0.48
 
     ax1.bar(x, survivals, width, color=["#C62828", "#2E7D32", "#EF6C00", "#F57C00", "#1565C0", "#2E7D32"])
     ax1.axhline(50.0, color="gray", linestyle="--", linewidth=1.0)
     ax1.set_ylabel("Mean Survival Horizon (Steps)")
     ax1.set_title("(a) Out-of-Distribution Survival Duration (N=100)")
     ax1.set_xticks(x)
-    ax1.set_xticklabels(cond_labels, rotation=25, ha="right", fontsize=8.0)
+    ax1.set_xticklabels(cond_labels, rotation=0, ha="center", fontsize=7.6)
+    ax1.tick_params(axis="x", pad=5)
+    ax1.set_xlim(-0.55, len(cond_keys) - 0.45)
     ax1.set_ylim(0, 60)
     ax1.grid(axis="y", linestyle="--", alpha=0.5)
 
@@ -564,21 +569,31 @@ def generate_figure6_generalization(data: Dict[str, Any]):
     # Mark critical threshold mu_min = 3.924 / 18.0 = 0.218
     mu_crit = (m_o * g) / 18.0
     ax2.scatter([mu_crit], [18.0], color="black", zorder=5, s=60)
-    ax2.annotate(r"$\mu_{\min} \approx 0.218$", xy=(mu_crit, 18.0), xytext=(mu_crit + 0.05, 23.0),
+    ax2.annotate(r"$\mu_{\min} \approx 0.218$", xy=(mu_crit, 18.0), xytext=(mu_crit + 0.055, 22.8),
                  arrowprops=dict(arrowstyle="->", lw=1.5), fontsize=9, weight="bold")
     ax2.scatter([0.12], [32.7], color="red", zorder=5, s=60)
-    ax2.annotate("Gen-1A (mu=0.12)\nAnalytically Infeasible", xy=(0.12, 32.7), xytext=(0.18, 34.5),
-                 arrowprops=dict(arrowstyle="->", lw=1.5, color="red"), fontsize=8.5, color="red", weight="bold")
+    ax2.annotate(
+        "Gen-1A (mu=0.12)\nAnalytically\nInfeasible",
+        xy=(0.12, 32.7),
+        xytext=(0.185, 31.8),
+        ha="left",
+        va="center",
+        arrowprops=dict(arrowstyle="->", lw=1.5, color="red"),
+        fontsize=8.2,
+        color="red",
+        weight="bold",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="#EF9A9A", alpha=0.92),
+    )
 
     ax2.set_xlabel("Surface Friction Coefficient " + r"$\mu$")
     ax2.set_ylabel("Normal Force " + r"$F_N$ (N)")
     ax2.set_title("(b) Analytical Infeasibility Phase Diagram (m=400g)")
     ax2.set_xlim(0.08, 0.65)
-    ax2.set_ylim(5, 42)
+    ax2.set_ylim(5, 44)
     ax2.grid(True, linestyle="--", alpha=0.5)
-    ax2.legend(loc="upper right", fontsize=8.2, frameon=True)
+    ax2.legend(loc="upper right", fontsize=8.0, frameon=True)
 
-    plt.tight_layout()
+    plt.tight_layout(pad=1.6, w_pad=2.4)
     save_dual(fig, "generalization_results")
 
 

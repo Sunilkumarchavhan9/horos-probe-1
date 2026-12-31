@@ -9,6 +9,7 @@ To decouple the causal attribution of each subsystem, we execute an 8-variant ab
 \caption{\textbf{EXP-005 Systematic 7-Component Ablation Study Under Regime D ($N=100$ Trials).}}
 \label{tab:ablations}
 \small
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{lrrrrr}
 \toprule
 \textbf{Controller Variant} & \textbf{Drop Rate} & \textbf{Crush Rate} & \textbf{Mean Steps} & \textbf{Wilcoxon $p$} & \textbf{Cliff's $\delta$} \\
@@ -22,7 +23,8 @@ Ablation 5: No Predictive CBF & 0.0\% & \textbf{100.0\%} & 48.00 / 50 & $p = 1.5
 Ablation 6: No Action Contact Dyn ($\mathbf{\Lambda} = \mathbf{0}$) & 0.0\% & 0.0\% & 50.0 / 50 & $p = 1.000$ & $0.00$ \\
 Ablation 7: No Wrench Balance ($\mathbf{G} = \mathbf{0}$) & 0.0\% & 0.0\% & 50.0 / 50 & $p = 1.000$ & $0.00$ \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[t]
@@ -57,6 +59,7 @@ In coupled Regime D, every baseline experiences a 100\% drop rate while HOROS ma
 \caption{\textbf{Baseline B4 (Certainty-Equivalence MPC) Margin Sensitivity Sweep Across Regimes A--D ($N=100$ Trials per Condition).}}
 \label{tab:b4_sensitivity}
 \small
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{lccccrl}
 \toprule
 \textbf{Margin} $k_{\text{margin}}$ & \textbf{Regime A} & \textbf{Regime B} & \textbf{Regime C} & \multicolumn{2}{c}{\textbf{Regime D (Coupled)}} & \textbf{Regime D Failure Mode} \\
@@ -73,7 +76,8 @@ $k_{\text{margin}} = 0.35$ & 100\% / 0\% & 0\% / 0\% & 0\% / 0\% & 100.0\% / 0.0
 \midrule
 \textbf{HOROS PROBE-1} & \textbf{0\% / 0\%} & \textbf{0\% / 0\%} & \textbf{0\% / 0\%} & \textbf{0.0\% / 0.0\%} & \textbf{50.0 / 50} & \textbf{Zero slip, zero crush across all regimes} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \subsubsection{Critical Finding 2: Operating Boundary Under Heavy Payload Saturation}
@@ -92,6 +96,7 @@ Out-of-distribution stress results across $N = 100$ independent trials per condi
 \caption{\textbf{EXP-006 Generalization Stress Tests to Out-of-Distribution Conditions ($N=100$ Trials).}}
 \label{tab:generalization}
 \small
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{llrrrr}
 \toprule
 \textbf{Test Condition} & \textbf{Perturbation Stress Magnitude} & \textbf{Drop Rate} & \textbf{Crush Rate} & \textbf{Mean Steps} & \textbf{Max Obs. Lat} \\
@@ -103,7 +108,8 @@ Gen-3: Severe Eccentric CoM & CoM offset = 8.0 cm (Extreme slosh moment) & 91.0\
 Gen-4: Lateral Impulse Strike & $\pm 6.0\text{ N}$ strike at step 20 (Shock strike) & \textbf{2.0\%} & 0.0\% & \textbf{50.0 / 50} & 9.43~ms \\
 Gen-5: Sensor Transport Delay & 10 ms transport lag (1-step communication delay) & \textbf{0.0\%} & 0.0\% & \textbf{50.0 / 50} & 6.64~ms \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[t]

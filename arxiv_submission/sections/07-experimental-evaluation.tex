@@ -61,6 +61,7 @@ The estimation accuracy across $N = 100$ independent trials is reported in \Cref
 \caption{\textbf{EXP-001 Multi-Contact State Estimation Accuracy ($N = 100$ Independent Trials).}}
 \label{tab:estimation}
 \small
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{lrrrrr}
 \toprule
 \textbf{Parameter} & \textbf{Mean Abs. Err} & \textbf{Std. Dev.} & \textbf{Median Err} & \textbf{95\% Bootstrap CI} & \textbf{RMSE} \\
@@ -71,7 +72,8 @@ Shear Force $\hat{f}_T$ (N) & 0.0445~N & 0.0125~N & 0.0419~N & [0.0422, 0.0467]~
 Object Mass $\hat{m}_o$ (kg) & 0.0049~kg & 0.0040~kg & 0.0041~kg & [0.0041, 0.0057]~kg & 0.0063~kg \\
 Center of Mass $\hat{\mathbf{c}}_o$ (m) & 1.43~mm & 0.57~mm & 1.39~mm & [1.31, 1.55]~mm & 1.53~mm \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[t]
@@ -93,6 +95,7 @@ The quantitative benchmark results across all four operational regimes ($N = 100
 \caption{\textbf{Performance Benchmark Matrix Across Regimes A, B, C, and D ($N=100$ Independent Trials Per Cell).}}
 \label{tab:benchmarks}
 \small
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{llrrrrr}
 \toprule
 \textbf{Regime} & \textbf{Controller} & \textbf{Drop Rate} & \textbf{95\% Wilson CI} & \textbf{Crush Rate} & \textbf{Mean Steps} & \textbf{P50 Latency} \\
@@ -121,7 +124,8 @@ Regime D & B1: Fixed Force & 100.0\% & [96.3\%, 100.0\%] & 0.0\% & 30.0 / 50 & 0
 & B4: Deterministic MPC & 100.0\% & [96.3\%, 100.0\%] & 0.0\% & 30.0 / 50 & 0.0114~ms \\
 & \textbf{HOROS (Ours)} & \textbf{0.0\%} & \textbf{[0.0\%, 3.7\%]} & \textbf{0.0\%} & \textbf{50.0 / 50} & \textbf{0.1927~ms} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[t]
@@ -136,6 +140,7 @@ Regime D & B1: Fixed Force & 100.0\% & [96.3\%, 100.0\%] & 0.0\% & 30.0 / 50 & 0
 \caption{\textbf{Statistical Hypothesis Tests and Effect Sizes in Coupled Regime D ($N = 100$, $\alpha = 0.01$).}}
 \label{tab:significance}
 \small
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{lrrrrr}
 \toprule
 \textbf{Comparison} & \textbf{McNemar $\chi^2$ ($p$)} & \textbf{Wilcoxon $p$} & \textbf{Cliff's $\delta$} & \textbf{Rank-Biserial $r_{\text{rb}}$} & \textbf{Holm-Bonferroni} \\
@@ -145,7 +150,8 @@ HOROS vs. B2 Reactive Squeeze & 98.01 ($p < 10^{-20}$) & $1.52 \times 10^{-23}$ 
 HOROS vs. B3 Unconstrained Flow & 98.01 ($p < 10^{-20}$) & $1.52 \times 10^{-23}$ & $+1.00$ & $+1.00$ & Reject Null ($p < 0.0001$) \\
 HOROS vs. B4 CE-MPC & 98.01 ($p < 10^{-20}$) & $1.52 \times 10^{-23}$ & $+1.00$ & $+1.00$ & Reject Null ($p < 0.0001$) \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 As reported in \Cref{tab:significance}, HOROS achieves statistically significant superiority over all four baselines under paired McNemar tests \cite{mcnemar1947note} and Wilcoxon signed-rank tests \cite{wilcoxon1945individual} with Holm-Bonferroni correction ($p < 10^{-20}$). Cliff's Delta ($\delta = +1.00$) \cite{cliffs1993dominance} and rank-biserial correlation ($r_{\text{rb}} = +1.00$) demonstrate maximum non-parametric effect sizes.

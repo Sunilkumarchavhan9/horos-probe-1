@@ -590,7 +590,7 @@ def run_single_diagnostic_episode(
     should_force_exit = bool(allow_forced_exit and complete and shutdown_timed_out and not shutdown_ok)
 
     payload: Dict[str, Any] = {
-        "schema_version": "probe1_p23p_single_episode_v1.0",
+        "schema_version": "probe1_p23p_single_episode_v1.1",
         "episode_id": episode_id,
         "controller_commit": ctrl_prov["controller_commit"],
         "controller_version": ctrl_prov["controller_version"],
@@ -669,8 +669,41 @@ def run_single_diagnostic_episode(
     else:
         status = termination_reason
 
+    # Production post-run qualification adapter: routes actual collected frames through AC11 evaluator.
+    from probe1_world_model.phase23ac8_qualification_spec import (
+        FullEpisodeQualificationSpec,
+        evaluate_full_episode_qualification,
+    )
+
+    qual_report_input = {
+        "controller_version": ctrl_prov["controller_version"],
+        "controller_implementation_sha256": ctrl_prov["controller_implementation_sha256"],
+        "training_occurred": False,
+        "completed_control_steps": len(frames),
+        "physics_substeps_executed": total_substeps,
+        "observation_frame_count": len(obs_indices),
+        "scene_integrity_pre": scene_integrity_pre,
+        "scene_integrity_post": scene_integrity_post,
+        "abort_frame_snapshot": abort_frame_snapshot,
+        "shutdown_mode": payload["shutdown_mode"],
+        "diagnostic_mode": bool(diagnostic_mode),
+        "validation": validation,
+        "telemetry_frames": frames,
+    }
+    qualification_evaluation = evaluate_full_episode_qualification(
+        qual_report_input,
+        FullEpisodeQualificationSpec(
+            episode_id=episode_id,
+            controller_version=ctrl_prov["controller_version"],
+            controller_commit=ctrl_prov["controller_commit"],
+            controller_implementation_sha256=ctrl_prov["controller_implementation_sha256"],
+        ),
+        telemetry_frames=frames,
+    )
+
     result: Dict[str, Any] = {
         "status": status,
+        "schema_version": payload["schema_version"],
         "episode_id": episode_id,
         "controller_commit": ctrl_prov["controller_commit"],
         "controller_version": ctrl_prov["controller_version"],
@@ -699,6 +732,7 @@ def run_single_diagnostic_episode(
         "diagnostic_mode": bool(diagnostic_mode),
         "max_control_steps": int(effective_max_steps),
         "diagnostic_summary": diagnostic_summary,
+        "qualification_evaluation": qualification_evaluation,
         "training_occurred": False,
     }
 

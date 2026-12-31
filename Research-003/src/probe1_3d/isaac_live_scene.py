@@ -212,9 +212,17 @@ def compute_peg_endpoints_w(
     ``+Z`` axis matches the hand local ``+Z`` axis.
     """
     pos = np.asarray(peg_pos_w, dtype=np.float64).reshape(3)
-    r_peg = _quat_wxyz_to_rotmat(peg_quat_wxyz)
+    q_arr = np.asarray(peg_quat_wxyz, dtype=np.float64).reshape(4)
+    q_norm = float(np.linalg.norm(q_arr))
+    if not bool(np.all(np.isfinite(q_arr))) or q_norm <= 1e-12:
+        raise ValueError("Invalid or zero-norm peg quaternion.")
+    q_unit = q_arr / q_norm
+    r_peg = _quat_wxyz_to_rotmat(q_unit)
     half_len = 0.5 * float(peg_length_m)
     peg_local_z_w = r_peg @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    # Desired downward world axis is (0, 0, -1) since insertion tip is along local +Z.
+    dot_down = max(-1.0, min(1.0, float(np.dot(peg_local_z_w, np.array([0.0, 0.0, -1.0], dtype=np.float64)))))
+    peg_axis_error_rad = float(math.acos(dot_down))
     pos_z_end = pos + r_peg @ np.array([0.0, 0.0, half_len], dtype=np.float64)
     neg_z_end = pos + r_peg @ np.array([0.0, 0.0, -half_len], dtype=np.float64)
     aligned_with_hand_z: Optional[bool] = None
@@ -224,7 +232,10 @@ def compute_peg_endpoints_w(
         aligned_with_hand_z = bool(float(np.dot(peg_local_z_w, hand_local_z_w)) > 0.999)
     return {
         "peg_root_w": pos.astype(np.float32),
+        "peg_root_quat_wxyz": q_unit.astype(np.float32),
         "peg_local_z_w": peg_local_z_w.astype(np.float32),
+        "peg_axis_z_world": peg_local_z_w.astype(np.float32),
+        "peg_axis_error_rad": peg_axis_error_rad,
         "local_pos_z_endpoint_w": pos_z_end.astype(np.float32),
         "local_neg_z_endpoint_w": neg_z_end.astype(np.float32),
         "insertion_tip_w": pos_z_end.astype(np.float32),
@@ -726,14 +737,20 @@ def extract_filtered_peg_wall_contact_force(
         }
 
     wall_forces = fm_np[0, 0]  # (N_filter, 3) in order [wall_pos_x, wall_neg_x, wall_pos_y, wall_neg_y]
+    filter_names = ["wall_pos_x", "wall_neg_x", "wall_pos_y", "wall_neg_y"][: int(fm_np.shape[2])]
     net_wall_vec = wall_forces.sum(axis=0).astype(np.float32)
+    per_filter_vectors = [[float(c) for c in wall_forces[i]] for i in range(int(fm_np.shape[2]))]
     per_filter_norms = [float(x) for x in np.linalg.norm(wall_forces, axis=-1)]
     return {
         "passed": True,
         "status": "PASSED",
         "source": "force_matrix_w",
+        "coordinate_frame": "world",
+        "units": "N",
+        "filter_names": filter_names,
         "net_wall_force_n": net_wall_vec,
         "force_norm_n": float(np.linalg.norm(net_wall_vec)),
+        "per_filter_vectors_n": per_filter_vectors,
         "per_filter_norms_n": per_filter_norms,
         "shape": list(fm_np.shape),
         "finite": True,

@@ -336,17 +336,56 @@ def validate_qualification_thresholds(spec: FullEpisodeQualificationSpec) -> Dic
     return {"valid": len(errors) == 0, "errors": errors}
 
 
-# Stage-aware altitude-error limits (m). Distinct from controller abort limit (0.050 m).
+# Actual V2.1 controller stage vocabulary (matches FrankaPegInHoleControllerV21.STAGE_TO_MODE).
+ACTUAL_V21_TASK_STAGES = (
+    "approach",
+    "alignment",
+    "contact",
+    "insertion",
+    "recovery",
+    "terminal",
+)
+
+# Proposed (UNAPPROVED) stage-aware altitude-error limits (m).
+# Distinct from controller abort limit (0.050 m) and never active without owner approval.
 DEFAULT_STAGE_ALTITUDE_ERROR_LIMITS_M: Dict[str, float] = {
     "approach": 0.050,
-    "hover": 0.025,
     "alignment": 0.020,
-    "descent": 0.020,
     "contact": 0.015,
     "insertion": 0.015,
     "recovery": 0.050,
     "terminal": 0.050,
 }
+
+
+def validate_timestamp_sequence(frames: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Validate monotonic simulation timestamps and explicit positive per-frame dt_s."""
+    if not frames:
+        return {"valid": False, "errors": ["empty telemetry frame sequence"]}
+    errors: List[str] = []
+    prev_ts: Optional[int] = None
+    for idx, f in enumerate(frames):
+        ts = f.get("timestamp_ns")
+        if ts is None or isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(float(ts)):
+            errors.append(f"frame {idx}: missing or invalid timestamp_ns={ts!r}")
+            continue
+        ts_int = int(ts)
+        if prev_ts is not None:
+            if ts_int == prev_ts:
+                errors.append(f"frame {idx}: duplicate timestamp_ns={ts_int}")
+            elif ts_int < prev_ts:
+                errors.append(f"frame {idx}: non-increasing timestamp_ns={ts_int} < {prev_ts}")
+        dt_val = f.get("dt_s")
+        if dt_val is None or not _is_finite_number(dt_val) or float(dt_val) <= 0.0:
+            errors.append(f"frame {idx}: missing or invalid dt_s={dt_val!r}")
+        elif prev_ts is not None and ts_int > prev_ts:
+            expected_dt = float(ts_int - prev_ts) * 1e-9
+            if abs(float(dt_val) - expected_dt) > 1e-6:
+                errors.append(
+                    f"frame {idx}: dt_s={float(dt_val):.6f} disagrees with timestamp delta {expected_dt:.6f}"
+                )
+        prev_ts = ts_int
+    return {"valid": len(errors) == 0, "errors": errors}
 
 
 def _gate_result(
@@ -582,10 +621,48 @@ def _eval_contact_force_gates(
         )
 
     norms: List[float] = []
+    peak_candidates: List[float] = []
     dts: List[float] = []
     missing_dt_idx: Optional[int] = None
     missing_dt_reason: Optional[str] = None
     for idx, f in enumerate(frames):
+        sub_samples = f.get("substep_contact_forces")
+        if isinstance(sub_samples, list) and len(sub_samples) > 0:
+            for s_idx, sub in enumerate(sub_samples):
+                scf = sub.get("contact_force_n") if isinstance(sub, dict) else None
+                if not isinstance(scf, (list, tuple)) or len(scf) != 3 or not all(_is_finite_number(v) for v in scf):
+                    blocked = lambda n, th, u, p: _gate_result(
+                        n, "BLOCKED_MISSING_TELEMETRY", measured_value=None, threshold=th, units=u,
+                        samples_evaluated=len(norms),
+                        reason=f"frame {idx} substep {s_idx}: missing or invalid contact_force_n",
+                        owner_approval_pending=p,
+                    )
+                    return (
+                        blocked("contact_force_peak_gate", peak_limit_n, "N", pending_peak),
+                        blocked(
+                            "contact_force_sustained_gate",
+                            {"limit_n": sustained_limit_n, "min_duration_s": sustained_dur_s},
+                            "N",
+                            pending_sus,
+                        ),
+                        blocked("contact_force_impulse_gate", spec.max_allowed_force_impulse_ns, "N*s", pending_imp),
+                    )
+                sub_norm = math.sqrt(sum(float(v) * float(v) for v in scf))
+                norms.append(sub_norm)
+                peak_candidates.append(sub_norm)
+                # Preserve individual wall-filter load peaks so opposing walls cannot cancel out.
+                pf_norms = sub.get("per_filter_norms_n")
+                if isinstance(pf_norms, list) and pf_norms and all(_is_finite_number(v) for v in pf_norms):
+                    peak_candidates.append(max(float(v) for v in pf_norms))
+                if missing_dt_idx is None:
+                    sdt = sub.get("dt_s")
+                    if sdt is None or not _is_finite_number(sdt) or float(sdt) <= 0.0:
+                        missing_dt_idx = len(norms) - 1
+                        missing_dt_reason = f"frame {idx} substep {s_idx}: missing or invalid explicit dt_s={sdt!r}"
+                    else:
+                        dts.append(float(sdt))
+            continue
+
         cf = f.get("contact_force_n")
         if not isinstance(cf, (list, tuple)) or len(cf) != 3 or not all(_is_finite_number(v) for v in cf):
             blocked = lambda n, th, u, p: _gate_result(
@@ -605,6 +682,7 @@ def _eval_contact_force_gates(
             )
         norm_n = math.sqrt(sum(float(v) * float(v) for v in cf))
         norms.append(norm_n)
+        peak_candidates.append(norm_n)
         if missing_dt_idx is None:
             if "dt_s" not in f or not _is_finite_number(f.get("dt_s")) or float(f.get("dt_s")) <= 0.0:
                 missing_dt_idx = idx
@@ -612,7 +690,7 @@ def _eval_contact_force_gates(
             else:
                 dts.append(float(f["dt_s"]))
 
-    peak_n = max(norms)
+    peak_n = max(peak_candidates)
     if pending_peak:
         peak_gate = _gate_result(
             "contact_force_peak_gate",
@@ -922,6 +1000,16 @@ def evaluate_full_episode_qualification(
         report.get("shutdown_mode") in ("GRACEFUL", "FORCED_EXIT"),
         f"unrecognized shutdown_mode={report.get('shutdown_mode')!r}",
     )
+    is_diagnostic_only = (
+        report.get("diagnostic_mode") is True
+        or (report.get("validation") or {}).get("verdict") == "DIAGNOSTIC_ONLY_NOT_DATASET"
+    )
+    if is_diagnostic_only:
+        _check(
+            "not_diagnostic_only_dataset",
+            False,
+            "diagnostic-only artifacts cannot qualify as datasets",
+        )
 
     frames = telemetry_frames if telemetry_frames is not None else report.get("telemetry_frames")
     pending = spec.owner_approval_pending_thresholds()
@@ -930,6 +1018,28 @@ def evaluate_full_episode_qualification(
         or require_telemetry_gates
         or len(pending) == 0
     )
+
+    timestamps_valid: Optional[bool] = None
+    ts_errors: List[str] = []
+    if isinstance(frames, list) and frames and all("timestamp_ns" in f for f in frames):
+        ts_val = validate_timestamp_sequence(frames)
+        timestamps_valid = bool(ts_val["valid"])
+        ts_errors = list(ts_val["errors"])
+        if not timestamps_valid:
+            blocked_reasons.extend(ts_errors)
+            checks["timestamp_sequence"] = f"BLOCKED_MISSING_TELEMETRY: {ts_errors[0]}"
+            gates.append(
+                _gate_result(
+                    "timestamp_sequence",
+                    "BLOCKED_MISSING_TELEMETRY",
+                    measured_value=ts_errors,
+                    threshold="strictly increasing timestamp_ns with matching positive dt_s",
+                    units="ns",
+                    samples_evaluated=len(frames),
+                    reason="; ".join(ts_errors[:3]),
+                    owner_approval_pending=False,
+                )
+            )
 
     pending_gates: List[str] = []
     if should_run_telemetry:
@@ -966,6 +1076,51 @@ def evaluate_full_episode_qualification(
         verdict = "QUALIFIED"
         hard_ok = True
 
+    provenance_ok = checks.get("controller_provenance") == "PASS"
+    steps_complete = checks.get("episode_steps_complete") == "PASS"
+    integrity_errors = list(ts_errors)
+    if not provenance_ok:
+        integrity_errors.append(checks.get("controller_provenance", "provenance_failed"))
+    if not steps_complete:
+        integrity_errors.append(checks.get("episode_steps_complete", "incomplete_episode"))
+    if is_diagnostic_only:
+        integrity_errors.append("diagnostic-only artifact")
+
+    data_integrity = {
+        "status": "PASS" if (provenance_ok and steps_complete and timestamps_valid is not False and not is_diagnostic_only) else "FAIL",
+        "provenance_valid": provenance_ok,
+        "telemetry_complete": steps_complete,
+        "timestamps_valid": timestamps_valid,
+        "diagnostic_only": is_diagnostic_only,
+        "errors": integrity_errors,
+    }
+    safety_gate_assessment = {
+        "status": (
+            "FAIL"
+            if failures
+            else (
+                "BLOCKED_MISSING_TELEMETRY"
+                if blocked_reasons
+                else ("PENDING_OWNER_THRESHOLDS" if (all_pending or not all_gates_pass) else "PASS")
+            )
+        ),
+        "gates": gates,
+    }
+    # Never invent insertion-success criteria; keep task outcome explicitly separate.
+    raw_task_success = report.get("task_success")
+    if not steps_complete:
+        task_outcome = {"status": "INCOMPLETE", "reason": "episode did not complete required control/substep/obs counts"}
+    elif isinstance(raw_task_success, bool):
+        task_outcome = {
+            "status": "INSERTION_SUCCESS" if raw_task_success else "INSERTION_FAILURE",
+            "reason": "explicitly reported by upstream task evaluator",
+        }
+    else:
+        task_outcome = {
+            "status": "NOT_YET_EVALUATED",
+            "reason": "owner-approved task success criteria not yet applied",
+        }
+
     return {
         "verdict": verdict,
         "hard_gates_passed": hard_ok,
@@ -974,4 +1129,7 @@ def evaluate_full_episode_qualification(
         "checks": checks,
         "gates": gates,
         "owner_approval_pending": all_pending,
+        "data_integrity": data_integrity,
+        "safety_gate_assessment": safety_gate_assessment,
+        "task_outcome": task_outcome,
     }

@@ -151,14 +151,35 @@ HOROS vs. B4 CE-MPC & 98.01 ($p < 10^{-20}$) & $1.52 \times 10^{-23}$ & $+1.00$ 
 As reported in \Cref{tab:significance}, HOROS achieves statistically significant superiority over all four baselines under paired McNemar tests \cite{mcnemar1947note} and Wilcoxon signed-rank tests \cite{wilcoxon1945individual} with Holm-Bonferroni correction ($p < 10^{-20}$). Cliff's Delta ($\delta = +1.00$) \cite{cliffs1993dominance} and rank-biserial correlation ($r_{\text{rb}} = +1.00$) demonstrate maximum non-parametric effect sizes.
 
 \subsection{Computational Latency and Embedded Feasibility}
-Latency percentiles across all operational regimes are presented in \Cref{fig:latency}.
+Per-regime latency statistics from \texttt{full\_evaluation\_results.json} (aggregated across $N = 100$ trials per regime, recording the OSQP \texttt{run\_time} field with fallback to full Python wall-clock \texttt{solve\_time\_ms}) are summarized in \Cref{tab:latency} and visualized in \Cref{fig:latency}.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Per-Regime Observed Latency Statistics (\texttt{Proposed\_pCBF\_ACI}).} Aggregated from \texttt{full\_evaluation\_results.json} against the 10.0~ms (100~Hz) watchdog deadline. Values represent observed simulation timings, not formal WCET certificates.}
+\label{tab:latency}
+\small
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Regime} & \textbf{P50 (ms)} & \textbf{P95 (ms)} & \textbf{P99 (ms)} & \textbf{Mean (ms)} & \textbf{Max Observed (ms)} \\
+\midrule
+Regime A & 0.191 & 0.417 & 5.733 & 0.384 & 8.790 \\
+Regime B & 0.193 & 0.329 & 0.452 & 0.205 & \textbf{14.057}* \\
+Regime C & 0.205 & 0.369 & 0.482 & 0.216 & 1.138 \\
+Regime D & 0.193 & 4.092 & 6.240 & 0.556 & 9.603 \\
+\bottomrule
+\end{tabular}
+\\[0.3em]
+\footnotesize *Single reported cold-start outlier in Regime B exceeding the 10.0~ms watchdog deadline; per-step raw latency traces and \texttt{TIMEOUT} event counts are not retained in the aggregated JSON ledger.
+\end{table}
 
 \begin{figure}[t]
     \centering
     \includegraphics[width=\textwidth]{figures/latency_analysis.pdf}
-    \caption{\textbf{Real-Time Solve Latency Analysis.} (a) Latency percentiles across Regimes A--D against the 100~Hz (10.0~ms) watchdog deadline. (b) Computation breakdown in Regime D: C-level OSQP kernel executes in 0.193~ms median time, while interpreted Python matrix allocation accounts for wrapper jitter.}
+    \caption{\textbf{Real-Time Solve Latency Analysis.} (a) Per-regime observed latency percentiles across Regimes A--D against the 100~Hz (10.0~ms) watchdog deadline, including the 14.06~ms maximum spike in Regime B. (b) Regime D latency reference values: median reported OSQP kernel time (0.193~ms) compared against Python wrapper overhead and the 9.603~ms Regime D maximum.}
     \label{fig:latency}
 \end{figure}
 
-The embedded C-compiled OSQP ADMM core executes with a median latency of \textbf{0.193~ms} and a 99th percentile of \textbf{0.498~ms}, strictly meeting the $\le 1.0\text{ ms}$ internal solver target. The maximum observed latency of \textbf{9.603~ms} occurred during interpreted Python matrix allocation under Windows OS thread scheduling jitter, but remained strictly within the $10.0\text{ ms}$ ($100\text{ Hz}$) control cycle watchdog budget. A compiled C++ firmware implementation with static workspace pre-allocation represents a projected engineering target to achieve $< 0.50\text{ ms}$ deterministic cycle times.
+Across Regimes A--D, the median reported solver latency remains consistently low (\textbf{0.191--0.205~ms}). However, upper-tail behavior differs substantially across regimes: Regime B and C exhibit P99 latencies below 0.5~ms (0.452~ms and 0.482~ms, respectively), whereas Regime A and D exhibit elevated P99 latencies of \textbf{5.733~ms} and \textbf{6.240~ms} due to sparse-matrix construction and per-step OSQP workspace re-instantiation in the Python evaluation harness. (An earlier isolated microbenchmark in the project notes reported a 0.498~ms maximum across 2,000 cycles, which should not be conflated with the full evaluation suite P99 values reported here.)
+
+Crucially, while Regime D's maximum observed latency (\textbf{9.603~ms}) remained below the $10.0\text{ ms}$ watchdog deadline, \textbf{Regime B recorded a single maximum observed spike of 14.057~ms}, exceeding the 10.0~ms budget. In \texttt{src/safety/safety\_filter.py}, the watchdog is implemented as a \emph{post-hoc} software check (\texttt{solve\_time\_ms > 10.0}) that transitions the controller state to \texttt{TIMEOUT} and invokes passive damping after the solver call returns; it is not a preemptive hardware interrupt. Because the serialized JSON ledger stores only aggregated percentiles rather than raw per-step traces or state-transition counts, independent confirmation of whether \texttt{TIMEOUT} fired on that exact Regime B cycle requires re-running the harness with per-step logging enabled. These results therefore do \emph{not} constitute a hard real-time worst-case execution-time (WCET) guarantee. A compiled C++/Rust implementation with pre-allocated OSQP workspaces and hardware watchdog interrupts remains required for real-time embedded deployment.
 

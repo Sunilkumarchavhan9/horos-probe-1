@@ -163,7 +163,8 @@ def test_ac13_diagnostic_config_matches_hashes_and_strict_boundaries() -> None:
 
     manifest_path = REPO_ROOT / cfg["arm_b_manifest_path"]
     assert manifest_path.resolve() == DEFAULT_ARM_B_MANIFEST_PATH.resolve()
-    assert hashlib.sha256(manifest_path.read_bytes()).hexdigest() == cfg["expected_arm_b_manifest_sha256"]
+    manifest_bytes = manifest_path.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(manifest_bytes).hexdigest() == cfg["expected_arm_b_manifest_sha256"]
 
 
 def test_mocked_200_step_ac13_diagnostic_cannot_qualify_dataset() -> None:

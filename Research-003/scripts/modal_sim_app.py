@@ -962,7 +962,21 @@ def build_modal_worker_command(
             eff_steps = int(max_control_steps) if max_control_steps is not None else 200
             if not (1 <= eff_steps <= 400):
                 raise ValueError(f"max_control_steps must be in [1, 400] for diagnostic_mode, got {eff_steps}.")
-            cmd.extend(["--diagnostic-mode", "--max-control-steps", str(eff_steps)])
+            import tempfile
+            import uuid
+
+            diag_tmp_path = str(
+                Path(tempfile.gettempdir()) / f"horos_diag_{clean_ep_id}_{uuid.uuid4().hex[:8]}.json"
+            )
+            cmd.extend(
+                [
+                    "--diagnostic-mode",
+                    "--max-control-steps",
+                    str(eff_steps),
+                    "--diagnostic-payload-out",
+                    diag_tmp_path,
+                ]
+            )
         elif output_dir:
             cmd.extend(
                 [
@@ -1614,6 +1628,37 @@ def _execute_remote_worker(
             ),
             headless_rgbd_verified=headless_rgbd_verified,
         )
+        diagnostic_artifact_bundle: Optional[Dict[str, Any]] = None
+        if diagnostic_mode and job_kind == "phase23p_single_episode":
+            from probe1_world_model.phase23ac29_diagnostic_artifact import (
+                load_and_encode_ephemeral_diagnostic_payload,
+            )
+
+            diag_tmp_arg: Optional[Path] = None
+            if "--diagnostic-payload-out" in cmd:
+                idx_out = cmd.index("--diagnostic-payload-out")
+                if idx_out + 1 < len(cmd):
+                    diag_tmp_arg = Path(cmd[idx_out + 1])
+            if diag_tmp_arg is not None:
+                diagnostic_artifact_bundle = load_and_encode_ephemeral_diagnostic_payload(
+                    diag_tmp_arg,
+                    allow_diagnostic_artifact_return=True,
+                    training_permitted=0,
+                    persistence_enabled=0,
+                    expected_episode_id=episode_id,
+                    expected_control_steps=max_control_steps,
+                )
+            else:
+                diagnostic_artifact_bundle = {
+                    "transport": "modal_rpc_zlib_b64_v1",
+                    "PAYLOAD_GENERATED": False,
+                    "ARTIFACT_RETURNED": False,
+                    "ARTIFACT_INTEGRITY_VERIFIED": False,
+                    "payload_sha256": None,
+                    "compressed_sha256": None,
+                    "data_b64": None,
+                    "errors": ["missing --diagnostic-payload-out argument for diagnostic_mode"],
+                }
         return redact_secrets(
             {
                 "job_id": job_id,
@@ -1625,6 +1670,7 @@ def _execute_remote_worker(
                 "report_path": str(Path(output_dir) / report_filename),
                 "supervisor_report": supervisor_report,
                 "artifact_persistence": persistence,
+                "diagnostic_artifact_bundle": diagnostic_artifact_bundle,
                 "inline_qualification_report": (
                     report_payload if is_phase23_inline_job else None
                 ),

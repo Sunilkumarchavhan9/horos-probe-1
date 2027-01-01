@@ -1009,11 +1009,13 @@ def evaluate_full_episode_qualification(
         report.get("abort_frame_snapshot") is None,
         "abort_frame_snapshot present",
     )
+    shutdown_mode = report.get("shutdown_mode")
     _check(
         "shutdown_honestly_classified",
-        report.get("shutdown_mode") in ("GRACEFUL", "FORCED_EXIT"),
-        f"unrecognized shutdown_mode={report.get('shutdown_mode')!r}",
+        shutdown_mode in ("GRACEFUL", "FORCED_EXIT", "SHUTDOWN_INCOMPLETE"),
+        f"unrecognized shutdown_mode={shutdown_mode!r}",
     )
+    shutdown_lifecycle_complete = shutdown_mode == "GRACEFUL"
     is_diagnostic_only = (
         report.get("diagnostic_mode") is True
         or (report.get("validation") or {}).get("verdict") == "DIAGNOSTIC_ONLY_NOT_DATASET"
@@ -1104,6 +1106,8 @@ def evaluate_full_episode_qualification(
         "status": "PASS" if (provenance_ok and steps_complete and timestamps_valid is not False and not is_diagnostic_only) else "FAIL",
         "provenance_valid": provenance_ok,
         "telemetry_complete": steps_complete,
+        "shutdown_lifecycle_complete": shutdown_lifecycle_complete,
+        "shutdown_mode": shutdown_mode,
         "timestamps_valid": timestamps_valid,
         "diagnostic_only": is_diagnostic_only,
         "errors": integrity_errors,

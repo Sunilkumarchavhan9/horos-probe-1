@@ -332,6 +332,7 @@ def run_single_diagnostic_episode(
     expected_arm_b_manifest_sha256: Optional[str] = None,
     diagnostic_mode: bool = False,
     max_control_steps: Optional[int] = None,
+    diagnostic_payload_out: Optional[Path] = None,
     exit_fn: Callable[[int], Any] = os._exit,
 ) -> Dict[str, Any]:
     """Execute exactly one canonical Franka diagnostic episode with fail-closed gates."""
@@ -654,6 +655,24 @@ def run_single_diagnostic_episode(
         )
         persisted = bool(persistence_info.get("episode_independently_readable"))
 
+    diagnostic_payload_handoff: Optional[Dict[str, Any]] = None
+    if diagnostic_mode and diagnostic_payload_out is not None:
+        from probe1_world_model.phase23ac29_diagnostic_artifact import (
+            retain_diagnostic_artifact,
+            validate_ephemeral_payload_path,
+        )
+
+        safe_diag_out = validate_ephemeral_payload_path(Path(diagnostic_payload_out))
+        diagnostic_payload_handoff = retain_diagnostic_artifact(
+            payload,
+            safe_diag_out,
+            allow_diagnostic_artifact_return=True,
+            training_permitted=0,
+            persistence_enabled=0,
+            expected_episode_id=episode_id,
+            expected_control_steps=len(frames) if frames else None,
+        )
+
     if diagnostic_mode and complete and shutdown_ok:
         status = "DIAGNOSTIC_COMPLETED_GRACEFUL"
     elif diagnostic_mode and complete and should_force_exit:
@@ -732,6 +751,7 @@ def run_single_diagnostic_episode(
         "diagnostic_mode": bool(diagnostic_mode),
         "max_control_steps": int(effective_max_steps),
         "diagnostic_summary": diagnostic_summary,
+        "diagnostic_payload_handoff": diagnostic_payload_handoff,
         "qualification_evaluation": qualification_evaluation,
         "training_occurred": False,
     }
@@ -765,6 +785,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--expected-arm-b-manifest-sha256", type=str, default=None)
     parser.add_argument("--diagnostic-mode", action="store_true")
     parser.add_argument("--max-control-steps", type=int, default=None)
+    parser.add_argument("--diagnostic-payload-out", type=Path, default=None)
     args = parser.parse_args(argv)
 
     res = run_single_diagnostic_episode(
@@ -781,6 +802,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         expected_arm_b_manifest_sha256=args.expected_arm_b_manifest_sha256,
         diagnostic_mode=bool(args.diagnostic_mode),
         max_control_steps=args.max_control_steps,
+        diagnostic_payload_out=args.diagnostic_payload_out,
     )
     print(json.dumps(res, indent=2), flush=True)
     ok_prefixes = ("EPISODE_COLLECTED_", "DIAGNOSTIC_COMPLETED_")
@@ -789,3 +811,4 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+    

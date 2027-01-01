@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -88,6 +89,7 @@ def evaluate_ac15_launch_gate(
     eula_record: Optional[NvidiaEulaAcceptanceRecord] = None,
     approver_identity: Optional[str] = None,
     ngc_secret_confirmed: Optional[bool] = None,
+    use_ngc_runtime_secret: Optional[str] = None,
     modal_sdk_available: Optional[bool] = None,
     runtime_probe: Optional[Callable[[], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
@@ -161,22 +163,41 @@ def evaluate_ac15_launch_gate(
             blocker="Install Modal SDK and authenticate in the launch environment (do not run without owner authorization).",
         )
 
-    # NGC secret presence confirmation (boolean only; never inspects or prints secret values).
-    if ngc_secret_confirmed is True:
-        add_gate("ngc_secret_confirmed", "PASS", f"Secret reference {MODAL_NGC_SECRET_NAME!r} confirmed present.")
-    elif ngc_secret_confirmed is False:
+    # Conditional NGC secret check matching modal_sim_app.py (strict validation on env flag).
+    raw_ngc_flag = (
+        os.environ.get("HOROS_USE_NGC_RUNTIME_SECRET")
+        if use_ngc_runtime_secret is None
+        else use_ngc_runtime_secret
+    )
+    if raw_ngc_flag in (None, "", "0"):
         add_gate(
             "ngc_secret_confirmed",
-            "BLOCKED",
-            f"Secret reference {MODAL_NGC_SECRET_NAME!r} reported missing.",
-            blocker=f"Configure Modal secret {MODAL_NGC_SECRET_NAME!r} with NGC_API_KEY and NGC_ORG.",
+            "PASS",
+            "HOROS_USE_NGC_RUNTIME_SECRET disabled; NGC runtime secret not attached by modal_sim_app.py.",
         )
+    elif raw_ngc_flag == "1":
+        if ngc_secret_confirmed is True:
+            add_gate("ngc_secret_confirmed", "PASS", f"Secret reference {MODAL_NGC_SECRET_NAME!r} confirmed present.")
+        elif ngc_secret_confirmed is False:
+            add_gate(
+                "ngc_secret_confirmed",
+                "BLOCKED",
+                f"Secret reference {MODAL_NGC_SECRET_NAME!r} reported missing.",
+                blocker=f"Configure Modal secret {MODAL_NGC_SECRET_NAME!r} with NGC_API_KEY and NGC_ORG.",
+            )
+        else:
+            add_gate(
+                "ngc_secret_confirmed",
+                "BLOCKED",
+                f"Secret reference {MODAL_NGC_SECRET_NAME!r} not yet verified on Modal.",
+                blocker=f"Confirm Modal secret {MODAL_NGC_SECRET_NAME!r} exists before launch.",
+            )
     else:
         add_gate(
             "ngc_secret_confirmed",
-            "BLOCKED",
-            f"Secret reference {MODAL_NGC_SECRET_NAME!r} not yet verified on Modal.",
-            blocker=f"Confirm Modal secret {MODAL_NGC_SECRET_NAME!r} exists before launch.",
+            "FAIL",
+            f"Invalid HOROS_USE_NGC_RUNTIME_SECRET value {raw_ngc_flag!r}; expected unset, '0', or '1'.",
+            blocker="Set HOROS_USE_NGC_RUNTIME_SECRET to '0', '1', or unset.",
         )
 
     # Explicit auditable NVIDIA EULA acceptance record.

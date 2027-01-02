@@ -1,10 +1,8 @@
 # HOROS PROBE-1 — AC.37 Regression Report
 
 **Date:** 2027-01-02  
-**Focused AC.37 + AC.32–AC.33R2 suites:**
-- Command: `PYTHONPATH=src .venv-torch/Scripts/python.exe -m pytest tests/test_phase23ac37_pre_shutdown_capture.py tests/test_phase23ac33r2_lifecycle_shutdown.py tests/test_phase23ac33r1_remediation.py tests/test_phase23ac33_end_to_end_harness.py tests/test_phase23ac32s_timestep_invariant.py tests/test_phase23ac32r_engineering_review.py tests/test_phase23ac32_contact_touch.py -v`
-- Result: **`60 passed in 2.33s`** (`0` failed, `0` skipped)
-
-**Full `Research-003` regression suite:**
-- Command: `PYTHONPATH=src .venv-torch/Scripts/python.exe -m pytest tests -q --tb=short`
-- Result: **`696 passed, 8 skipped in 50.95s`** (`0` failed; `+4` new AC.37 tests over prior `692 passed, 8 skipped` baseline)
+**Source Modifications in This Closure:** **NONE** (all verified hashes unchanged since commit `f49d79549e3e0c8bd53931abd90fd795a11bf034`)  
+**Verified `Research-003` Baseline (Reused Without Redundant Rerun):**
+- **Full `Research-003` regression suite:** **`712 passed, 8 skipped in 53.53s`** (`0` failed)
+- **Focused AC.37P6 + AC.37P5 + AC.37P3 suites:** **`16 passed in 0.25s`** (`0` failed)
+- **Live sensor qualification (AC.37P6 Run 02):** **`FOUR_WALL_SENSOR_QUALIFICATION_PASSED`** (`640` substeps at `500 Hz`, `0.0002%–0.0021%` error across all 4 walls)

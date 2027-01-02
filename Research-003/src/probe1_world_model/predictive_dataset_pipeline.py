@@ -251,21 +251,231 @@ def load_real_episode_to_unified(
         filter_names=WALL_FILTER_NAMES,
         observable_steps=tuple(steps),
     )
+    dts = [
+        (steps[i].timestamp_ns - steps[i - 1].timestamp_ns) * 1e-9
+        for i in range(1, len(steps))
+    ]
+    dt_min_s = float(min(dts)) if dts else dt_s
+    dt_max_s = float(max(dts)) if dts else dt_s
+    uniform_dt = bool(dts and (dt_max_s - dt_min_s) <= 1e-6)
+    dq_source = "finite_difference_derived" if dq_estimated else "native_simulator"
     meta: Dict[str, Any] = {
         "episode_id": ep_id,
         "source_path": str(path),
         "source_sha256": file_sha256,
         "file_size_bytes": len(raw_bytes),
         "schema_kind": schema_kind,
+        "source_type": "simulator_generated",
         "num_steps": len(steps),
         "dt_s": dt_s,
+        "dt_min_s": dt_min_s,
+        "dt_max_s": dt_max_s,
+        "uniform_dt": uniform_dt,
         "dq_is_estimated": dq_estimated,
+        "dq_source": dq_source,
+        "dq_unit": "rad/s",
         "aggregate_contact_nonzero_frames": aggregate_contact_nonzero,
         "per_filter_normal_available": bool(any(s.masks.contact_normal_force_w for s in steps)),
         "per_filter_friction_available": bool(any(s.masks.contact_friction_force_w for s in steps)),
         "wrench_6d_present_frames": wrench_6d_present_frames,
     }
     return record, meta
+
+
+def validate_velocity_contract(
+    episode_metas: Sequence[Mapping[str, Any]],
+    *,
+    require_native_dq: bool = False,
+    allow_mixed_sources: bool = False,
+    expected_dq_unit: str = "rad/s",
+) -> Dict[str, Any]:
+    """Validate velocity provenance, units, and timestamp consistency across episodes."""
+    if not episode_metas:
+        raise ValueError("episode_metas must be non-empty.")
+    sources = set()
+    issues: List[str] = []
+    for meta in episode_metas:
+        eid = str(meta.get("episode_id", "<unknown>"))
+        unit = meta.get("dq_unit")
+        if unit != expected_dq_unit:
+            raise ValueError(f"{eid}: dq_unit mismatch (expected {expected_dq_unit!r}, got {unit!r}).")
+        src = meta.get("dq_source")
+        if src not in ("native_simulator", "finite_difference_derived"):
+            raise ValueError(f"{eid}: missing or unknown dq_source {src!r}.")
+        if float(meta.get("dt_min_s", 0.0)) <= 0.0:
+            raise ValueError(f"{eid}: invalid non-positive timestamp interval dt_min_s={meta.get('dt_min_s')!r}.")
+        if require_native_dq and src != "native_simulator":
+            issues.append(f"{eid}: requires native_simulator dq, got {src}")
+        sources.add(src)
+    if not allow_mixed_sources and len(sources) > 1:
+        raise ValueError(f"Mixed velocity sources rejected: {sorted(sources)}. Do not silently mix native and finite-diff dq.")
+    if issues:
+        raise ValueError("Velocity contract violation(s): " + "; ".join(issues))
+    return {"sources": sorted(sources), "dq_unit": expected_dq_unit, "allow_mixed_sources": allow_mixed_sources, "valid": True}
+
+
+def classify_dataset_eligibility(
+    records: Sequence[UnifiedEpisodeRecord],
+    episode_metas: Sequence[Mapping[str, Any]],
+    *,
+    near_duplicate_q_rmse_threshold: float = 0.05,
+    require_native_dq: bool = False,
+) -> Dict[str, Any]:
+    """Audit episode diversity, near-duplicates, velocity provenance, and eligibility."""
+    if len(records) != len(episode_metas):
+        raise ValueError("records and episode_metas must have equal length.")
+    meta_by_id = {str(m["episode_id"]): m for m in episode_metas}
+    q_map: Dict[str, np.ndarray] = {}
+    per_episode: List[Dict[str, Any]] = []
+    for rec in records:
+        m = meta_by_id[rec.episode_id]
+        q = np.asarray([s.joint_pos_rad for s in rec.observable_steps], dtype=np.float64)
+        dq = np.asarray([s.joint_vel_rad_s for s in rec.observable_steps], dtype=np.float64)
+        dt = float(m["dt_s"])
+        ddq = np.diff(dq, axis=0) / dt if len(dq) > 1 else np.zeros((1, 7), dtype=np.float64)
+        q_map[rec.episode_id] = q
+        dq_src = str(m["dq_source"])
+        cf_nz = int(m.get("aggregate_contact_nonzero_frames", 0))
+        if require_native_dq and dq_src != "native_simulator":
+            status = "INELIGIBLE_DERIVED_DQ"
+            reason = "Finite-differenced dq incompatible with native_simulator requirement."
+        elif dq_src != "native_simulator":
+            status = "ELIGIBLE_KINEMATICS_ONLY_DERIVED_DQ"
+            reason = "Uses finite-differenced dq; do not mix with native_simulator dq episodes."
+        elif cf_nz > 0 and not m.get("per_filter_friction_available", False):
+            status = "ELIGIBLE_NATIVE_DQ_NO_FRICTION"
+            reason = "Native dq present; aggregate contact present but per-filter friction/wrench_6d masked False."
+        else:
+            status = "ELIGIBLE_PRIMARY"
+            reason = "Native dq with valid timestamps."
+        per_episode.append({
+            "episode_id": rec.episode_id,
+            "source_type": m.get("source_type", "simulator_generated"),
+            "dq_source": dq_src,
+            "uniform_dt": bool(m.get("uniform_dt", True)),
+            "num_steps": int(m["num_steps"]),
+            "q_min": float(q.min()),
+            "q_max": float(q.max()),
+            "dq_abs_max": float(np.abs(dq).max()),
+            "ddq_abs_max": float(np.abs(ddq).max()),
+            "contact_nonzero_frames": cf_nz,
+            "per_filter_friction_available": bool(m.get("per_filter_friction_available", False)),
+            "wrench_6d_present_frames": int(m.get("wrench_6d_present_frames", 0)),
+            "eligibility": status,
+            "reason": reason,
+        })
+
+    near_duplicates: List[Dict[str, Any]] = []
+    ids = [r.episode_id for r in records]
+    for i in range(len(ids)):
+        for j in range(i + 1, len(ids)):
+            qi, qj = q_map[ids[i]], q_map[ids[j]]
+            if qi.shape == qj.shape:
+                rmse = float(np.sqrt(np.mean((qi - qj) ** 2)))
+                if rmse < near_duplicate_q_rmse_threshold:
+                    near_duplicates.append({
+                        "episode_a": ids[i],
+                        "episode_b": ids[j],
+                        "q_rmse_rad": rmse,
+                    })
+    return {
+        "independent_episode_count": len(records),
+        "near_duplicate_q_rmse_threshold_rad": near_duplicate_q_rmse_threshold,
+        "near_duplicates": near_duplicates,
+        "per_episode": per_episode,
+        "sources_present": sorted({str(m["dq_source"]) for m in episode_metas}),
+    }
+
+
+def compute_const_vel_prior(
+    hist_states: torch.Tensor,
+    dt_s: float,
+    future_horizon: int,
+) -> torch.Tensor:
+    """Strictly causal constant-velocity rollout anchor from last history state (B, H_fut, 14)."""
+    if hist_states.ndim != 3 or hist_states.shape[-1] != 14:
+        raise ValueError(f"hist_states must have shape (B, H, 14), got {tuple(hist_states.shape)}.")
+    if future_horizon < 1:
+        raise ValueError(f"future_horizon must be >= 1, got {future_horizon}.")
+    q0 = hist_states[:, -1, :7]
+    dq0 = hist_states[:, -1, 7:14]
+    steps = torch.arange(1, future_horizon + 1, dtype=hist_states.dtype, device=hist_states.device).view(1, future_horizon, 1)
+    q_prior = q0.unsqueeze(1) + dq0.unsqueeze(1) * (steps * float(dt_s))
+    dq_prior = dq0.unsqueeze(1).expand(-1, future_horizon, -1)
+    return torch.cat([q_prior, dq_prior], dim=-1)
+
+
+def apply_prediction_mode(
+    pred_raw_si: torch.Tensor,
+    hist_states: torch.Tensor,
+    *,
+    prediction_mode: str = "direct",
+    dt_s: float = 0.01,
+) -> torch.Tensor:
+    """Apply ``direct`` or ``residual_const_vel`` prediction formulation in SI units."""
+    if prediction_mode == "direct":
+        return pred_raw_si
+    if prediction_mode == "residual_const_vel":
+        prior = compute_const_vel_prior(hist_states, dt_s=dt_s, future_horizon=pred_raw_si.shape[1])
+        return prior + pred_raw_si
+    raise ValueError(f"Unsupported prediction_mode: {prediction_mode!r}. Expected 'direct' or 'residual_const_vel'.")
+
+
+def weighted_gaussian_nll_loss(
+    pred_mean: torch.Tensor,
+    pred_logvar: torch.Tensor,
+    target: torch.Tensor,
+    *,
+    horizon_weights: Optional[Sequence[float]] = None,
+) -> torch.Tensor:
+    """Diagonal Gaussian NLL with optional positive per-horizon weights."""
+    logvar = torch.clamp(pred_logvar, min=-10.0, max=6.0)
+    elem = 0.5 * (logvar + ((target - pred_mean) ** 2) * torch.exp(-logvar) + math.log(2.0 * math.pi))
+    if horizon_weights is None:
+        return torch.mean(elem)
+    if len(horizon_weights) != pred_mean.shape[1]:
+        raise ValueError(f"horizon_weights length {len(horizon_weights)} != horizon {pred_mean.shape[1]}.")
+    w = torch.as_tensor(horizon_weights, dtype=pred_mean.dtype, device=pred_mean.device)
+    if not bool((w > 0).all().item()):
+        raise ValueError("All horizon_weights must be strictly positive.")
+    w = w / w.sum()
+    per_h = elem.mean(dim=(0, 2))
+    return torch.sum(w * per_h)
+
+
+@dataclass
+class EarlyStoppingTracker:
+    """Stateful validation-NLL early stopping and best-epoch tracker (no I/O)."""
+
+    patience: int
+    min_delta: float = 0.0
+    best_value: float = float("inf")
+    best_epoch: int = -1
+    bad_epochs: int = 0
+    should_stop: bool = False
+
+    def __post_init__(self) -> None:
+        if self.patience < 1:
+            raise ValueError(f"patience must be >= 1, got {self.patience}.")
+        if self.min_delta < 0.0:
+            raise ValueError(f"min_delta must be >= 0.0, got {self.min_delta}.")
+
+    def update(self, epoch: int, value: float) -> bool:
+        """Record one epoch's validation loss; returns True iff this epoch is a new best."""
+        if not math.isfinite(value):
+            self.bad_epochs += 1
+            if self.bad_epochs >= self.patience:
+                self.should_stop = True
+            return False
+        if value < (self.best_value - self.min_delta):
+            self.best_value = float(value)
+            self.best_epoch = int(epoch)
+            self.bad_epochs = 0
+            return True
+        self.bad_epochs += 1
+        if self.bad_epochs >= self.patience:
+            self.should_stop = True
+        return False
 
 
 def build_dataset_manifest(
@@ -537,6 +747,11 @@ def train_franka_hctt_predictive(
     grad_clip = float(config.get("grad_clip_norm", 1.0))
     dt_s = float(config.get("dt_s", 0.01))
     horizons = tuple(int(h) for h in config.get("prediction_horizons", FRANKA_PREDICTION_HORIZONS))
+    prediction_mode = str(config.get("prediction_mode", "direct"))
+    horizon_weights = config.get("horizon_weights")
+    es_patience = config.get("early_stopping_patience")
+    es_min_delta = float(config.get("early_stopping_min_delta", 0.0))
+    tracker = EarlyStoppingTracker(patience=int(es_patience), min_delta=es_min_delta) if es_patience is not None else None
 
     ds = TensorDataset(
         normalizer.normalize(train_batch["hist_states"]),
@@ -578,7 +793,12 @@ def train_franka_hctt_predictive(
                 hist_wrenches=None,
                 hist_wrench_mask=h_wm.to(dev),
             )
-            loss = gaussian_nll_loss(out["pred_next_states"], out["pred_state_logvar"], t_s.to(dev))
+            pred_t = out["pred_next_states"]
+            if prediction_mode == "residual_const_vel":
+                h_si = normalizer.denormalize(h_s.to(dev))
+                pred_si = apply_prediction_mode(normalizer.denormalize(pred_t), h_si, prediction_mode=prediction_mode, dt_s=dt_s)
+                pred_t = normalizer.normalize(pred_si)
+            loss = weighted_gaussian_nll_loss(pred_t, out["pred_state_logvar"], t_s.to(dev), horizon_weights=horizon_weights)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
@@ -596,14 +816,21 @@ def train_franka_hctt_predictive(
                 hist_wrenches=None,
                 hist_wrench_mask=val_h_wmask,
             )
-            val_nll = float(gaussian_nll_loss(v_out["pred_next_states"], v_out["pred_state_logvar"], val_t_norm).item())
+            v_pred_t = v_out["pred_next_states"]
+            if prediction_mode == "residual_const_vel":
+                v_pred_si = apply_prediction_mode(normalizer.denormalize(v_pred_t), val_batch["hist_states"].to(dev), prediction_mode=prediction_mode, dt_s=dt_s)
+                v_pred_t = normalizer.normalize(v_pred_si)
+            val_nll = float(weighted_gaussian_nll_loss(v_pred_t, v_out["pred_state_logvar"], val_t_norm, horizon_weights=horizon_weights).item())
 
         train_nll = train_loss_sum / max(1, n_batches)
         history.append({"epoch": float(epoch), "train_nll_norm": train_nll, "val_nll_norm": val_nll})
-        if val_nll < best_val_nll:
+        is_best = tracker.update(epoch, val_nll) if tracker is not None else (val_nll < best_val_nll)
+        if is_best:
             best_val_nll = val_nll
             best_epoch = epoch
             best_state_dict = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        if tracker is not None and tracker.should_stop:
+            break
 
     if best_state_dict is not None:
         model.load_state_dict(best_state_dict)

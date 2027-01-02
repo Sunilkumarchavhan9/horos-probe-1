@@ -1,0 +1,27 @@
+{
+  "schema_version": "probe1_ac37p4_execution_auth_record_v1.0",
+  "authorization_status": "GRANTED_SINGLE_RUN",
+  "experiment_id": "phase23ac37p3-sensor-fixture-01",
+  "base_inactive_manifest": "Research-003/configs/phase23ac37p3_sensor_only_auth_manifest_inactive.json",
+  "base_inactive_manifest_sha256": "8ED8BE258556CA9E3DE4372DCFF435E051EFA98EF52BBD376B6DC9E2FD6A12E7",
+  "owner_decision_ref": "Research-003/reports/phase2_3/PROBE1_AC37P4_OWNER_AUTHORIZATION_DECISION.md",
+  "authorized_at_local": "2027-01-02T14:22:08+05:30",
+  "scope": "SENSOR_FIXTURE_ONLY",
+  "simulator_image": "im-wL9XuJayzChwRHFFcTmd43",
+  "gpu": "1 x NVIDIA L40S",
+  "limits": {
+    "startup_timeout_s": 180,
+    "execution_timeout_s": 300,
+    "shutdown_timeout_s": 15.0,
+    "retries": 0,
+    "spend_guard_client_side_usd": 0.25
+  },
+  "controls": {
+    "TRAINING_PERMITTED": 0,
+    "PERSISTENCE_ENABLED": 0,
+    "FRANKA_ROBOT_ENABLED": 0,
+    "PEG_INSERTION_ENABLED": 0,
+    "AC38_AUTHORIZED": 0
+  },
+  "note": "Single-use authorization record; expires immediately after this one execution attempt. Historical inactive manifest left untouched."
+}

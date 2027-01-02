@@ -1,0 +1,51 @@
+{
+  "schema_version": "probe1_ac37p6_four_wall_auth_manifest_v1.0",
+  "status": "READY_FOR_FOUR_WALL_LIVE_AUTHORIZATION",
+  "authorized": false,
+  "scope": "FOUR_WALL_SENSOR_FIXTURE_ONLY",
+  "diagnostic_id": "phase23ac37p6-four-wall-sensor-01",
+  "excluded_scopes": [
+    "FRANKA_CONTROLLER",
+    "PEG_INSERTION",
+    "MODEL_TRAINING",
+    "CHECKPOINT_CREATION",
+    "DATASET_PERSISTENCE",
+    "AC38"
+  ],
+  "git_branch": "research/probe1-p23-live-isaac-qualification",
+  "git_head": "03f726194a9dbdbc606efef643f758d95ce4ac9c",
+  "source_sha256": {
+    "Research-003/src/probe1_3d/isaac_live_scene.py": "E160CF92941955BA29AC62AA2249DD58E100A7385F11085A26BD8CE332A7C7B7",
+    "Research-003/tests/test_phase23ac37p5_four_wall_integration.py": "8AB3ED594A6439B8BD6F268372D4CE2C71030BEF8F276D9B7EEE0686A894C2DD",
+    "Research-003/src/probe1_3d/contact_sensor_ac37p3.py": "2F1C9AD7B37964F9147B5A9641CB878580354931883401F289C90D0E278CE790",
+    "Research-003/src/probe1_world_model/phase23ac37_pre_shutdown_capture.py": "69A6FB6D8D5E382E7555893B0392EC64744CC97D9F3794C5FDEF0D7F172B57BF",
+    "Research-003/src/probe1_world_model/phase21_episode_collector.py": "AE435E976BC7CE06AEAA6FAD5B42F5F18AC6E558FC7495F9683EC8D1506CEC6C"
+  },
+  "runtime": {
+    "simulator_version": "Isaac Sim 5.1.0.0",
+    "isaac_lab_release": "v2.3.2",
+    "isaac_lab_package_version": "0.54.2",
+    "isaac_lab_commit": "37ddf626871758333d6ed89cf64ad702aef127d0",
+    "simulator_image": "im-wL9XuJayzChwRHFFcTmd43",
+    "gpu": "1 x NVIDIA L40S",
+    "physics_dt_s": 0.002,
+    "physics_hz": 500,
+    "track_friction_forces": true,
+    "expected_filter_shape": [1, 1, 4, 3],
+    "filter_names": ["wall_pos_x", "wall_neg_x", "wall_pos_y", "wall_neg_y"]
+  },
+  "limits": {
+    "startup_timeout_s": 180,
+    "execution_timeout_s": 300,
+    "shutdown_timeout_s": 15.0,
+    "retries": 0,
+    "client_side_spend_guard_usd": null,
+    "note": "Owner must confirm explicit max spend limit before execution; none invented here."
+  },
+  "artifact_destination": "pre_shutdown_ephemeral_tmp_then_modal_rpc",
+  "controls": {
+    "TRAINING_PERMITTED": 0,
+    "PERSISTENCE_ENABLED": 0,
+    "EXECUTION_AUTHORIZED": 0
+  }
+}

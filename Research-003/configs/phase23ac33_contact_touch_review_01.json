@@ -1,0 +1,73 @@
+{
+  "schema_version": "probe1_phase23ac33_review_config_v1.0",
+  "diagnostic_id": "probe1_ac33_ac32s_contact_touch_v1.0",
+  "experiment_id": "phase23ac33-controlled-contact-review-01",
+  "status": "READY_FOR_OWNER_REVIEW",
+  "executable": false,
+  "controller_version": "probe1_contact_touch_diagnostic_ac32s_v1.0",
+  "controller_source_path": "Research-003/src/probe1_3d/franka_contact_touch_diagnostic_ac32s.py",
+  "controller_source_sha256": "6171e49f0624e147e5a0ea1ab6f287a73861ec0d45554563a0b82867274029dc",
+  "prior_configs_preserved": {
+    "ac32_canonical_sha256": "b3b7afdea2b276c2bf09bc57671360d08b5fdfbec997258da6b2fe673ab894c3",
+    "ac32r_candidate_sha256": "af00f7230699c1733de26ec3c5977f22c32d3b5d5d1b3c529b055cfae13734d7",
+    "ac32s_candidate_sha256": "17b1d7caaa2791d1da36692479a9c32a1b93f93e40e28f3cf711d41a894672e5"
+  },
+  "owner_approved": false,
+  "training_permitted": 0,
+  "persistence_enabled": 0,
+  "execution_authorized": 0,
+  "dataset_writes_enabled": false,
+  "promote_to_qualified_dataset": false,
+  "retries": 0,
+  "timing_requirements": {
+    "physics_hz": 500,
+    "physics_dt_s": 0.002,
+    "decimation": 5,
+    "control_hz": 100,
+    "control_dt_s": 0.01,
+    "obs_hz": 20,
+    "fail_closed_on_dt_mismatch": true
+  },
+  "sensor_requirements": {
+    "contact_sensor_source": "ContactSensor.data.force_matrix_w",
+    "coordinate_frame": "world",
+    "units": "N",
+    "expected_num_wall_filters": 4,
+    "wall_filter_names": ["wall_pos_x", "wall_neg_x", "wall_pos_y", "wall_neg_y"],
+    "forbid_net_forces_fallback": true,
+    "treat_missing_as_no_contact": false
+  },
+  "parameters": {
+    "contact_force_threshold_n": null,
+    "abort_force_threshold_n": null,
+    "descent_velocity_m_s": null,
+    "max_descent_velocity_m_s": null,
+    "descent_acceleration_limit_m_s2": null,
+    "descent_step_limit_m": null,
+    "max_descent_duration_s": null,
+    "max_descent_steps": null,
+    "contact_hold_duration_s": null,
+    "retract_velocity_m_s": null,
+    "retract_clearance_m": null,
+    "max_below_rim_m": null,
+    "descent_requires_fine_alignment": null,
+    "max_dt_jump_ratio": null
+  },
+  "units": {
+    "contact_force_threshold_n": "N",
+    "abort_force_threshold_n": "N",
+    "descent_velocity_m_s": "m/s",
+    "max_descent_velocity_m_s": "m/s",
+    "descent_acceleration_limit_m_s2": "m/s^2",
+    "descent_step_limit_m": "m",
+    "max_descent_duration_s": "s",
+    "max_descent_steps": "steps",
+    "contact_hold_duration_s": "s",
+    "retract_velocity_m_s": "m/s",
+    "retract_clearance_m": "m",
+    "max_below_rim_m": "m",
+    "descent_requires_fine_alignment": "bool",
+    "max_dt_jump_ratio": "ratio"
+  },
+  "approval_note": "Non-executable AC.33 review config. All 14 parameters remain null / REQUIRES_ENGINEERING_APPROVAL."
+}

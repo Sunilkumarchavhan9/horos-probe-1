@@ -555,6 +555,7 @@ def build_isaac_lab_interactive_scene_cfg(
         prim_path=spec.peg.prim_path,
         update_period=0.0,
         history_length=1,
+        track_friction_forces=True,
         filter_prim_paths_expr=build_contact_sensor_filter_paths(spec),
     )
 
@@ -684,13 +685,18 @@ def extract_filtered_peg_wall_contact_force(
     contact_sensor_obj: Any,
     *,
     expected_num_filters: int = 4,
+    require_friction: bool = False,
 ) -> Dict[str, Any]:
-    """Extract peg-vs-HoleFixture wall contact force from ContactSensor.data.force_matrix_w.
+    """Extract peg-vs-HoleFixture wall normal (``force_matrix_w``) and friction (``friction_forces_w``) forces.
 
     Adapted from InsertAnything's filtered `force_matrix_w` contact pattern
     (BSD 3-Clause, Copyright (c) 2026 InsertAnything contributors): sums only
     across filtered wall collision partners so panda_hand / FixedJoint coupling
     forces in `net_forces_w` are excluded. Never falls back to `net_forces_w`.
+
+    When `friction_forces_w` is present and shape-matched, computes
+    `F_resultant_world = F_normal_world + F_friction_world` per wall and net.
+    Never treats missing friction data as zero friction.
     """
     cs_data = getattr(contact_sensor_obj, "data", None)
     force_matrix = getattr(cs_data, "force_matrix_w", None)
@@ -700,6 +706,11 @@ def extract_filtered_peg_wall_contact_force(
             "status": "UNAVAILABLE",
             "source": "force_matrix_w_missing",
             "net_wall_force_n": None,
+            "friction_available": False,
+            "net_wall_friction_force_n": None,
+            "net_wall_resultant_force_n": None,
+            "torque_available": False,
+            "wrench_6d_available": False,
             "reason": (
                 "ContactSensor.data.force_matrix_w is unavailable; refusing to substitute "
                 "unfiltered net_forces_w (which includes gripper/FixedJoint coupling)."
@@ -713,6 +724,11 @@ def extract_filtered_peg_wall_contact_force(
             "status": "FAILED",
             "source": "force_matrix_w",
             "net_wall_force_n": None,
+            "friction_available": False,
+            "net_wall_friction_force_n": None,
+            "net_wall_resultant_force_n": None,
+            "torque_available": False,
+            "wrench_6d_available": False,
             "shape": list(fm_np.shape),
             "reason": f"Expected 4D force_matrix_w (N_env, N_body, N_filter, 3), got {fm_np.shape}.",
         }
@@ -722,6 +738,11 @@ def extract_filtered_peg_wall_contact_force(
             "status": "FAILED",
             "source": "force_matrix_w",
             "net_wall_force_n": None,
+            "friction_available": False,
+            "net_wall_friction_force_n": None,
+            "net_wall_resultant_force_n": None,
+            "torque_available": False,
+            "wrench_6d_available": False,
             "shape": list(fm_np.shape),
             "finite": False,
             "reason": "ContactSensor.data.force_matrix_w contains non-finite/NaN values.",
@@ -732,6 +753,11 @@ def extract_filtered_peg_wall_contact_force(
             "status": "FAILED",
             "source": "force_matrix_w",
             "net_wall_force_n": None,
+            "friction_available": False,
+            "net_wall_friction_force_n": None,
+            "net_wall_resultant_force_n": None,
+            "torque_available": False,
+            "wrench_6d_available": False,
             "shape": list(fm_np.shape),
             "reason": f"Expected {expected_num_filters} HoleFixture wall filters, got {fm_np.shape[2]}.",
         }
@@ -741,10 +767,75 @@ def extract_filtered_peg_wall_contact_force(
     net_wall_vec = wall_forces.sum(axis=0).astype(np.float32)
     per_filter_vectors = [[float(c) for c in wall_forces[i]] for i in range(int(fm_np.shape[2]))]
     per_filter_norms = [float(x) for x in np.linalg.norm(wall_forces, axis=-1)]
+
+    # AC.37P5: friction_forces_w integration (never substitutes normal or assumes zero)
+    friction_raw = getattr(cs_data, "friction_forces_w", None)
+    friction_available = False
+    friction_error: Optional[str] = None
+    net_fric_vec: Optional[np.ndarray] = None
+    fric_norm: Optional[float] = None
+    per_filter_fric_vectors: Optional[List[List[float]]] = None
+    per_filter_fric_norms: Optional[List[float]] = None
+    net_res_vec: Optional[np.ndarray] = None
+    res_norm: Optional[float] = None
+    per_filter_res_vectors: Optional[List[List[float]]] = None
+    per_filter_res_norms: Optional[List[float]] = None
+
+    if friction_raw is None:
+        friction_error = "ContactSensor.data.friction_forces_w is unavailable"
+    else:
+        fr_np = _to_numpy(friction_raw)
+        if fr_np.shape != fm_np.shape:
+            friction_error = (
+                f"friction_forces_w shape {fr_np.shape} does not match force_matrix_w shape {fm_np.shape}."
+            )
+        elif not bool(np.isfinite(fr_np).all()):
+            friction_error = "ContactSensor.data.friction_forces_w contains non-finite/NaN values."
+        else:
+            friction_available = True
+            wall_fric = fr_np[0, 0]
+            wall_res = (wall_forces + wall_fric).astype(np.float32)
+            net_fric_vec = wall_fric.sum(axis=0).astype(np.float32)
+            fric_norm = float(np.linalg.norm(net_fric_vec))
+            per_filter_fric_vectors = [[float(c) for c in wall_fric[i]] for i in range(int(fr_np.shape[2]))]
+            per_filter_fric_norms = [float(x) for x in np.linalg.norm(wall_fric, axis=-1)]
+            net_res_vec = wall_res.sum(axis=0).astype(np.float32)
+            res_norm = float(np.linalg.norm(net_res_vec))
+            per_filter_res_vectors = [[float(c) for c in wall_res[i]] for i in range(int(fr_np.shape[2]))]
+            per_filter_res_norms = [float(x) for x in np.linalg.norm(wall_res, axis=-1)]
+
+    if require_friction and not friction_available:
+        return {
+            "passed": False,
+            "status": "FAILED",
+            "source": "force_matrix_w+friction_forces_w_missing",
+            "coordinate_frame": "world",
+            "units": "N",
+            "filter_names": filter_names,
+            "net_wall_force_n": net_wall_vec,
+            "force_norm_n": float(np.linalg.norm(net_wall_vec)),
+            "per_filter_vectors_n": per_filter_vectors,
+            "per_filter_norms_n": per_filter_norms,
+            "friction_available": False,
+            "net_wall_friction_force_n": None,
+            "friction_norm_n": None,
+            "per_filter_friction_vectors_n": None,
+            "per_filter_friction_norms_n": None,
+            "net_wall_resultant_force_n": None,
+            "resultant_norm_n": None,
+            "per_filter_resultant_vectors_n": None,
+            "per_filter_resultant_norms_n": None,
+            "torque_available": False,
+            "wrench_6d_available": False,
+            "shape": list(fm_np.shape),
+            "finite": True,
+            "reason": friction_error or "Missing or invalid friction_forces_w.",
+        }
+
     return {
         "passed": True,
         "status": "PASSED",
-        "source": "force_matrix_w",
+        "source": "force_matrix_w+friction_forces_w" if friction_available else "force_matrix_w",
         "coordinate_frame": "world",
         "units": "N",
         "filter_names": filter_names,
@@ -752,8 +843,20 @@ def extract_filtered_peg_wall_contact_force(
         "force_norm_n": float(np.linalg.norm(net_wall_vec)),
         "per_filter_vectors_n": per_filter_vectors,
         "per_filter_norms_n": per_filter_norms,
+        "friction_available": friction_available,
+        "net_wall_friction_force_n": net_fric_vec,
+        "friction_norm_n": fric_norm,
+        "per_filter_friction_vectors_n": per_filter_fric_vectors,
+        "per_filter_friction_norms_n": per_filter_fric_norms,
+        "net_wall_resultant_force_n": net_res_vec,
+        "resultant_norm_n": res_norm,
+        "per_filter_resultant_vectors_n": per_filter_res_vectors,
+        "per_filter_resultant_norms_n": per_filter_res_norms,
+        "torque_available": False,
+        "wrench_6d_available": False,
         "shape": list(fm_np.shape),
         "finite": True,
+        **({"friction_warning": friction_error} if friction_error and not friction_available else {}),
     }
 
 

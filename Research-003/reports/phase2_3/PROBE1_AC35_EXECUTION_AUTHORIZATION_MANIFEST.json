@@ -1,0 +1,60 @@
+{
+  "schema_version": "probe1_ac35_lifecycle_auth_manifest_v1.0",
+  "status": "READY_FOR_OWNER_LIFECYCLE_AUTHORIZATION",
+  "authorized": false,
+  "scope": "LIFECYCLE_ONLY",
+  "diagnostic_id": "phase23ac35-isaac510-lifecycle-01",
+  "excluded_scopes": [
+    "CONTACT_QUALIFICATION",
+    "CONTACT_TRAJECTORY",
+    "MODEL_TRAINING",
+    "CHECKPOINT_CREATION",
+    "DATASET_PERSISTENCE",
+    "MODEL_EVALUATION"
+  ],
+  "git_branch": "research/probe1-p23-live-isaac-qualification",
+  "git_head": "03f726194a9dbdbc606efef643f758d95ce4ac9c",
+  "source_sha256": {
+    "Research-003/src/probe1_world_model/phase21_episode_collector.py": "AE435E976BC7CE06AEAA6FAD5B42F5F18AC6E558FC7495F9683EC8D1506CEC6C",
+    "Research-003/tests/test_phase23ac33r2_lifecycle_shutdown.py": "A486AF5395BEFF57A78456312CB9357B210D65459D004E5FDBF09501563F0D45",
+    "Research-003/src/probe1_3d/franka_contact_touch_diagnostic_ac32s.py": "118BAA048377605A014EE4261D6786A2691AF7F579DB9A67A6AFFB411AA64029",
+    "Research-003/src/probe1_world_model/phase23ac33_offline_harness.py": "2F6B447E4F2B42BBE61422E70EB182327B4008345DD1421CF4AEF4EEB667E9B8"
+  },
+  "config_sha256": {
+    "Research-003/configs/phase23ac32s_contact_touch_candidate_01.json": "D045EC27498082B9F5FED0A2AC3B8107272148C270E91B425685761F4011BC16",
+    "Research-003/configs/phase23ac33_contact_touch_review_01.json": "25096A4ECA085D298A1E0FA8F354EDF1EFA9810FE7060A5363D20BD8F9CCAE75"
+  },
+  "runtime": {
+    "simulator_version": "Isaac Sim 5.1.0",
+    "simulator_image": "im-wL9XuJayzChwRHFFcTmd43",
+    "gpu": "1 x NVIDIA L40S",
+    "ngc_runtime_secret_enabled": false,
+    "shutdown_on_owner_thread": true,
+    "call_sim_ctx_stop": false
+  },
+  "limits": {
+    "startup_timeout_s": 180,
+    "execution_timeout_s": 300,
+    "shutdown_timeout_s": 15.0,
+    "retries": 0,
+    "client_side_spend_guard_usd": 0.25,
+    "estimated_cost_usd": 0.03,
+    "contact_steps": 0
+  },
+  "controls": {
+    "TRAINING_PERMITTED": 0,
+    "PERSISTENCE_ENABLED": 0,
+    "EXECUTION_AUTHORIZED": 0
+  },
+  "artifact_destination": "stdout_lifecycle_telemetry_only",
+  "acceptance_criteria": {
+    "shutdown_ok": true,
+    "shutdown_timed_out": false,
+    "shutdown_mode": "GRACEFUL",
+    "cross_thread_teardown": false,
+    "worker_alive": false,
+    "returncode": 0,
+    "modal_containers_remaining": 0
+  },
+  "invalidation_rule": "Any change to git_head, source_sha256, config_sha256, simulator_image, or scope invalidates this manifest."
+}

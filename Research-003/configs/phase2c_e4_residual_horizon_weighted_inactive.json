@@ -1,0 +1,23 @@
+{
+  "schema_version": "probe1_phase2c_experiment_config_v1.0",
+  "experiment_id": "probe1-phase2c-e4-residual-horizon-weighted-01",
+  "status": "DESIGN_ONLY_NOT_AUTHORIZED",
+  "training_permitted": 0,
+  "offline_training_authorized": 0,
+  "persistence_enabled": 0,
+  "execution_authorized": 0,
+  "prediction_mode": "residual_const_vel",
+  "early_stopping_patience": 6,
+  "early_stopping_min_delta": 0.001,
+  "horizon_weights": [4.0, 3.5, 3.0, 2.5, 2.0, 1.8, 1.6, 1.4, 1.2, 1.0, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.5],
+  "model_arch": {"d_model": 256, "num_layers": 4, "num_heads": 4, "d_head": 64, "ffn_mult": 4, "dropout": 0.0},
+  "learning_rate": 0.0003,
+  "weight_decay": 0.0001,
+  "batch_size": 32,
+  "epochs": 40,
+  "seed": 3402026,
+  "dt_s": 0.01,
+  "prediction_horizons": [1, 3, 5, 10, 20],
+  "held_out_test_episode": "p16_nominal_approach_01",
+  "single_variable_change_vs": "E3: horizon_weights emphasizing short/mid horizons"
+}

@@ -1,0 +1,73 @@
+{
+  "schema_version": "probe1_phase23ac32r_review_candidate_v1.0",
+  "experiment_id": "phase23ac32-v21-contact-touch-01-review-candidate",
+  "baseline_canonical_config": "Research-003/configs/phase23ac32_contact_touch_01.json",
+  "baseline_canonical_sha256": "b3b7afdea2b276c2bf09bc57671360d08b5fdfbec997258da6b2fe673ab894c3",
+  "status": "READY_FOR_OWNER_DECISIONS",
+  "owner_approved": false,
+  "training_permitted": 0,
+  "execution_authorized": 0,
+  "persistence_enabled": 0,
+  "dataset_writes_enabled": false,
+  "promote_to_qualified_dataset": false,
+  "retries": 0,
+  "parameter_review": {
+    "contact_force_threshold_n": {
+      "current_proposed_value": 0.5,
+      "units": "N",
+      "recommended_candidate_value": null,
+      "approval_status": "REQUIRES_ENGINEERING_APPROVAL",
+      "justification": "Inherited from V2.1 default; no measured contact noise floor under load exists yet."
+    },
+    "abort_force_threshold_n": {
+      "current_proposed_value": 25.0,
+      "units": "N",
+      "recommended_candidate_value": null,
+      "approval_status": "REQUIRES_ENGINEERING_APPROVAL",
+      "justification": "Inherited from V2.1 excessive_force_threshold_n; AC.8 owner threshold remains None."
+    },
+    "descent_step_m": {
+      "current_proposed_value": 0.001,
+      "units": "m/step",
+      "recommended_candidate_value": null,
+      "approval_status": "REQUIRES_ENGINEERING_APPROVAL",
+      "risk_flag": "HIGH_RISK_AT_100HZ",
+      "justification": "0.0010 m/step at 100 Hz = 0.10 m/s, matching ep01 step 210 impact velocity (-0.0989 m/s) that preceded the 496.850404 N +Z spike. Owner must select a lower approach speed or explicitly accept spike risk."
+    },
+    "max_below_rim_m": {
+      "current_proposed_value": 0.0,
+      "units": "m",
+      "recommended_candidate_value": null,
+      "approval_status": "REQUIRES_ENGINEERING_APPROVAL",
+      "justification": "0.0 m stops descent at z=0.035 m rim. Safe against deep penetration, but may not yield lateral wall contact if peg is centered inside the 0.00045 m radial bore clearance."
+    },
+    "max_descent_steps": {
+      "current_proposed_value": 40,
+      "units": "steps",
+      "recommended_candidate_value": null,
+      "approval_status": "REQUIRES_ENGINEERING_APPROVAL",
+      "justification": "Must be coupled to the owner-chosen descent_step_m to cover the 0.008 m fine hover-to-rim travel plus settling margin."
+    },
+    "contact_hold_steps": {
+      "current_proposed_value": 5,
+      "units": "steps",
+      "recommended_candidate_value": null,
+      "approval_status": "REQUIRES_ENGINEERING_APPROVAL",
+      "justification": "5 control steps (50 ms) yields 25 physics substeps at 500 Hz; adequate for multi-substep capture but not yet owner-approved."
+    },
+    "retract_clearance_m": {
+      "current_proposed_value": 0.008,
+      "units": "m",
+      "recommended_candidate_value": null,
+      "approval_status": "REQUIRES_ENGINEERING_APPROVAL",
+      "justification": "Matches V2.1 fine_hover_clearance_m (z=0.043 m)."
+    },
+    "descent_requires_fine_alignment": {
+      "current_proposed_value": false,
+      "units": "bool",
+      "recommended_candidate_value": null,
+      "approval_status": "REQUIRES_ENGINEERING_APPROVAL",
+      "justification": "false allows vertical touch within 4.0 mm coarse alignment to guarantee rim contact for force_matrix_w validation; true requires 0.2925 mm fine alignment for bore entry."
+    }
+  }
+}

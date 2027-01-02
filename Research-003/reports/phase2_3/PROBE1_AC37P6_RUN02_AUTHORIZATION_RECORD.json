@@ -1,0 +1,28 @@
+{
+  "schema_version": "probe1_ac37p6_run02_auth_record_v1.0",
+  "authorization_status": "GRANTED_SINGLE_RUN",
+  "run_id": "phase23ac37p6-four-wall-sensor-02",
+  "authorized_at_local": "2027-01-02T15:34:53+05:30",
+  "scope": "FOUR_WALL_SENSOR_FIXTURE_ONLY",
+  "repaired_fixture_sha256": "354A14C157F8B0E406234D508BDDA5BA697F70B1A8160CF6BBB3AE01D452B571",
+  "simulator_image": "im-wL9XuJayzChwRHFFcTmd43",
+  "gpu": "1 x NVIDIA L40S",
+  "compute_rate_usd_per_hr": 2.3,
+  "max_runtime_s": 300,
+  "worst_case_estimated_cost_usd": 0.1917,
+  "client_side_spend_guard_usd": 1.0,
+  "limits": {
+    "startup_timeout_s": 180,
+    "execution_timeout_s": 300,
+    "shutdown_timeout_s": 15.0,
+    "retries": 0
+  },
+  "controls": {
+    "TRAINING_PERMITTED": 0,
+    "PERSISTENCE_ENABLED": 0,
+    "FRANKA_ROBOT_ENABLED": 0,
+    "PEG_INSERTION_ENABLED": 0,
+    "AC38_AUTHORIZED": 0
+  },
+  "note": "Single-use authorization record; expires immediately after this one run."
+}

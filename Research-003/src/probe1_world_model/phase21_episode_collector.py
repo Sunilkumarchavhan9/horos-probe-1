@@ -336,6 +336,7 @@ class IsaacLabFrankaBackend:
         enable_cameras: bool = False,
         shutdown_timeout_seconds: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
         call_sim_ctx_stop: bool = False,
+        shutdown_on_owner_thread: bool = False,
         runtime_hooks: Optional[Dict[str, Any]] = None,
         episode_spec: Optional[Dict[str, Any]] = None,
         controller_version: str = CONTROLLER_VERSION_V1,
@@ -351,10 +352,17 @@ class IsaacLabFrankaBackend:
         self.enable_cameras = enable_cameras
         self.shutdown_timeout_seconds = max(0.01, float(shutdown_timeout_seconds))
         self.call_sim_ctx_stop = bool(call_sim_ctx_stop)
+        self.shutdown_on_owner_thread = bool(shutdown_on_owner_thread)
         self._runtime_hooks = runtime_hooks
         self._initial_episode_spec: Optional[Dict[str, Any]] = dict(episode_spec) if episode_spec is not None else None
         self._t0 = time.monotonic()
         self._last_stage: Optional[str] = None
+        self._lifecycle_lock = threading.Lock()
+        self._owner_thread_id: Optional[int] = None
+        self._shutdown_in_progress = False
+        self._shutdown_worker: Optional[threading.Thread] = None
+        self._shutdown_result: Optional[Dict[str, Any]] = None
+        self._shutdown_attempts = 0
         self._sim_app: Any = None
         self._sim_ctx: Any = None
         self._scene: Any = None
@@ -475,6 +483,11 @@ class IsaacLabFrankaBackend:
     def start(self, episode_spec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         spec = self._build_scene_spec(episode_spec)
         self._scene_spec = spec
+        with self._lifecycle_lock:
+            self._owner_thread_id = threading.get_ident()
+            self._shutdown_result = None
+            self._shutdown_in_progress = False
+            self._shutdown_worker = None
         try:
             objs = (
                 self._runtime_hooks["create_runtime"](spec)
@@ -1063,38 +1076,122 @@ class IsaacLabFrankaBackend:
         }
 
     def shutdown(self) -> Dict[str, Any]:
-        """Complete bounded shutdown: BOTH stop() and close() run inside one daemon thread."""
+        """Thread-safe, idempotent bounded shutdown with explicit ownership telemetry.
+
+        Preserves Strategy B default (``call_sim_ctx_stop=False``) and bounded
+        daemon-thread execution unless ``shutdown_on_owner_thread=True`` is
+        explicitly requested. Sticky shutdown state guarantees that repeated or
+        concurrent calls after a failed/timed-out teardown never falsely report
+        ``shutdown_ok=True``.
+        """
+        caller_thread_id = threading.get_ident()
         t0 = time.monotonic()
+
+        with self._lifecycle_lock:
+            self._shutdown_attempts += 1
+            attempt_no = self._shutdown_attempts
+            owner_thread_id = self._owner_thread_id
+
+            if self._shutdown_in_progress:
+                worker_alive = bool(self._shutdown_worker is not None and self._shutdown_worker.is_alive())
+                return {
+                    "shutdown_ok": False,
+                    "shutdown_timed_out": False,
+                    "shutdown_mode": "SHUTDOWN_INCOMPLETE",
+                    "stop_duration_seconds": None,
+                    "close_duration_seconds": None,
+                    "shutdown_duration_seconds": round(time.monotonic() - t0, 3),
+                    "last_stage": self._last_stage,
+                    "errors": ["concurrent shutdown request ignored while teardown is in progress."],
+                    "owner_thread_id": owner_thread_id,
+                    "shutdown_caller_thread_id": caller_thread_id,
+                    "shutdown_exec_thread_id": None,
+                    "cross_thread_teardown": (
+                        owner_thread_id is not None and caller_thread_id != owner_thread_id
+                    ),
+                    "call_sim_ctx_stop": self.call_sim_ctx_stop,
+                    "shutdown_on_owner_thread": self.shutdown_on_owner_thread,
+                    "worker_alive": worker_alive,
+                    "already_shutdown": False,
+                    "shutdown_attempt": attempt_no,
+                }
+
+            if self._shutdown_result is not None:
+                cached = dict(self._shutdown_result)
+                cached["errors"] = list(self._shutdown_result.get("errors", []))
+                cached["already_shutdown"] = True
+                cached["shutdown_attempt"] = attempt_no
+                cached["shutdown_caller_thread_id"] = caller_thread_id
+                if self._shutdown_worker is not None:
+                    cached["worker_alive"] = bool(self._shutdown_worker.is_alive())
+                return cached
+
+            sim_ctx_ref = self._sim_ctx
+            sim_app_ref = self._sim_app
+
+            if (
+                self.shutdown_on_owner_thread
+                and owner_thread_id is not None
+                and caller_thread_id != owner_thread_id
+                and (sim_ctx_ref is not None or sim_app_ref is not None)
+            ):
+                err_msg = (
+                    f"ownership violation: shutdown called from thread {caller_thread_id}, "
+                    f"expected owner thread {owner_thread_id}."
+                )
+                return {
+                    "shutdown_ok": False,
+                    "shutdown_timed_out": False,
+                    "shutdown_mode": "SHUTDOWN_INCOMPLETE",
+                    "stop_duration_seconds": None,
+                    "close_duration_seconds": None,
+                    "shutdown_duration_seconds": round(time.monotonic() - t0, 3),
+                    "last_stage": self._last_stage,
+                    "errors": [err_msg],
+                    "owner_thread_id": owner_thread_id,
+                    "shutdown_caller_thread_id": caller_thread_id,
+                    "shutdown_exec_thread_id": None,
+                    "cross_thread_teardown": True,
+                    "call_sim_ctx_stop": self.call_sim_ctx_stop,
+                    "shutdown_on_owner_thread": self.shutdown_on_owner_thread,
+                    "worker_alive": False,
+                    "already_shutdown": False,
+                    "shutdown_attempt": attempt_no,
+                }
+
+            self._shutdown_in_progress = True
+            self._sim_ctx = None
+            self._sim_app = None
+            self._scene = None
+            self._franka = None
+            self._peg = None
+            self._contact_sensor = None
+            self._controller = None
+
         errors: List[str] = []
         shutdown_timed_out = False
         stop_duration_s: Optional[float] = None
         close_duration_s: Optional[float] = None
+        exec_thread_id: Optional[int] = None
+        worker_alive = False
         self._mark("shutdown_start")
-
-        sim_ctx_ref = self._sim_ctx
-        sim_app_ref = self._sim_app
-        self._sim_ctx = None
-        self._sim_app = None
-        self._scene = None
-        self._franka = None
-        self._peg = None
-        self._contact_sensor = None
-        self._controller = None
 
         if sim_ctx_ref is not None or sim_app_ref is not None:
             worker_state: Dict[str, Any] = {
                 "errors": [],
                 "stop_duration_s": None,
                 "close_duration_s": None,
+                "exec_thread_id": None,
             }
 
             def _do_shutdown() -> None:
+                worker_state["exec_thread_id"] = threading.get_ident()
                 if self.call_sim_ctx_stop and sim_ctx_ref is not None and hasattr(sim_ctx_ref, "stop"):
                     self._mark("shutdown_stop_start")
                     ts0 = time.monotonic()
                     try:
                         sim_ctx_ref.stop()
-                    except (Exception, SystemExit) as exc:
+                    except BaseException as exc:
                         worker_state["errors"].append(
                             f"sim_ctx.stop failed: {type(exc).__name__}: {exc}"
                         )
@@ -1107,7 +1204,7 @@ class IsaacLabFrankaBackend:
                     tc0 = time.monotonic()
                     try:
                         sim_app_ref.close()
-                    except (Exception, SystemExit) as exc:
+                    except BaseException as exc:
                         worker_state["errors"].append(
                             f"sim_app.close failed: {type(exc).__name__}: {exc}"
                         )
@@ -1115,30 +1212,66 @@ class IsaacLabFrankaBackend:
                         worker_state["close_duration_s"] = round(time.monotonic() - tc0, 3)
                         self._mark("shutdown_close_done")
 
-            closer = threading.Thread(target=_do_shutdown, name="isaac-sim-shutdown", daemon=True)
-            closer.start()
-            closer.join(timeout=self.shutdown_timeout_seconds)
-            stop_duration_s = worker_state["stop_duration_s"]
-            close_duration_s = worker_state["close_duration_s"]
-            if closer.is_alive():
-                shutdown_timed_out = True
-                errors.append(
-                    f"simulator shutdown timed out after {self.shutdown_timeout_seconds:.1f}s."
-                )
-            elif worker_state["errors"]:
-                errors.extend(worker_state["errors"])
+            if self.shutdown_on_owner_thread:
+                _do_shutdown()
+                stop_duration_s = worker_state["stop_duration_s"]
+                close_duration_s = worker_state["close_duration_s"]
+                exec_thread_id = worker_state["exec_thread_id"]
+                if worker_state["errors"]:
+                    errors.extend(worker_state["errors"])
+            else:
+                closer = threading.Thread(target=_do_shutdown, name="isaac-sim-shutdown", daemon=True)
+                with self._lifecycle_lock:
+                    self._shutdown_worker = closer
+                try:
+                    closer.start()
+                    closer.join(timeout=self.shutdown_timeout_seconds)
+                except BaseException as exc:
+                    errors.append(f"shutdown wait interrupted: {type(exc).__name__}: {exc}")
+                stop_duration_s = worker_state["stop_duration_s"]
+                close_duration_s = worker_state["close_duration_s"]
+                exec_thread_id = worker_state["exec_thread_id"]
+                worker_alive = bool(closer.is_alive())
+                if worker_alive:
+                    shutdown_timed_out = True
+                    errors.append(
+                        f"simulator shutdown timed out after {self.shutdown_timeout_seconds:.1f}s."
+                    )
+                if worker_state["errors"]:
+                    errors.extend(worker_state["errors"])
 
         duration_s = round(time.monotonic() - t0, 3)
+        shutdown_ok = (not shutdown_timed_out) and (not worker_alive) and (len(errors) == 0)
+        cross_thread = bool(
+            owner_thread_id is not None
+            and exec_thread_id is not None
+            and exec_thread_id != owner_thread_id
+        )
         self._mark("shutdown_done")
-        return {
-            "shutdown_ok": (not shutdown_timed_out) and (len(errors) == 0),
+        result: Dict[str, Any] = {
+            "shutdown_ok": shutdown_ok,
             "shutdown_timed_out": shutdown_timed_out,
+            "shutdown_mode": "GRACEFUL" if shutdown_ok else "SHUTDOWN_INCOMPLETE",
             "stop_duration_seconds": stop_duration_s,
             "close_duration_seconds": close_duration_s,
             "shutdown_duration_seconds": duration_s,
             "last_stage": self._last_stage,
             "errors": errors,
+            "owner_thread_id": owner_thread_id,
+            "shutdown_caller_thread_id": caller_thread_id,
+            "shutdown_exec_thread_id": exec_thread_id,
+            "cross_thread_teardown": cross_thread,
+            "call_sim_ctx_stop": self.call_sim_ctx_stop,
+            "shutdown_on_owner_thread": self.shutdown_on_owner_thread,
+            "worker_alive": worker_alive,
+            "already_shutdown": False,
+            "shutdown_attempt": attempt_no,
         }
+        with self._lifecycle_lock:
+            self._shutdown_in_progress = False
+            self._shutdown_result = dict(result)
+            self._shutdown_result["errors"] = list(errors)
+        return result
 
 
 def collect_first_episode(

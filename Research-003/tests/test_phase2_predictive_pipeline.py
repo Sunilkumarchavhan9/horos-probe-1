@@ -21,6 +21,7 @@ from probe1_world_model.predictive_dataset_pipeline import (
     evaluate_checkpoint,
     split_episodes_to_windows,
     train_franka_hctt_predictive,
+    verify_reproducibility_preconditions,
 )
 from probe1_world_model.unified_embodied_contract import (
     UNIFIED_CONTRACT_VERSION,
@@ -102,16 +103,91 @@ def test_episode_split_isolation_and_overlap_rejected() -> None:
 
 
 def test_governance_gates_fail_closed() -> None:
+    # Offline training must reject missing training_permitted or offline_training_authorized
     with pytest.raises(PermissionError, match="training_permitted"):
-        assert_training_authorized({"training_permitted": 0, "execution_authorized": 1})
+        assert_training_authorized({"training_permitted": 0, "offline_training_authorized": 1, "execution_authorized": 0})
+    with pytest.raises(PermissionError, match="offline_training_authorized"):
+        assert_training_authorized({"training_permitted": 1, "offline_training_authorized": 0, "execution_authorized": 0})
+    # Offline training must NEVER allow physical/live robot execution_authorized != 0
     with pytest.raises(PermissionError, match="execution_authorized"):
-        assert_training_authorized({"training_permitted": 1, "execution_authorized": 0})
+        assert_training_authorized({"training_permitted": 1, "offline_training_authorized": 1, "execution_authorized": 1})
+    # Valid offline-only permission passes with execution_authorized strictly 0
+    assert_training_authorized({"training_permitted": 1, "offline_training_authorized": 1, "execution_authorized": 0})
     with pytest.raises(PermissionError, match="persistence_enabled"):
         assert_persistence_authorized({"persistence_enabled": 0})
 
     w = build_unified_causal_windows(_make_syn_episode("e0"))
     with pytest.raises(PermissionError):
-        train_franka_hctt_predictive(w, w, w, {"training_permitted": 0, "execution_authorized": 0})
+        train_franka_hctt_predictive(w, w, w, {"training_permitted": 0, "offline_training_authorized": 0, "execution_authorized": 0})
+
+
+def test_reproducibility_preconditions_fail_closed(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "cfg.json"
+    cfg_file.write_text('{"ok": true}', encoding="utf-8")
+    import hashlib
+    cfg_sha = hashlib.sha256(cfg_file.read_bytes()).hexdigest()
+    out_dir = tmp_path / "new_exp_dir"
+    manifest = {"manifest_sha256": "a" * 64, "num_episodes": 5}
+    splits = {"train": [1, 2], "val": [3], "test": [4]}
+    arch = {"d_model": 32, "num_layers": 1, "num_heads": 2, "d_head": 16, "ffn_mult": 2}
+    from probe1_world_model.franka_hctt_world_model import FrankaHCTTWorldModel
+    n_params = sum(p.numel() for p in FrankaHCTTWorldModel(**arch).parameters())
+
+    ok = verify_reproducibility_preconditions(
+        config_path=cfg_file,
+        expected_config_sha256=cfg_sha,
+        manifest=manifest,
+        expected_manifest_sha256="a" * 64,
+        expected_num_episodes=5,
+        split_windows=splits,
+        expected_split_counts={"train": 2, "val": 1, "test": 1},
+        model_arch=arch,
+        expected_param_count=n_params,
+        output_dir=out_dir,
+    )
+    assert ok["output_dir_absent"] is True
+
+    with pytest.raises(ValueError, match="Config SHA-256 mismatch"):
+        verify_reproducibility_preconditions(
+            config_path=cfg_file, expected_config_sha256="0" * 64,
+            manifest=manifest, expected_manifest_sha256="a" * 64,
+            expected_num_episodes=5, split_windows=splits,
+            expected_split_counts={"train": 2, "val": 1, "test": 1},
+            model_arch=arch, expected_param_count=n_params, output_dir=out_dir,
+        )
+    with pytest.raises(ValueError, match="manifest SHA-256 mismatch"):
+        verify_reproducibility_preconditions(
+            config_path=cfg_file, expected_config_sha256=cfg_sha,
+            manifest=manifest, expected_manifest_sha256="b" * 64,
+            expected_num_episodes=5, split_windows=splits,
+            expected_split_counts={"train": 2, "val": 1, "test": 1},
+            model_arch=arch, expected_param_count=n_params, output_dir=out_dir,
+        )
+    with pytest.raises(ValueError, match="window count mismatch"):
+        verify_reproducibility_preconditions(
+            config_path=cfg_file, expected_config_sha256=cfg_sha,
+            manifest=manifest, expected_manifest_sha256="a" * 64,
+            expected_num_episodes=5, split_windows=splits,
+            expected_split_counts={"train": 999, "val": 1, "test": 1},
+            model_arch=arch, expected_param_count=n_params, output_dir=out_dir,
+        )
+    with pytest.raises(ValueError, match="parameter count mismatch"):
+        verify_reproducibility_preconditions(
+            config_path=cfg_file, expected_config_sha256=cfg_sha,
+            manifest=manifest, expected_manifest_sha256="a" * 64,
+            expected_num_episodes=5, split_windows=splits,
+            expected_split_counts={"train": 2, "val": 1, "test": 1},
+            model_arch=arch, expected_param_count=n_params + 1, output_dir=out_dir,
+        )
+    out_dir.mkdir()
+    with pytest.raises(FileExistsError, match="Refusing to overwrite"):
+        verify_reproducibility_preconditions(
+            config_path=cfg_file, expected_config_sha256=cfg_sha,
+            manifest=manifest, expected_manifest_sha256="a" * 64,
+            expected_num_episodes=5, split_windows=splits,
+            expected_split_counts={"train": 2, "val": 1, "test": 1},
+            model_arch=arch, expected_param_count=n_params, output_dir=out_dir,
+        )
 
 
 def test_normalizer_roundtrip_and_calibration_metrics() -> None:
@@ -140,7 +216,8 @@ def test_training_checkpoint_reload_mechanics_only(tmp_path: Path) -> None:
     ckpt_path = tmp_path / "syn_mechanics_test.pt"
     cfg = {
         "training_permitted": 1,
-        "execution_authorized": 1,
+        "offline_training_authorized": 1,
+        "execution_authorized": 0,
         "persistence_enabled": 1,
         "seed": 123,
         "epochs": 2,

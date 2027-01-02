@@ -73,17 +73,91 @@ def _sha256_file(path: Path) -> str:
 
 
 def assert_training_authorized(config: Mapping[str, Any]) -> None:
-    """Fail closed unless explicit owner authorization flags are enabled."""
+    """Fail closed for offline model training ONLY.
+
+    Strictly separates permissions:
+    - ``training_permitted == 1``: permits model training updates.
+    - ``offline_training_authorized == 1``: authorizes local offline training only.
+    - ``execution_authorized == 0``: MUST remain disabled so offline training can never
+      authorize physical robot motion or live simulator execution.
+    """
+    if int(config.get("execution_authorized", 0)) != 0:
+        raise PermissionError(
+            "Offline training forbids execution_authorized != 0: "
+            "physical robot and live simulator execution must remain unauthorized."
+        )
     if int(config.get("training_permitted", 0)) != 1:
         raise PermissionError("Training blocked: training_permitted != 1.")
-    if int(config.get("execution_authorized", 0)) != 1:
-        raise PermissionError("Training blocked: execution_authorized != 1.")
+    if int(config.get("offline_training_authorized", 0)) != 1:
+        raise PermissionError("Training blocked: offline_training_authorized != 1.")
 
 
 def assert_persistence_authorized(config: Mapping[str, Any]) -> None:
     """Fail closed unless explicit owner persistence flag is enabled."""
     if int(config.get("persistence_enabled", 0)) != 1:
         raise PermissionError("Checkpoint persistence blocked: persistence_enabled != 1.")
+
+
+def verify_reproducibility_preconditions(
+    *,
+    config_path: Path,
+    expected_config_sha256: str,
+    manifest: Mapping[str, Any],
+    expected_manifest_sha256: str,
+    expected_num_episodes: int,
+    split_windows: Mapping[str, Sequence[Any]],
+    expected_split_counts: Mapping[str, int],
+    model_arch: Mapping[str, Any],
+    expected_param_count: int,
+    output_dir: Path,
+) -> Dict[str, Any]:
+    """Fail closed before creating any output directory if any pinned invariant differs."""
+    actual_cfg_sha = _sha256_file(config_path)
+    if actual_cfg_sha.lower() != expected_config_sha256.lower():
+        raise ValueError(
+            f"Config SHA-256 mismatch: expected {expected_config_sha256}, got {actual_cfg_sha}."
+        )
+    actual_manifest_sha = str(manifest.get("manifest_sha256", ""))
+    if actual_manifest_sha.lower() != expected_manifest_sha256.lower():
+        raise ValueError(
+            f"Dataset manifest SHA-256 mismatch: expected {expected_manifest_sha256}, got {actual_manifest_sha}."
+        )
+    actual_num_eps = int(manifest.get("num_episodes", -1))
+    if actual_num_eps != expected_num_episodes:
+        raise ValueError(
+            f"Episode count mismatch: expected {expected_num_episodes}, got {actual_num_eps}."
+        )
+    for split_name, expected_count in expected_split_counts.items():
+        actual_count = len(split_windows.get(split_name, ()))
+        if actual_count != int(expected_count):
+            raise ValueError(
+                f"Split {split_name!r} window count mismatch: expected {expected_count}, got {actual_count}."
+            )
+    probe_model = FrankaHCTTWorldModel(
+        d_model=int(model_arch.get("d_model", 256)),
+        num_layers=int(model_arch.get("num_layers", 4)),
+        num_heads=int(model_arch.get("num_heads", 4)),
+        d_head=int(model_arch.get("d_head", 64)),
+        ffn_mult=int(model_arch.get("ffn_mult", 4)),
+        dropout=float(model_arch.get("dropout", 0.0)),
+    )
+    actual_params = sum(p.numel() for p in probe_model.parameters())
+    if actual_params != expected_param_count:
+        raise ValueError(
+            f"Model parameter count mismatch: expected {expected_param_count}, got {actual_params}."
+        )
+    if output_dir.exists():
+        raise FileExistsError(
+            f"Refusing to overwrite existing output directory: {output_dir}"
+        )
+    return {
+        "config_sha256": actual_cfg_sha,
+        "manifest_sha256": actual_manifest_sha,
+        "num_episodes": actual_num_eps,
+        "split_counts": {k: len(split_windows.get(k, ())) for k in expected_split_counts},
+        "param_count": actual_params,
+        "output_dir_absent": True,
+    }
 
 
 def load_real_episode_to_unified(
@@ -426,7 +500,8 @@ def train_franka_hctt_predictive(
 ) -> Dict[str, Any]:
     """Reproducible seeded training, validation, checkpointing, and held-out evaluation.
 
-    Strictly fail-closed: requires ``training_permitted == 1`` and ``execution_authorized == 1``.
+    Strictly fail-closed: requires ``training_permitted == 1``,
+    ``offline_training_authorized == 1``, and ``execution_authorized == 0``.
     Checkpoint writes additionally require ``persistence_enabled == 1``.
     """
     assert_training_authorized(config)

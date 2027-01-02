@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 
 import pytest
+
+if importlib.util.find_spec("torch") is None:
+    pytest.skip("torch not installed in this environment (use .venv-torch).", allow_module_level=True)
+
 import torch
 
 from probe1_world_model.predictive_dataset_pipeline import (

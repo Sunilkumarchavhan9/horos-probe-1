@@ -6,10 +6,15 @@ NEVER evidence of real-world predictive performance.
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+if importlib.util.find_spec("torch") is None:
+    pytest.skip("torch not installed in this environment (use .venv-torch).", allow_module_level=True)
+
 import torch
 
 from probe1_world_model.predictive_dataset_pipeline import (

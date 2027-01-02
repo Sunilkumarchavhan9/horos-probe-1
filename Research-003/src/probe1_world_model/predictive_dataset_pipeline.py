@@ -528,8 +528,19 @@ def split_episodes_to_windows(
     test_ids: Sequence[str],
     history_horizon: int = FRANKA_HISTORY_HORIZON,
     future_horizon: int = FRANKA_MAX_FUTURE_HORIZON,
+    episode_metas: Optional[Sequence[Mapping[str, Any]]] = None,
+    enforce_velocity_contract: bool = False,
+    require_native_dq: bool = False,
+    allow_mixed_sources: bool = False,
+    near_duplicate_q_rmse_threshold: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Build strictly disjoint episode-level train/val/test causal window splits."""
+    """Build strictly disjoint episode-level train/val/test causal window splits.
+
+    When ``enforce_velocity_contract=True``, requires ``episode_metas`` and enforces
+    velocity provenance consistency (preventing silent mixing of native and derived
+    ``dq``), eligibility classification, and optional cross-split near-duplicate checks
+    before constructing any training windows.
+    """
     audit = audit_episode_split_isolation(train_ids, val_ids, test_ids)
     if not audit["split_clean"]:
         raise ValueError(f"Episode split leakage detected: {audit['overlaps']}")
@@ -540,12 +551,49 @@ def split_episodes_to_windows(
             raise ValueError(f"Duplicate episode_id in records: {rec.episode_id!r}")
         by_id[rec.episode_id] = rec
 
+    selected_ids = list(train_ids) + list(val_ids) + list(test_ids)
+    for eid in selected_ids:
+        if eid not in by_id:
+            raise KeyError(f"Split references missing episode_id {eid!r}")
+
+    velocity_contract: Optional[Dict[str, Any]] = None
+    eligibility: Optional[Dict[str, Any]] = None
+    if enforce_velocity_contract:
+        if episode_metas is None:
+            raise ValueError("episode_metas is required when enforce_velocity_contract=True.")
+        meta_by_id = {str(m["episode_id"]): m for m in episode_metas}
+        missing_meta = [eid for eid in selected_ids if eid not in meta_by_id]
+        if missing_meta:
+            raise ValueError(f"Missing episode metadata for: {missing_meta}")
+        selected_records = [by_id[eid] for eid in selected_ids]
+        selected_metas = [meta_by_id[eid] for eid in selected_ids]
+        velocity_contract = validate_velocity_contract(
+            selected_metas,
+            require_native_dq=require_native_dq,
+            allow_mixed_sources=allow_mixed_sources,
+        )
+        dup_thresh = 0.05 if near_duplicate_q_rmse_threshold is None else float(near_duplicate_q_rmse_threshold)
+        eligibility = classify_dataset_eligibility(
+            selected_records,
+            selected_metas,
+            near_duplicate_q_rmse_threshold=dup_thresh,
+            require_native_dq=require_native_dq,
+        )
+        if near_duplicate_q_rmse_threshold is not None:
+            split_of = {eid: "train" for eid in train_ids}
+            split_of.update({eid: "val" for eid in val_ids})
+            split_of.update({eid: "test" for eid in test_ids})
+            cross_dups = [
+                d for d in eligibility["near_duplicates"]
+                if split_of.get(d["episode_a"]) != split_of.get(d["episode_b"])
+            ]
+            if cross_dups:
+                raise ValueError(f"Cross-split near-duplicate leakage detected: {cross_dups}")
+
     splits: Dict[str, List[UnifiedCausalWindow]] = {}
     for split_name, ids in (("train", train_ids), ("val", val_ids), ("test", test_ids)):
         wins: List[UnifiedCausalWindow] = []
         for eid in ids:
-            if eid not in by_id:
-                raise KeyError(f"Split {split_name!r} references missing episode_id {eid!r}")
             wins.extend(
                 build_unified_causal_windows(
                     by_id[eid],
@@ -555,7 +603,12 @@ def split_episodes_to_windows(
             )
         splits[split_name] = wins
 
-    return {"splits": splits, "audit": audit}
+    result: Dict[str, Any] = {"splits": splits, "audit": audit}
+    if velocity_contract is not None:
+        result["velocity_contract"] = velocity_contract
+    if eligibility is not None:
+        result["eligibility"] = eligibility
+    return result
 
 
 @dataclass(frozen=True)
